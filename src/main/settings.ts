@@ -172,7 +172,10 @@ function persist(settings: Settings): void {
     writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8");
     renameSync(tmp, target);
   } catch (err) {
-    console.error("Failed to persist settings:", err);
+    console.error("Failed to persist settings:", err instanceof Error ? err.message : String(err));
+    throw new Error(
+      "Eave couldn't save your settings to disk. Check disk space and folder permissions, then try again.",
+    );
   }
 }
 
@@ -234,8 +237,8 @@ export function saveSettings(partial: SettingsPatch): RendererSettings {
   const next = merge(current, partial);
   // Preserve existing main-process API keys untouched.
   next.apiKeys = current.apiKeys;
-  cache = next;
   persist(next);
+  cache = next;
   broadcast(next);
   return toRendererSettings(next);
 }
@@ -248,15 +251,16 @@ export function setApiKey(provider: ApiKeyProvider, value: string): RendererSett
   else delete nextKeys[provider];
 
   const next: Settings = { ...current, apiKeys: nextKeys };
-  cache = next;
   persist(next);
+  cache = next;
   broadcast(next);
   return toRendererSettings(next);
 }
 
 export function resetSettings(): RendererSettings {
-  cache = structuredClone(DEFAULT_SETTINGS);
-  persist(cache);
-  broadcast(cache);
-  return toRendererSettings(cache);
+  const fresh = structuredClone(DEFAULT_SETTINGS);
+  persist(fresh);
+  cache = fresh;
+  broadcast(fresh);
+  return toRendererSettings(fresh);
 }

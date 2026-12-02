@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { formatAudioFeedback } from "@shared/feedback";
 import { AudioProbe, formatAudioError } from "../lib/audio";
+import { feedback } from "../lib/feedbackService";
 import { formatProviderLabel, isAiReady } from "../lib/readiness";
 import { useStore, type CheckStatus } from "../store";
 import type { SettingsSection } from "../control/SettingsPanel";
@@ -45,9 +47,7 @@ export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Elem
       if (cur.status === "checking") {
         setMicCheck({
           status: cur.signalDetected ? "ready" : "needs-attention",
-          message: cur.signalDetected
-            ? "Working"
-            : "No voice signal detected — check that your mic isn't muted.",
+          message: cur.signalDetected ? "Working" : formatAudioFeedback("mic-no-signal").message,
         });
       }
     }
@@ -62,7 +62,7 @@ export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Elem
           status: cur.signalDetected ? "ready" : "needs-attention",
           message: cur.signalDetected
             ? "Working"
-            : "Connected, but no audio played during test.",
+            : formatAudioFeedback("system-no-signal").message,
         });
       }
     }
@@ -123,6 +123,7 @@ export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Elem
       const { label } = await probe.start("microphone", {
         micDeviceId: settings.capture.micDeviceId || undefined,
         onLevel: (level, detected) => {
+          if (detected) feedback.resolveBannersByPrefix("audio:mic-");
           setMicCheck({
             level,
             signalDetected: detected,
@@ -184,6 +185,7 @@ export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Elem
     try {
       const { label } = await probe.start("system", {
         onLevel: (level, detected) => {
+          if (detected) feedback.resolveBannersByPrefix("audio:system-");
           setSystemCheck({
             level,
             signalDetected: detected,

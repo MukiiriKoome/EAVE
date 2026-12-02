@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatAudioFeedback, sanitizeErrorText } from "@shared/feedback";
 import { AudioProbe, formatAudioError, listMicrophoneDevices } from "../lib/audio";
+import { feedback } from "../lib/feedbackService";
 import { useStore, type CheckStatus } from "../store";
 import { Headphones, ICON_STROKE, Mic, Square } from "./icons";
 import {
@@ -62,7 +64,7 @@ export function AudioCheck(): JSX.Element {
         status: current.signalDetected ? "ready" : "needs-attention",
         message: current.signalDetected
           ? `Verified (${current.sourceLabel || "Microphone"})`
-          : "No voice signal detected during test. Check that your mic is not muted.",
+          : formatAudioFeedback("mic-no-signal").message,
       });
     }
   };
@@ -82,6 +84,7 @@ export function AudioCheck(): JSX.Element {
       const { label } = await probe.start("microphone", {
         micDeviceId: settings.capture.micDeviceId || undefined,
         onLevel: (level, detected) => {
+          if (detected) feedback.resolveBannersByPrefix("audio:mic-");
           setMicCheck({
             level,
             signalDetected: detected,
@@ -96,7 +99,7 @@ export function AudioCheck(): JSX.Element {
           setMicCheck({
             status: "needs-attention",
             level: 0,
-            message: "Microphone disconnected during test.",
+            message: formatAudioFeedback("mic-disconnected").message,
           });
         },
       });
@@ -129,7 +132,7 @@ export function AudioCheck(): JSX.Element {
         status: current.signalDetected ? "ready" : "needs-attention",
         message: current.signalDetected
           ? `Verified (${current.sourceLabel || "Call audio"})`
-          : "Connected, but no sound played during test. Play audio or join a call and test again.",
+          : formatAudioFeedback("system-no-signal").message,
       });
     }
   };
@@ -148,6 +151,7 @@ export function AudioCheck(): JSX.Element {
     try {
       const { label } = await probe.start("system", {
         onLevel: (level, detected) => {
+          if (detected) feedback.resolveBannersByPrefix("audio:system-");
           setSystemCheck({
             level,
             signalDetected: detected,
@@ -162,7 +166,7 @@ export function AudioCheck(): JSX.Element {
           setSystemCheck({
             status: "needs-attention",
             level: 0,
-            message: "System audio sharing stopped.",
+            message: formatAudioFeedback("system-disconnected").message,
           });
         },
       });
@@ -183,15 +187,24 @@ export function AudioCheck(): JSX.Element {
     }
   };
 
-  const handleMicDeviceChange = (deviceId: string): void => {
+  const handleMicDeviceChange = async (deviceId: string): Promise<void> => {
     if (testingMic) stopMicTest();
-    window.keet.settings.set({ capture: { micDeviceId: deviceId } }).then(setSettings);
-    setMicCheck({
-      status: "not-configured",
-      message: "Device changed — click Test microphone to verify.",
-      signalDetected: false,
-      level: 0,
-    });
+    try {
+      const next = await window.keet.settings.set({ capture: { micDeviceId: deviceId } });
+      setSettings(next);
+      setMicCheck({
+        status: "not-configured",
+        message: "Device changed — click Test microphone to verify.",
+        signalDetected: false,
+        level: 0,
+      });
+      feedback.info("Microphone selection updated", "audio:device");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't save microphone selection.",
+        "settings:save-failed",
+      );
+    }
   };
 
   const deviceOptions: [string, string][] = [
@@ -261,7 +274,7 @@ export function AudioCheck(): JSX.Element {
             <Select
               name="micDeviceId"
               value={settings.capture.micDeviceId || ""}
-              onChange={(e) => handleMicDeviceChange(e.target.value)}
+              onChange={(e) => void handleMicDeviceChange(e.target.value)}
               options={deviceOptions}
             />
           </label>

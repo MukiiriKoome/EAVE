@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import type { FeedbackActionKind } from "@shared/feedback";
 import { useStore, type AnswerEntry } from "../store";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
@@ -17,6 +19,7 @@ import {
   Zap,
 } from "../components/icons";
 import {
+  BannerStack,
   Button,
   Dialog,
   EmptyState,
@@ -28,7 +31,6 @@ import {
   Spinner,
   StatusIndicator,
   Tooltip,
-  showToast,
 } from "../components/ui";
 import type { SettingsSection } from "./SettingsPanel";
 
@@ -42,6 +44,7 @@ interface Props {
   readiness: { ready: boolean; reason: string };
   focusQuestion: string;
   onOpenSettings: (section?: SettingsSection) => void;
+  onBannerAction: (kind: FeedbackActionKind) => void;
   onAnswerNow: () => void;
   onAnswerText: (text: string) => void;
   onShorterAnswer: (text: string) => void;
@@ -93,6 +96,7 @@ export function LivePanel({
   readiness,
   focusQuestion,
   onOpenSettings,
+  onBannerAction,
   onAnswerNow,
   onAnswerText,
   onShorterAnswer,
@@ -102,8 +106,6 @@ export function LivePanel({
   const settings = useStore((s) => s.settings);
   const listening = useStore((s) => s.listening);
   const transcribing = useStore((s) => s.transcribing);
-  const error = useStore((s) => s.error);
-  const setError = useStore((s) => s.setError);
   const transcript = useStore((s) => s.transcript);
   const answer = useStore((s) => s.answer);
   const answering = useStore((s) => s.answering);
@@ -175,13 +177,16 @@ export function LivePanel({
     }
   };
 
-  const copyText = async (text: string, label = "Copied"): Promise<void> => {
+  const copyText = async (text: string, label = "Answer copied", dedupeKey = "clipboard:copy"): Promise<void> => {
     if (!text) return;
     const ok = await copyTextToClipboard(text);
     if (ok) {
-      showToast(label);
+      feedback.success(label, dedupeKey);
     } else {
-      showToast("Could not copy to clipboard", "error");
+      feedback.error(
+        "Eave couldn't copy to your clipboard. Check clipboard permissions and try again.",
+        "clipboard:error",
+      );
     }
   };
 
@@ -190,7 +195,7 @@ export function LivePanel({
     const text = transcript
       .map((t) => `[${formatTime(t.ts)}] ${t.speaker === "them" ? "Them" : "You"}: ${t.text}`)
       .join("\n");
-    await copyText(text, "Transcript copied");
+    await copyText(text, "Transcript copied", "clipboard:transcript");
   };
 
   const hasContent = transcript.length > 0 || Boolean(answer) || previousAnswers.length > 0;
@@ -218,49 +223,8 @@ export function LivePanel({
 
   return (
     <div className="flex h-full flex-col bg-bg-app">
-      {/* Persistent actionable error banner */}
-      {error && (
-        <div className="shrink-0 border-b border-line-subtle bg-bg-app px-4 py-2">
-          {(() => {
-            const isAiError = /key|provider|model|ollama|endpoint|rate limit|quota|api/i.test(error);
-            const isAudioError = /mic|audio|capture|speech|whisper|device|permission|loopback/i.test(
-              error,
-            );
-            const action = isAiError ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setError(null);
-                  onOpenSettings("ai");
-                }}
-              >
-                Configure AI
-              </Button>
-            ) : isAudioError ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setError(null);
-                  onOpenSettings("audio");
-                }}
-              >
-                Audio settings
-              </Button>
-            ) : undefined;
-            return (
-              <Notice
-                tone="error"
-                compact
-                message={error}
-                action={action}
-                onDismiss={() => setError(null)}
-              />
-            );
-          })()}
-        </div>
-      )}
+      {/* Unified deduplicated persistent banner stack */}
+      <BannerStack onAction={onBannerAction} />
 
       {/* Asymmetric two-pane workspace: quiet 4.4fr Conversation | prominent 7.6fr Suggested answer */}
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(290px,4.4fr)_minmax(0,7.6fr)]">
@@ -406,7 +370,7 @@ export function LivePanel({
 
           {/* Sleek pill composer */}
           <div className="shrink-0 px-4 pb-4 pt-2.5">
-            <div className="flex items-center gap-2 rounded-xl border border-line bg-bg-surface py-[5px] pl-3.5 pr-[5px] transition-[border-color,box-shadow] duration-150 focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent-soft">
+            <div className="flex items-center gap-2 rounded-xl border border-line bg-bg-surface py-[5px] pl-3.5 pr-[5px] transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
               <input
                 ref={composerRef}
                 name="prompt"
@@ -631,7 +595,12 @@ export function LivePanel({
         description="This removes the current transcript and suggested answers from this session. Your settings and profile context remain untouched."
         footer={
           <>
-            <Button variant="ghost" size="sm" onClick={() => setConfirmClearOpen(false)}>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setConfirmClearOpen(false)}
+            >
               Cancel
             </Button>
             <Button

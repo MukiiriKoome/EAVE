@@ -35,12 +35,16 @@ module.exports = {
         state: {
           success: "var(--success)",
           "success-soft": "var(--success-soft)",
+          "success-border": "var(--success-border)",
           warning: "var(--warning)",
           "warning-soft": "var(--warning-soft)",
+          "warning-border": "var(--warning-border)",
           error: "var(--error)",
           "error-soft": "var(--error-soft)",
+          "error-border": "var(--error-border)",
           info: "var(--info)",
           "info-soft": "var(--info-soft)",
+          "info-border": "var(--info-border)",
         },
       },
       boxShadow: {

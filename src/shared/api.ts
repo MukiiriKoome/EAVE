@@ -10,7 +10,7 @@ import type {
   TestConnectionResult,
   PlatformInfo,
 } from "./types";
-import type { OverlaySyncPayload } from "./ipc";
+import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
 /** The typed surface exposed to the renderer as `window.keet` (via preload). */
 export interface KeetApi {
@@ -59,5 +59,6 @@ export interface KeetApi {
     quit: () => void;
     openExternal: (url: string) => void;
     copyText: (text: string) => void;
+    onWindowEvent: (cb: (event: AppWindowEvent) => void) => () => void;
   };
 }

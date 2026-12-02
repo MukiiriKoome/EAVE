@@ -1,4 +1,5 @@
 /** Renderer-side client for the local Whisper worker. */
+import { formatSttError } from "../../../shared/feedback";
 
 interface Pending {
   resolve: (text: string) => void;
@@ -20,15 +21,18 @@ function getWorker(): Worker {
       pending.get(m.id)?.resolve("");
       pending.delete(m.id);
     } else if (m.type === "error" && m.id && pending.has(m.id)) {
-      pending.get(m.id)?.reject(new Error(m.error ?? "Local speech model failed"));
+      console.warn("[stt:local-whisper] worker error:", m.error);
+      pending.get(m.id)?.reject(new Error(formatSttError("local-whisper", m.error).message));
       pending.delete(m.id);
     }
   };
   w.onerror = (e): void => {
     // Reset worker reference so the next call spawns a fresh worker instead of hanging.
+    console.warn("[stt:local-whisper] worker crashed:", e.message);
     worker = null;
+    const msg = formatSttError("local-whisper", e.message).message;
     for (const p of pending.values()) {
-      p.reject(new Error(e.message || "Local speech worker crashed. Try again."));
+      p.reject(new Error(msg));
     }
     pending.clear();
   };

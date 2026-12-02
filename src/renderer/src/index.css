@@ -37,12 +37,16 @@
   /* Semantic status roles */
   --success: #4ade80;
   --success-soft: rgba(74, 222, 128, 0.13);
+  --success-border: rgba(74, 222, 128, 0.28);
   --warning: #f5b84a;
   --warning-soft: rgba(245, 184, 74, 0.13);
+  --warning-border: rgba(245, 184, 74, 0.34);
   --error: #f27474;
   --error-soft: rgba(242, 116, 116, 0.13);
+  --error-border: rgba(242, 116, 116, 0.36);
   --info: #7aa8ff;
   --info-soft: rgba(122, 168, 255, 0.13);
+  --info-border: rgba(122, 168, 255, 0.3);
 
   /* Focus, selection & elevation */
   --focus-ring: rgba(139, 124, 246, 0.58);
@@ -99,12 +103,16 @@
   /* Semantic status roles */
   --success: #1f8a4c;
   --success-soft: rgba(31, 138, 76, 0.12);
+  --success-border: rgba(31, 138, 76, 0.28);
   --warning: #a96c12;
   --warning-soft: rgba(169, 108, 18, 0.12);
+  --warning-border: rgba(169, 108, 18, 0.32);
   --error: #c93b3b;
   --error-soft: rgba(201, 59, 59, 0.11);
+  --error-border: rgba(201, 59, 59, 0.32);
   --info: #2d64c8;
   --info-soft: rgba(45, 100, 200, 0.11);
+  --info-border: rgba(45, 100, 200, 0.28);
 
   /* Focus, selection & elevation */
   --focus-ring: rgba(107, 92, 224, 0.48);

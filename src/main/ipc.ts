@@ -1,5 +1,6 @@
 import { ipcMain, shell, app, type WebContents } from "electron";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
+import { sanitizeErrorText } from "@shared/feedback";
 import type {
   ApiKeyProvider,
   LlmRequest,
@@ -86,7 +87,7 @@ export function registerIpc(): void {
       );
       if (!sender.isDestroyed()) sender.send(IPC.llmEnd, { requestId: req.requestId });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = sanitizeErrorText(err);
       const aborted = controller.signal.aborted;
       if (!sender.isDestroyed()) {
         sender.send(IPC.llmEnd, { requestId: req.requestId, error: aborted ? undefined : message });

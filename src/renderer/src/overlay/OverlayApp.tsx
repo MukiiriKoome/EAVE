@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { APP_NAME } from "@shared/branding";
 import type { OverlaySyncPayload } from "@shared/ipc";
 import type { RendererSettings } from "@shared/types";
+import { sanitizeErrorText } from "@shared/feedback";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { feedback } from "../lib/feedbackService";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveBrandTile, useApplyTheme } from "../components/EaveBrand";
 import {
@@ -22,7 +24,6 @@ import {
   Skeleton,
   StatusIndicator,
   ToastViewport,
-  showToast,
   type StatusTone,
 } from "../components/ui";
 
@@ -99,16 +100,26 @@ export function OverlayApp(): JSX.Element {
     if (!state.answer) return;
     const ok = await copyTextToClipboard(state.answer);
     if (ok) {
-      showToast("Copied");
+      feedback.success("Answer copied", "overlay:copy");
     } else {
-      showToast("Clipboard unavailable", "error");
+      feedback.error("Couldn't copy to clipboard. Try again.", "overlay:copy-error");
     }
   };
 
-  const toggleClickThrough = (): void => {
+  const toggleClickThrough = async (): Promise<void> => {
     const next = !clickThrough;
     window.keet.overlay.setClickThrough(next);
-    window.keet.settings.set({ overlay: { clickThrough: next } }).then(setSettings);
+    try {
+      const updated = await window.keet.settings.set({ overlay: { clickThrough: next } });
+      setSettings(updated);
+      if (next) feedback.info("Click-through enabled", "overlay:click-through");
+    } catch (err) {
+      window.keet.overlay.setClickThrough(!next);
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't save click-through setting.",
+        "overlay:settings-error",
+      );
+    }
   };
 
   const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -173,10 +184,10 @@ export function OverlayApp(): JSX.Element {
             <Button
               variant="secondary"
               size="sm"
-              onClick={toggleClickThrough}
+              onClick={() => void toggleClickThrough()}
               className={
                 clickThrough
-                  ? "h-[26px] border-state-warning/40 bg-state-warning-soft px-2 text-[11px] text-state-warning hover:border-state-warning/60"
+                  ? "h-[26px] border-state-warning-border bg-state-warning-soft px-2 text-[11px] text-state-warning hover:border-state-warning"
                   : "h-[26px] px-2 text-[11px] text-ink-secondary"
               }
               title={

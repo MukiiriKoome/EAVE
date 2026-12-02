@@ -8,7 +8,20 @@ import { sanitizeTranscriptText } from "../src/renderer/src/lib/pipeline";
 import { formatProviderLabel, isAiReady } from "../src/renderer/src/lib/readiness";
 import { buildPrompt } from "../src/main/llm/prompt";
 import { detectPlatformCapabilities } from "../src/main/platform";
-import type { PersonaId, RendererSettings, Settings } from "../src/shared/types";
+import {
+  classifyAudioError,
+  formatAudioFeedback,
+  formatProviderError,
+  formatSttError,
+  redactSecrets,
+  sanitizeErrorText,
+  validateApiKey,
+  validateCustomPrompt,
+  validateEndpointUrl,
+  validateModelId,
+} from "../src/shared/feedback";
+import { feedback, useFeedbackStore } from "../src/renderer/src/lib/feedbackService";
+import type { LlmProviderId, PersonaId, RendererSettings, Settings } from "../src/shared/types";
 
 function makeSettings(persona: PersonaId = "interview"): Settings {
   return {
@@ -380,4 +393,159 @@ test("all six modes inject role, resume, JD, and extraContext into prompts sent 
     assert.ok(user.includes("I led the payments rewrite."), `${mode} should include history`);
     assert.ok(user.includes("How would you scale this service?"), `${mode} should include focus`);
   }
+});
+
+test("redactSecrets and sanitizeErrorText scrub API keys and stack traces", () => {
+  const secret = "AIzaSyFakeTestSecretKey1234567890";
+  const raw = new Error(
+    `Request failed with key ${secret} and Bearer tok_abcdefgh12345678\n    at streamGemini (/app/src/main/llm/index.ts:90:12)`,
+  );
+
+  const sanitized = sanitizeErrorText(raw, [secret]);
+  assert.ok(!sanitized.includes(secret), "known secret must be redacted");
+  assert.ok(!sanitized.includes("tok_abcdefgh12345678"), "bearer token must be redacted");
+  assert.ok(!sanitized.includes("at streamGemini"), "stack trace frames must be stripped");
+
+  const scrubbed = redactSecrets("Anthropic key sk-ant-api03-secretvalue12345 failed");
+  assert.ok(!scrubbed.includes("sk-ant-api03-secretvalue12345"));
+  assert.ok(scrubbed.includes("[redacted]"));
+});
+
+test("formatProviderError covers all five providers and failure modes in plain language", () => {
+  const providers: LlmProviderId[] = [
+    "gemini",
+    "anthropic",
+    "openai",
+    "ollama",
+    "openai-compatible",
+  ];
+  for (const p of providers) {
+    const auth = formatProviderError(p, new Error("401 Unauthorized: invalid API key"));
+    assert.equal(auth.tone, "error");
+    assert.equal(auth.dedupeKey, `ai:auth:${p}`);
+    assert.equal(auth.action?.kind, "open-ai-settings");
+
+    const rate = formatProviderError(p, new Error("429 RESOURCE_EXHAUSTED quota exceeded"));
+    assert.equal(rate.tone, "warning");
+    assert.equal(rate.dedupeKey, `ai:ratelimit:${p}`);
+
+    const timeout = formatProviderError(p, new Error("AbortError"), { timedOut: true });
+    assert.equal(timeout.dedupeKey, `ai:timeout:${p}`);
+
+    const empty = formatProviderError(p, null, { empty: true });
+    assert.equal(empty.dedupeKey, `ai:empty:${p}`);
+
+    const interrupted = formatProviderError(p, new Error("socket closed"), { interrupted: true });
+    assert.ok(interrupted.message.length > 20);
+  }
+
+  // Gemini auth error specifically mentions Google AI Studio.
+  const gemAuth = formatProviderError("gemini", new Error("API_KEY_INVALID"));
+  assert.ok(gemAuth.message.includes("Google AI Studio"));
+
+  // Ollama network error gives local-server guidance.
+  const ollamaNet = formatProviderError("ollama", new Error("connect ECONNREFUSED 127.0.0.1:11434"));
+  assert.equal(ollamaNet.dedupeKey, "ai:network:ollama");
+  assert.ok(ollamaNet.message.includes("Start Ollama"));
+
+  // Generic unexpected JSON/SDK error never exposes raw payload.
+  const opaque = formatProviderError("openai", new Error('{"raw_internal_trace":"xyz_internal"}'));
+  assert.ok(!opaque.message.includes("raw_internal_trace"));
+});
+
+test("formatSttError and formatAudioFeedback produce clean actionable messages", () => {
+  const groqAuth = formatSttError("groq", '{"error":{"message":"Invalid API key"}}', {
+    status: 401,
+  });
+  assert.equal(groqAuth.dedupeKey, "stt:auth:groq");
+  assert.ok(!groqAuth.message.includes('{"error"'));
+  assert.equal(groqAuth.action?.kind, "open-speech-settings");
+
+  const localFail = formatSttError("local-whisper", new Error("ORT WASM segfault internal"));
+  assert.equal(localFail.dedupeKey, "stt:local-whisper");
+  assert.ok(!localFail.message.includes("segfault"));
+
+  assert.equal(
+    classifyAudioError("microphone", new DOMException("Denied", "NotAllowedError")),
+    "mic-denied",
+  );
+  assert.equal(
+    classifyAudioError("microphone", new DOMException("No device", "NotFoundError")),
+    "mic-missing",
+  );
+  assert.equal(
+    classifyAudioError("microphone", new DOMException("In use", "NotReadableError")),
+    "mic-busy",
+  );
+  assert.equal(
+    classifyAudioError("system", new Error("No call audio track was shared")),
+    "system-no-track",
+  );
+
+  const micDenied = formatAudioFeedback("mic-denied");
+  assert.equal(micDenied.blocking, true);
+  assert.equal(micDenied.action?.kind, "open-audio-settings");
+});
+
+test("inline field validators catch malformed keys, URLs, model IDs, and empty custom prompts", () => {
+  assert.ok(validateApiKey("gemini", "") !== null);
+  assert.ok(validateApiKey("gemini", "not-a-gemini-key-12345") !== null);
+  assert.equal(validateApiKey("gemini", "AIzaSyValidLookingKey123456"), null);
+
+  assert.ok(validateApiKey("anthropic", "sk-wrong-1234567890") !== null);
+  assert.equal(validateApiKey("anthropic", "sk-ant-validkey123456"), null);
+
+  assert.ok(validateApiKey("openai", "sk-valid with spaces 123") !== null);
+  assert.equal(validateApiKey("openai", "sk-proj-validkey123456"), null);
+
+  assert.ok(validateEndpointUrl("ftp://invalid", "Base URL") !== null);
+  assert.ok(validateEndpointUrl("not a url", "Base URL") !== null);
+  assert.equal(validateEndpointUrl("http://localhost:11434", "Ollama base URL"), null);
+  assert.equal(validateEndpointUrl("https://openrouter.ai/api/v1", "Base URL"), null);
+
+  assert.ok(validateModelId("", true) !== null);
+  assert.ok(validateModelId("bad model name", false) !== null);
+  assert.equal(validateModelId("llama3.1", true), null);
+
+  assert.ok(validateCustomPrompt("custom", "   ") !== null);
+  assert.equal(validateCustomPrompt("custom", "Be direct."), null);
+  assert.equal(validateCustomPrompt("interview", ""), null);
+});
+
+test("feedbackService deduplicates toasts, expires timers cleanly, and manages persistent banners", async () => {
+  feedback.clearAll();
+
+  // Duplicate toasts with same dedupeKey collapse into one entry.
+  const id1 = feedback.success("Answer copied", "clipboard:copy");
+  const id2 = feedback.success("Answer copied", "clipboard:copy");
+  assert.equal(id1, id2);
+  assert.equal(useFeedbackStore.getState().toasts.length, 1);
+
+  // Distinct toasts stack cleanly up to cap (3) and expire automatically.
+  feedback.toast("Short toast", { tone: "info", durationMs: 40, dedupeKey: "t:short" });
+  assert.equal(useFeedbackStore.getState().toasts.length, 2);
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(
+    useFeedbackStore.getState().toasts.some((t) => t.dedupeKey === "t:short"),
+    false,
+    "short toast should expire automatically",
+  );
+
+  // Manual dismissal removes toast immediately.
+  feedback.dismissToast(id1);
+  assert.equal(useFeedbackStore.getState().toasts.length, 0);
+
+  // Persistent banners deduplicate by dedupeKey and resolve selectively by prefix.
+  feedback.formatted(formatProviderError("gemini", new Error("401 invalid")));
+  feedback.formatted(formatProviderError("gemini", new Error("401 invalid")));
+  feedback.formatted(formatAudioFeedback("mic-denied"));
+  assert.equal(useFeedbackStore.getState().banners.length, 2);
+
+  feedback.resolveBannersByPrefix("ai:");
+  const remaining = useFeedbackStore.getState().banners;
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].dedupeKey, "audio:mic-denied");
+
+  feedback.clearAll();
+  assert.equal(useFeedbackStore.getState().banners.length, 0);
 });

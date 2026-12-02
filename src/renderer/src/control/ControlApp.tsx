@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APP_NAME } from "@shared/branding";
 import type { PersonaId } from "@shared/types";
+import {
+  formatAudioFeedback,
+  sanitizeErrorText,
+  type FeedbackActionKind,
+} from "@shared/feedback";
 import { useStore } from "../store";
 import { Pipeline } from "../lib/pipeline";
-import { formatProviderLabel, isAiReady, PERSONA_DESCRIPTIONS, PERSONA_LABELS } from "../lib/readiness";
+import { feedback } from "../lib/feedbackService";
+import {
+  formatProviderLabel,
+  isAiReady,
+  PERSONA_DESCRIPTIONS,
+  PERSONA_LABELS,
+} from "../lib/readiness";
 import { EaveBrandTile, EaveMark, useApplyTheme } from "../components/EaveBrand";
 import {
   ArrowLeft,
@@ -24,7 +35,6 @@ import {
   Popover,
   ToastViewport,
   Tooltip,
-  showToast,
 } from "../components/ui";
 import { LivePanel } from "./LivePanel";
 import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
@@ -99,9 +109,40 @@ export function ControlApp(): JSX.Element {
 
   // Load + subscribe settings.
   useEffect(() => {
-    window.keet.settings.get().then(setSettings);
+    window.keet.settings
+      .get()
+      .then(setSettings)
+      .catch((err) => {
+        feedback.banner({
+          dedupeKey: "settings:load-failed",
+          tone: "error",
+          title: "Couldn't load settings",
+          message: `${sanitizeErrorText(err) || "Eave couldn't read saved preferences."} Defaults are active for this session.`,
+        });
+      });
     return window.keet.settings.onChanged(setSettings);
   }, [setSettings]);
+
+  // Auto-resolve missing-provider banners once an AI provider is configured.
+  useEffect(() => {
+    if (settings && isAiReady(settings).ready) {
+      feedback.resolveBannersByPrefix("ai:missing-");
+    }
+  }, [settings]);
+
+  // Subtle deduplicated feedback for window visibility events (overlay toggle, main restore).
+  useEffect(() => {
+    if (!window.keet.app.onWindowEvent) return;
+    return window.keet.app.onWindowEvent((event) => {
+      if (event === "overlay-hidden") {
+        feedback.info("Floating overlay hidden", "window:overlay");
+      } else if (event === "overlay-shown") {
+        feedback.info("Floating overlay shown", "window:overlay");
+      } else if (event === "control-restored") {
+        feedback.info("Main window restored", "window:control");
+      }
+    });
+  }, []);
 
   // Build the pipeline once. All callbacks read fresh state via getState().
   useEffect(() => {
@@ -120,6 +161,9 @@ export function ControlApp(): JSX.Element {
       onTranscribing: (active) => st().setTranscribing(active),
       onStatus: (s) => st().setStatus(s),
       onError: (m) => st().setError(m),
+      onFeedback: (fb) => feedback.formatted(fb),
+      onNotice: (message, tone = "info", dedupeKey) =>
+        feedback.toast(message, { tone, dedupeKey }),
       onAnswerStart: (meta) => {
         const curSettings = st().settings;
         st().startAnswer({
@@ -129,7 +173,18 @@ export function ControlApp(): JSX.Element {
         });
       },
       onAnswerDelta: (d) => st().appendAnswer(d),
-      onAnswerDone: () => st().endAnswer(),
+      onAnswerDone: (meta) => {
+        st().endAnswer();
+        if (meta.succeeded) {
+          st().setError(null);
+          feedback.resolveBannersByPrefix("ai:");
+          if (meta.regenerate) {
+            feedback.success("Answer regenerated", "answer:regenerated");
+          } else if (meta.shorter) {
+            feedback.success("Shorter answer ready", "answer:shorter");
+          }
+        }
+      },
     });
     return () => pipelineRef.current?.stop();
   }, []);
@@ -160,12 +215,15 @@ export function ControlApp(): JSX.Element {
     if (starting) return;
     const cur = useStore.getState().settings;
     if (cur && !cur.capture.micEnabled && !cur.capture.systemEnabled) {
-      setError("Both microphone and call audio are turned off. Enable at least one source in Audio settings.");
+      const fb = formatAudioFeedback("all-sources-disabled");
+      feedback.formatted(fb);
+      setError(fb.message);
       setSetupOpen(true);
       return;
     }
 
     setError(null);
+    feedback.resolveBannersByPrefix("audio:");
     setSetupOpen(false);
     setStarting(true);
     try {
@@ -177,7 +235,8 @@ export function ControlApp(): JSX.Element {
         window.keet.app.hideControl();
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = sanitizeErrorText(e) || formatAudioFeedback("no-audio-sources").message;
+      setError(msg);
       setListening(false);
       setStatus("Ready when you are.");
     } finally {
@@ -190,23 +249,38 @@ export function ControlApp(): JSX.Element {
     setListening(false);
   };
 
-  const handleModeChange = (persona: PersonaId): void => {
+  const handleModeChange = async (persona: PersonaId): Promise<void> => {
     setModeMenuOpen(false);
-    window.keet.settings.set({ context: { persona } }).then((next) => {
+    try {
+      const next = await window.keet.settings.set({ context: { persona } });
       setSettings(next);
-      showToast(`Mode: ${PERSONA_LABELS[persona]}`, "info", 2200);
-    });
+      feedback.info(`Mode: ${PERSONA_LABELS[persona]}`, "mode:changed");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't save conversation mode. Try again.",
+        "settings:save-failed",
+      );
+    }
   };
 
-  const disableClickThrough = (): void => {
+  const disableClickThrough = async (): Promise<void> => {
     window.keet.overlay.setClickThrough(false);
-    window.keet.settings.set({ overlay: { clickThrough: false } }).then((next) => {
+    try {
+      const next = await window.keet.settings.set({ overlay: { clickThrough: false } });
       setSettings(next);
-      showToast("Overlay unlocked", "info");
-    });
+      feedback.info("Overlay unlocked", "overlay:unlock");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't save overlay preference. Try again.",
+        "settings:save-failed",
+      );
+    }
   };
 
-  const triggerAnswer = (text?: string, opts?: { shorter?: boolean }): void => {
+  const triggerAnswer = (
+    text?: string,
+    opts?: { shorter?: boolean; regenerate?: boolean },
+  ): void => {
     if (text) {
       setLastFocus(text);
       pipelineRef.current?.answer(text, opts);
@@ -218,6 +292,29 @@ export function ControlApp(): JSX.Element {
   const triggerManual = (question: string): void => {
     setLastFocus(question.trim());
     pipelineRef.current?.askManual(question);
+  };
+
+  const handleBannerAction = (kind: FeedbackActionKind): void => {
+    switch (kind) {
+      case "open-ai-settings":
+        openSettings("ai");
+        break;
+      case "open-audio-settings":
+        openSettings("audio");
+        break;
+      case "open-speech-settings":
+        openSettings("speech");
+        break;
+      case "retry-listen":
+        void start();
+        break;
+      case "retry-answer":
+        triggerAnswer(lastFocus || undefined, { regenerate: true });
+        break;
+      case "open-setup":
+        setSetupOpen(true);
+        break;
+    }
   };
 
   if (!settings) {
@@ -315,10 +412,10 @@ export function ControlApp(): JSX.Element {
                       const idx = MODE_ORDER.indexOf(activeMode);
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
+                        void handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
                       } else if (e.key === "ArrowUp") {
                         e.preventDefault();
-                        handleModeChange(
+                        void handleModeChange(
                           MODE_ORDER[(idx - 1 + MODE_ORDER.length) % MODE_ORDER.length],
                         );
                       }
@@ -336,7 +433,7 @@ export function ControlApp(): JSX.Element {
                           role="option"
                           aria-selected={selected}
                           type="button"
-                          onClick={() => handleModeChange(id)}
+                          onClick={() => void handleModeChange(id)}
                           className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS_RING} ${
                             selected
                               ? "bg-accent-tint text-ink-primary"
@@ -387,8 +484,8 @@ export function ControlApp(): JSX.Element {
             <Button
               variant="secondary"
               size="sm"
-              onClick={disableClickThrough}
-              className="border-state-warning/40 bg-state-warning-soft text-state-warning hover:border-state-warning/60"
+              onClick={() => void disableClickThrough()}
+              className="border-state-warning-border bg-state-warning-soft text-state-warning hover:border-state-warning"
               title={`Overlay is ignoring clicks. Click to unlock (${modKey}+Shift+C).`}
             >
               Unlock overlay
@@ -498,19 +595,24 @@ export function ControlApp(): JSX.Element {
             readiness={readiness}
             focusQuestion={lastFocus}
             onOpenSettings={openSettings}
+            onBannerAction={handleBannerAction}
             onAnswerNow={() => triggerAnswer()}
-            onAnswerText={(text) => triggerAnswer(text)}
+            onAnswerText={(text) => triggerAnswer(text, { regenerate: true })}
             onShorterAnswer={(text) => triggerAnswer(text, { shorter: true })}
             onAskManual={triggerManual}
             onClear={() => {
               setLastFocus("");
               useStore.getState().clearConversation();
               pipelineRef.current?.reset();
-              showToast("Conversation cleared", "info");
+              feedback.resolveBannersByPrefix("ai:");
+              feedback.info("Conversation cleared", "conversation:cleared");
             }}
           />
         ) : (
-          <SettingsPanel initialSection={settingsSection} />
+          <SettingsPanel
+            initialSection={settingsSection}
+            onBannerAction={handleBannerAction}
+          />
         )}
       </main>
 

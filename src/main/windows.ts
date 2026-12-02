@@ -2,6 +2,7 @@ import { app, BrowserWindow, screen, shell } from "electron";
 import { join } from "node:path";
 import { getSettings, saveSettings } from "./settings";
 import { APP_NAME } from "@shared/branding";
+import { IPC, type AppWindowEvent } from "@shared/ipc";
 
 let controlWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -249,14 +250,24 @@ export function applyHideFromDock(hidden: boolean): void {
   }
 }
 
+function emitWindowEvent(event: AppWindowEvent): void {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send(IPC.appWindowEvent, event);
+  }
+}
+
 export function setOverlayVisible(visible: boolean): void {
   if (visible) {
     const win = ensureOverlayWindow();
+    const wasVisible = win.isVisible();
     panicHidden = false;
     reapplyOverlayProtection();
     win.showInactive();
+    if (!wasVisible) emitWindowEvent("overlay-shown");
   } else if (overlayWindow && !overlayWindow.isDestroyed()) {
+    const wasVisible = overlayWindow.isVisible();
     overlayWindow.hide();
+    if (wasVisible) emitWindowEvent("overlay-hidden");
   }
 }
 
@@ -266,10 +277,12 @@ export function showControlWindow(): void {
     createControlWindow();
     return;
   }
+  const wasHidden = !controlWindow.isVisible() || controlWindow.isMinimized();
   reapplyMainProtection();
   if (controlWindow.isMinimized()) controlWindow.restore();
   controlWindow.show();
   controlWindow.focus();
+  if (wasHidden) emitWindowEvent("control-restored");
 }
 
 export function hideControlWindow(): void {

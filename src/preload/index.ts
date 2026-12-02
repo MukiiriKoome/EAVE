@@ -1,5 +1,5 @@
 import { clipboard, contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type OverlaySyncPayload } from "@shared/ipc";
+import { IPC, type AppWindowEvent, type OverlaySyncPayload } from "@shared/ipc";
 import type {
   RendererSettings,
   SettingsPatch,
@@ -66,6 +66,7 @@ const api: KeetApi = {
     quit: () => ipcRenderer.send(IPC.appQuit),
     openExternal: (url: string) => ipcRenderer.send(IPC.openExternal, url),
     copyText: (text: string) => clipboard.writeText(text),
+    onWindowEvent: (cb) => subscribe<AppWindowEvent>(IPC.appWindowEvent, cb),
   },
 };
 

@@ -1,4 +1,9 @@
 import type { Speaker } from "@shared/types";
+import {
+  classifyAudioError,
+  formatAudioFeedback,
+  type FormattedFeedback,
+} from "../../../shared/feedback";
 import { concatFloat32, resampleTo16k, rms } from "./audioUtils";
 
 export interface AudioEngineOptions {
@@ -11,6 +16,7 @@ export interface AudioEngineOptions {
   onUtterance: (speaker: Speaker, samples16k: Float32Array) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
   onError?: (message: string) => void;
+  onFeedback?: (fb: FormattedFeedback) => void;
 }
 
 const MIN_UTTERANCE_SEC = 0.35;
@@ -175,9 +181,18 @@ export class AudioEngine {
     if (this.opts.micEnabled) {
       try {
         const mic = await openMicrophoneStream(this.opts.micDeviceId);
+        mic.getAudioTracks().forEach((t) => {
+          t.onended = () => {
+            const fb = formatAudioFeedback("mic-disconnected");
+            this.opts.onFeedback?.(fb);
+            this.opts.onError?.(fb.message);
+          };
+        });
         this.addChannel("you", mic, rate);
       } catch (err) {
-        this.opts.onError?.(formatAudioError("microphone", err));
+        const fb = formatAudioFeedback(classifyAudioError("microphone", err));
+        this.opts.onFeedback?.(fb);
+        this.opts.onError?.(fb.message);
       }
     }
 
@@ -186,20 +201,24 @@ export class AudioEngine {
         const audioOnly = await openSystemAudioStream();
         audioOnly.getAudioTracks().forEach((t) => {
           t.onended = () => {
-            this.opts.onError?.("System audio capture ended. Click Start Listening to reconnect.");
+            const fb = formatAudioFeedback("system-disconnected");
+            this.opts.onFeedback?.(fb);
+            this.opts.onError?.(fb.message);
           };
         });
         this.addChannel("them", audioOnly, rate);
       } catch (err) {
-        this.opts.onError?.(formatAudioError("system", err));
+        const fb = formatAudioFeedback(classifyAudioError("system", err));
+        this.opts.onFeedback?.(fb);
+        this.opts.onError?.(fb.message);
       }
     }
 
     if (this.channels.length === 0) {
       this.stop();
-      throw new Error(
-        "We can't access your audio yet. Check your microphone and system audio permissions.",
-      );
+      const fb = formatAudioFeedback("no-audio-sources");
+      this.opts.onFeedback?.(fb);
+      throw new Error(fb.message);
     }
   }
 
@@ -281,17 +300,5 @@ export class AudioEngine {
 }
 
 export function formatAudioError(source: "microphone" | "system", err: unknown): string {
-  const name = err instanceof DOMException ? err.name : "";
-  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return source === "microphone"
-      ? "Eave needs microphone access to hear your side of the conversation."
-      : "System audio permission was declined. Allow screen/audio access to capture the other speaker.";
-  }
-  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-    return source === "microphone"
-      ? "No microphone was found. Connect one or turn off Microphone in Audio settings."
-      : "No system audio source was found on this device.";
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return source === "microphone" ? `Microphone unavailable: ${msg}` : msg;
+  return formatAudioFeedback(classifyAudioError(source, err)).message;
 }

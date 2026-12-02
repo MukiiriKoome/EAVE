@@ -5,6 +5,11 @@ import type {
   ConversationTurn,
   LlmRequest,
 } from "@shared/types";
+import {
+  formatProviderError,
+  formatSttError,
+  type FormattedFeedback,
+} from "../../../shared/feedback";
 import { AudioEngine } from "./audio";
 import { transcribeUtterance } from "./stt";
 import { requestAnswer } from "./llm";
@@ -18,9 +23,11 @@ export interface PipelineCallbacks {
   onTranscribing?: (active: boolean) => void;
   onStatus: (s: string) => void;
   onError: (message: string) => void;
-  onAnswerStart: (meta: { question: string; shorter?: boolean }) => void;
+  onFeedback?: (fb: FormattedFeedback) => void;
+  onNotice?: (message: string, tone?: "info" | "warning" | "success", dedupeKey?: string) => void;
+  onAnswerStart: (meta: { question: string; shorter?: boolean; regenerate?: boolean }) => void;
   onAnswerDelta: (delta: string) => void;
-  onAnswerDone: () => void;
+  onAnswerDone: (meta: { succeeded: boolean; regenerate?: boolean; shorter?: boolean }) => void;
 }
 
 const NOISE_ONLY_RE =
@@ -68,6 +75,7 @@ export class Pipeline {
         onUtterance: this.handleUtterance,
         onLevel: this.cb.onLevel,
         onError: this.cb.onError,
+        onFeedback: this.cb.onFeedback,
       });
 
       this.cb.onStatus("Requesting audio access…");
@@ -82,9 +90,9 @@ export class Pipeline {
           })
           .catch((err) => {
             if (this.engine === engine) {
-              this.cb.onError(
-                `Local speech model failed to load: ${err instanceof Error ? err.message : String(err)}`,
-              );
+              const fb = formatSttError("local-whisper", err);
+              this.cb.onFeedback?.(fb);
+              this.cb.onError(fb.message);
               this.cb.onStatus("Audio active (speech model error)");
             }
           });
@@ -116,7 +124,10 @@ export class Pipeline {
       const raw = await transcribeUtterance(this.cb.getSettings(), speaker, samples);
       text = sanitizeTranscriptText(raw);
     } catch (err) {
-      this.cb.onError(err instanceof Error ? err.message : String(err));
+      const provider = this.cb.getSettings().stt.provider;
+      const fb = formatSttError(provider, err);
+      this.cb.onFeedback?.(fb);
+      this.cb.onError(fb.message);
       return;
     } finally {
       this.activeTranscriptions = Math.max(0, this.activeTranscriptions - 1);
@@ -166,8 +177,9 @@ export class Pipeline {
     this.answer(clean);
   }
 
-  answer(focus: string, opts?: { shorter?: boolean }): void {
+  answer(focus: string, opts?: { shorter?: boolean; regenerate?: boolean }): void {
     this.cancelAnswer?.();
+    const provider = this.cb.getSettings().llm.provider;
     const req: LlmRequest = {
       requestId: crypto.randomUUID(),
       history: this.history.slice(-12),
@@ -175,7 +187,11 @@ export class Pipeline {
       shorter: opts?.shorter || undefined,
     };
     let receivedChars = 0;
-    this.cb.onAnswerStart({ question: focus, shorter: opts?.shorter });
+    this.cb.onAnswerStart({
+      question: focus,
+      shorter: opts?.shorter,
+      regenerate: opts?.regenerate,
+    });
     this.cancelAnswer = requestAnswer(req, {
       onToken: (delta) => {
         receivedChars += delta.length;
@@ -184,16 +200,36 @@ export class Pipeline {
       onDone: () => {
         this.cancelAnswer = null;
         if (receivedChars === 0) {
-          this.cb.onError(
-            "The AI provider returned an empty response. Try again or check your model in Settings.",
-          );
+          const fb = formatProviderError(provider, null, { empty: true });
+          this.cb.onFeedback?.(fb);
+          this.cb.onError(fb.message);
+          this.cb.onAnswerDone({
+            succeeded: false,
+            regenerate: opts?.regenerate,
+            shorter: opts?.shorter,
+          });
+          return;
         }
-        this.cb.onAnswerDone();
+        this.cb.onAnswerDone({
+          succeeded: true,
+          regenerate: opts?.regenerate,
+          shorter: opts?.shorter,
+        });
       },
       onError: (m) => {
         this.cancelAnswer = null;
-        this.cb.onError(m);
-        this.cb.onAnswerDone();
+        const fb = formatProviderError(provider, m, {
+          interrupted: receivedChars > 0,
+        });
+        // Preserve already-sanitized main-process phrasing when present.
+        const resolved = { ...fb, message: m || fb.message };
+        this.cb.onFeedback?.(resolved);
+        this.cb.onError(resolved.message);
+        this.cb.onAnswerDone({
+          succeeded: false,
+          regenerate: opts?.regenerate,
+          shorter: opts?.shorter,
+        });
       },
     });
   }
@@ -205,8 +241,10 @@ export class Pipeline {
         return;
       }
     }
-    this.cb.onError(
-      "No question from the other speaker yet. Start listening or type a prompt below.",
+    this.cb.onNotice?.(
+      "No question detected yet. Start listening or type a question below.",
+      "info",
+      "answer:no-question",
     );
   }
 

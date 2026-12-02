@@ -1,8 +1,9 @@
 import { Fragment, useState, type CSSProperties } from "react";
 import { parseInlineTokens, parseMarkdownBlocks } from "../lib/md";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { feedback } from "../lib/feedbackService";
 import { Check, Copy, ICON_STROKE } from "./icons";
-import { FOCUS_RING, showToast } from "./ui";
+import { FOCUS_RING } from "./ui";
 
 interface Props {
   content: string;
@@ -133,10 +134,10 @@ function CodeBlock({
     const ok = await copyTextToClipboard(code);
     if (ok) {
       setCopied(true);
-      showToast("Code copied");
+      feedback.success("Code copied", "clipboard:code");
       setTimeout(() => setCopied(false), 1800);
     } else {
-      showToast("Could not copy code", "error");
+      feedback.error("Couldn't copy code to clipboard. Try again.", "clipboard:error");
     }
   };
 

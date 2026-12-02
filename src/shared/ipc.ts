@@ -44,9 +44,12 @@ export const IPC = {
   appShowControl: "app:show-control",
   appHideControl: "app:hide-control",
   appSetMainContentProtection: "app:set-main-content-protection",
+  appWindowEvent: "app:window-event",
   appQuit: "app:quit",
   openExternal: "app:open-external",
 } as const;
+
+export type AppWindowEvent = "overlay-shown" | "overlay-hidden" | "control-restored";
 
 /** Payload mirrored from the control window to the stealth overlay. */
 export interface OverlaySyncPayload {

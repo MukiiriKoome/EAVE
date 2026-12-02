@@ -9,7 +9,8 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import { create } from "zustand";
+import type { FeedbackActionKind, FeedbackTone } from "@shared/feedback";
+import { feedback, useFeedbackStore } from "../lib/feedbackService";
 import {
   AlertCircle,
   AlertTriangle,
@@ -21,7 +22,7 @@ import {
 } from "./icons";
 
 export const FOCUS_RING =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app";
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app";
 
 /* ------------------------------------------------------------------ Button */
 
@@ -123,7 +124,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     variant === "primary"
       ? "border border-accent bg-accent text-accent-fg hover:border-accent-hover hover:bg-accent-hover disabled:border-line-subtle disabled:bg-bg-elevated disabled:text-ink-muted"
       : active
-        ? "border border-accent/35 bg-accent-tint text-accent-text"
+        ? "border border-accent-border bg-accent-tint text-accent-text"
         : variant === "bordered"
           ? "border border-line bg-bg-surface text-ink-secondary hover:border-line-strong hover:bg-bg-elevated hover:text-ink-primary"
           : "border border-transparent text-ink-secondary hover:bg-bg-hover hover:text-ink-primary";
@@ -156,8 +157,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   return (
     <input
       ref={ref}
+      aria-invalid={error || undefined}
       className={`${FIELD_BASE} h-9 px-3 ${
-        error ? "border-state-error focus-visible:border-state-error" : "border-line hover:border-line-strong"
+        error
+          ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+          : "border-line hover:border-line-strong"
       } ${className}`}
       {...rest}
     />
@@ -175,8 +179,11 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   return (
     <textarea
       ref={ref}
+      aria-invalid={error || undefined}
       className={`${FIELD_BASE} resize-y px-3 py-2 leading-relaxed ${
-        error ? "border-state-error focus-visible:border-state-error" : "border-line hover:border-line-strong"
+        error
+          ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+          : "border-line hover:border-line-strong"
       } ${className}`}
       {...rest}
     />
@@ -196,6 +203,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
     <div className="relative w-full">
       <select
         ref={ref}
+        aria-invalid={error || undefined}
         className={`${FIELD_BASE} h-9 appearance-none pl-3 pr-8 ${
           error ? "border-state-error" : "border-line hover:border-line-strong"
         } ${className}`}
@@ -216,6 +224,47 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
     </div>
   );
 });
+
+/**
+ * Accessible inline validation / guidance message linked directly to a form control.
+ * Never relies on colour alone: pairs an explicit icon and semantic label with clear copy.
+ */
+export function FieldMessage({
+  id,
+  tone = "error",
+  message,
+  className = "",
+}: {
+  id?: string;
+  tone?: "error" | "warning" | "info";
+  message: string | null | undefined;
+  className?: string;
+}): JSX.Element | null {
+  if (!message) return null;
+  const Icon = tone === "error" ? AlertCircle : tone === "warning" ? AlertTriangle : Info;
+  const color =
+    tone === "error"
+      ? "text-state-error"
+      : tone === "warning"
+        ? "text-state-warning"
+        : "text-ink-muted";
+  const prefix = tone === "error" ? "Error: " : tone === "warning" ? "Warning: " : "Note: ";
+
+  return (
+    <div
+      id={id}
+      role={tone === "error" ? "alert" : "status"}
+      aria-live={tone === "error" ? "assertive" : "polite"}
+      className={`mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug ${color} ${className}`}
+    >
+      <Icon size={13} strokeWidth={ICON_STROKE} className="mt-0.5 shrink-0" aria-hidden="true" />
+      <span>
+        <span className="sr-only">{prefix}</span>
+        {message}
+      </span>
+    </div>
+  );
+}
 
 /* ------------------------------------------------------------------ Switch */
 
@@ -367,7 +416,14 @@ export function Popover({
 
 /* ------------------------------------------------------------------ Dialog */
 
-/** Accessible confirmation / modal dialog for destructive or important actions. */
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Accessible confirmation / modal dialog for destructive or important decisions.
+ * Features safe-default initial focus, keyboard Tab focus trapping, Escape close,
+ * and automatic focus restoration to the invoking control.
+ */
 export function Dialog({
   open,
   onClose,
@@ -390,13 +446,38 @@ export function Dialog({
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
-    dialogRef.current?.focus();
+
+    // Prefer focusing the designated safe action (e.g. Cancel) rather than a destructive confirm button.
+    const root = dialogRef.current;
+    if (root) {
+      const safeBtn = root.querySelector<HTMLElement>('[data-dialog-safe="true"]');
+      const closeBtn = root.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
+      (safeBtn ?? closeBtn ?? root).focus();
+    }
+
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
@@ -420,7 +501,7 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className="animate-popover w-full max-w-[400px] rounded-2xl border border-line bg-bg-popover p-5 text-ink-primary shadow-dialog outline-none"
+        className="animate-popover w-full max-w-[408px] rounded-2xl border border-line bg-bg-popover p-5 text-ink-primary shadow-dialog outline-none"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -461,7 +542,7 @@ export function Tooltip({
       {children}
       <span
         role="tooltip"
-        className={`pointer-events-none absolute left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-elevated px-2 py-1 text-[11px] font-medium text-ink-primary opacity-0 shadow-popover transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 ${
+        className={`pointer-events-none absolute left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 text-[11px] font-medium text-ink-primary opacity-0 shadow-popover transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 ${
           side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
         }`}
       >
@@ -473,100 +554,124 @@ export function Tooltip({
 
 /* ------------------------------------------------------------------- Toast */
 
-export type ToastTone = "success" | "info" | "warning" | "error";
+export type ToastTone = FeedbackTone;
 
-interface ToastItem {
-  id: number;
-  message: string;
-  tone: ToastTone;
+/** Trigger a subtle, deduplicated toast via the unified feedback service. */
+export function showToast(
+  message: string,
+  tone: ToastTone = "success",
+  durationMs?: number,
+  dedupeKey?: string,
+): void {
+  feedback.toast(message, { tone, durationMs, dedupeKey });
 }
 
-interface ToastStore {
-  toast: ToastItem | null;
-  show: (message: string, tone?: ToastTone, durationMs?: number) => void;
-  dismiss: () => void;
-}
+const TOAST_SEVERITY_LABEL: Record<ToastTone, string> = {
+  success: "Success: ",
+  info: "Info: ",
+  warning: "Warning: ",
+  error: "Error: ",
+};
 
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
-let toastSeq = 0;
-
-export const useToastStore = create<ToastStore>()((set) => ({
-  toast: null,
-  show: (message, tone = "success", durationMs = 2600) => {
-    if (toastTimer) clearTimeout(toastTimer);
-    const id = ++toastSeq;
-    set({ toast: { id, message, tone } });
-    toastTimer = setTimeout(() => {
-      set((s) => (s.toast?.id === id ? { toast: null } : s));
-      toastTimer = null;
-    }, durationMs);
-  },
-  dismiss: () => {
-    if (toastTimer) {
-      clearTimeout(toastTimer);
-      toastTimer = null;
-    }
-    set({ toast: null });
-  },
-}));
-
-/** Trigger a subtle, readable confirmation toast anywhere in the renderer. */
-export function showToast(message: string, tone: ToastTone = "success", durationMs = 2600): void {
-  useToastStore.getState().show(message, tone, durationMs);
-}
-
-/** Floating bottom pill toast inspired by Eave's quiet feedback treatment. */
+/**
+ * Stacked floating pill toast viewport powered by `useFeedbackStore`.
+ * Deduplicated, keyboard-dismissible, non-blocking, and safe on narrow windows.
+ */
 export function ToastViewport({ className = "" }: { className?: string }): JSX.Element | null {
-  const toast = useToastStore((s) => s.toast);
-  if (!toast) return null;
-
-  const icon =
-    toast.tone === "success" ? (
-      <Check size={14} strokeWidth={2} className="text-state-success" aria-hidden="true" />
-    ) : toast.tone === "error" ? (
-      <AlertCircle size={14} strokeWidth={ICON_STROKE} className="text-state-error" aria-hidden="true" />
-    ) : toast.tone === "warning" ? (
-      <AlertTriangle size={14} strokeWidth={ICON_STROKE} className="text-state-warning" aria-hidden="true" />
-    ) : (
-      <Info size={14} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
-    );
+  const toasts = useFeedbackStore((s) => s.toasts);
+  const dismissToast = useFeedbackStore((s) => s.dismissToast);
+  if (toasts.length === 0) return null;
 
   return (
     <div
-      role="status"
-      aria-live="polite"
-      className={`animate-entry pointer-events-none fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-bg-popover px-3.5 py-1.5 text-[12.5px] font-medium text-ink-primary shadow-toast ${className}`}
+      aria-label="Notifications"
+      className={`pointer-events-none fixed bottom-5 left-1/2 z-50 flex w-full max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col-reverse items-center gap-2 ${className}`}
     >
-      {icon}
-      <span>{toast.message}</span>
+      {toasts.map((toast) => {
+        const isError = toast.tone === "error";
+        const icon =
+          toast.tone === "success" ? (
+            <Check size={14} strokeWidth={2} className="shrink-0 text-state-success" aria-hidden="true" />
+          ) : toast.tone === "error" ? (
+            <AlertCircle
+              size={14}
+              strokeWidth={ICON_STROKE}
+              className="shrink-0 text-state-error"
+              aria-hidden="true"
+            />
+          ) : toast.tone === "warning" ? (
+            <AlertTriangle
+              size={14}
+              strokeWidth={ICON_STROKE}
+              className="shrink-0 text-state-warning"
+              aria-hidden="true"
+            />
+          ) : (
+            <Info
+              size={14}
+              strokeWidth={ICON_STROKE}
+              className="shrink-0 text-accent-text"
+              aria-hidden="true"
+            />
+          );
+
+        return (
+          <div
+            key={toast.id}
+            role={isError ? "alert" : "status"}
+            aria-live={isError ? "assertive" : "polite"}
+            className={`animate-entry pointer-events-auto flex max-w-[440px] items-center gap-2 rounded-full border bg-bg-popover py-1.5 pl-3.5 pr-2 text-[12.5px] font-medium text-ink-primary shadow-toast ${
+              isError ? "border-state-error-border" : "border-line"
+            }`}
+          >
+            {icon}
+            <span className="min-w-0 leading-snug">
+              <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
+              {toast.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => dismissToast(toast.id)}
+              aria-label="Dismiss notification"
+              className={`ml-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+            >
+              <X size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 /* --------------------------------------------------------- Notice / Banner */
 
-export type NoticeTone = "info" | "success" | "warning" | "error";
+export type NoticeTone = FeedbackTone;
 
-const NOTICE_STYLES: Record<NoticeTone, { wrap: string; icon: string; title: string }> = {
+const NOTICE_STYLES: Record<NoticeTone, { wrap: string; icon: string; title: string; sr: string }> = {
   info: {
     wrap: "border-line-subtle bg-bg-subtle text-ink-secondary",
     icon: "text-state-info",
     title: "text-ink-primary",
+    sr: "Notice: ",
   },
   success: {
-    wrap: "border-state-success/25 bg-state-success-soft text-ink-primary",
+    wrap: "border-state-success-border bg-state-success-soft text-ink-primary",
     icon: "text-state-success",
     title: "text-state-success",
+    sr: "Success: ",
   },
   warning: {
-    wrap: "border-state-warning/25 bg-state-warning-soft text-ink-primary",
+    wrap: "border-state-warning-border bg-state-warning-soft text-ink-primary",
     icon: "text-state-warning",
     title: "text-state-warning",
+    sr: "Warning: ",
   },
   error: {
-    wrap: "border-state-error/30 bg-state-error-soft text-ink-primary",
+    wrap: "border-state-error-border bg-state-error-soft text-ink-primary",
     icon: "text-state-error",
     title: "text-state-error",
+    sr: "Error: ",
   },
 };
 
@@ -602,11 +707,11 @@ export function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       aria-live={tone === "error" ? "assertive" : "polite"}
-      className={`flex items-center justify-between gap-3 rounded-xl border ${
+      className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border sm:flex-nowrap ${
         compact ? "px-3 py-2 text-[12px]" : "px-4 py-2.5 text-[12.5px]"
       } ${s.wrap} ${className}`}
     >
-      <div className="flex min-w-0 items-start gap-2.5">
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <Icon
           size={15}
           strokeWidth={ICON_STROKE}
@@ -614,8 +719,9 @@ export function Notice({
           aria-hidden="true"
         />
         <div className="min-w-0 leading-snug">
+          <span className="sr-only">{s.sr}</span>
           {title && <span className={`mr-1.5 font-semibold ${s.title}`}>{title}</span>}
-          <span className={tone === "error" ? "text-state-error" : ""}>{message}</span>
+          <span className={tone === "error" ? "text-ink-primary" : ""}>{message}</span>
         </div>
       </div>
       {(action || onDismiss) && (
@@ -634,6 +740,51 @@ export function Notice({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Renders deduplicated persistent banners from `useFeedbackStore`.
+ * Keeps unresolved issues calm, compact, actionable, and cleanly stacked on small windows.
+ */
+export function BannerStack({
+  onAction,
+  className = "",
+}: {
+  onAction: (kind: FeedbackActionKind) => void;
+  className?: string;
+}): JSX.Element | null {
+  const banners = useFeedbackStore((s) => s.banners);
+  const resolveBanner = useFeedbackStore((s) => s.resolveBanner);
+  if (banners.length === 0) return null;
+
+  return (
+    <div
+      aria-label="Active alerts"
+      className={`shrink-0 space-y-1.5 border-b border-line-subtle bg-bg-app px-4 py-2 ${className}`}
+    >
+      {banners.map((b) => (
+        <Notice
+          key={b.id}
+          tone={b.tone}
+          compact
+          title={b.title}
+          message={b.message}
+          action={
+            b.action ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onAction(b.action!.kind)}
+              >
+                {b.action.label}
+              </Button>
+            ) : undefined
+          }
+          onDismiss={b.dismissible ? () => resolveBanner(b.dedupeKey) : undefined}
+        />
+      ))}
     </div>
   );
 }
@@ -787,7 +938,7 @@ export function Card({
 }): JSX.Element {
   const styles =
     variant === "tint"
-      ? "bg-accent-tint border border-accent/20"
+      ? "bg-accent-tint border border-accent-border"
       : variant === "subtle"
         ? "bg-bg-subtle border border-line-subtle"
         : "bg-bg-surface border border-line-subtle";
