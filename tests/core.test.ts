@@ -21,6 +21,7 @@ import {
   validateModelId,
 } from "../src/shared/feedback";
 import { feedback, useFeedbackStore } from "../src/renderer/src/lib/feedbackService";
+import { clampOverlayBounds } from "../src/shared/overlayBounds";
 import type { LlmProviderId, PersonaId, RendererSettings, Settings } from "../src/shared/types";
 
 function makeSettings(persona: PersonaId = "interview"): Settings {
@@ -548,4 +549,22 @@ test("feedbackService deduplicates toasts, expires timers cleanly, and manages p
 
   feedback.clearAll();
   assert.equal(useFeedbackStore.getState().banners.length, 0);
+});
+
+test("clampOverlayBounds keeps overlay reachable across display boundaries and monitor disconnects", () => {
+  const primary = { x: 0, y: 0, width: 1920, height: 1080 };
+  // Dragging way off top-right clamps back so header stays reachable
+  const offTopRight = clampOverlayBounds({ x: 2400, y: -300, width: 420, height: 500 }, [primary]);
+  assert.equal(offTopRight.y, 0);
+  assert.equal(offTopRight.x, 1920 - 120);
+
+  // Disconnected secondary monitor snaps cleanly onto remaining primary display
+  const disconnected = clampOverlayBounds({ x: 3000, y: 200, width: 420, height: 500 }, [primary]);
+  assert.ok(disconnected.x <= primary.width - 120);
+
+  // Oversized bounds clamp to display dimensions
+  const smallDisplay = { x: 0, y: 0, width: 800, height: 600 };
+  const oversized = clampOverlayBounds({ x: 50, y: 50, width: 1200, height: 900 }, [smallDisplay]);
+  assert.equal(oversized.width, 800);
+  assert.equal(oversized.height, 600);
 });

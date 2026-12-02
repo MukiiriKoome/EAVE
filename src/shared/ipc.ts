@@ -52,6 +52,13 @@ export const IPC = {
 export type AppWindowEvent = "overlay-shown" | "overlay-hidden" | "control-restored";
 
 /** Payload mirrored from the control window to the stealth overlay. */
+export interface OverlayPreviousAnswer {
+  id: string;
+  question: string;
+  answer: string;
+  createdAt: number;
+}
+
 export interface OverlaySyncPayload {
   listening: boolean;
   transcribing: boolean;
@@ -62,6 +69,7 @@ export interface OverlaySyncPayload {
   answering: boolean;
   provider: string;
   persona: string;
+  previousAnswers?: OverlayPreviousAnswer[];
 }
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];

@@ -3,6 +3,13 @@ import { join } from "node:path";
 import { getSettings, saveSettings } from "./settings";
 import { APP_NAME } from "@shared/branding";
 import { IPC, type AppWindowEvent } from "@shared/ipc";
+import {
+  clampOverlayBounds,
+  OVERLAY_DEFAULT_HEIGHT,
+  OVERLAY_DEFAULT_WIDTH,
+  OVERLAY_MIN_HEIGHT,
+  OVERLAY_MIN_WIDTH,
+} from "@shared/overlayBounds";
 
 let controlWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -99,24 +106,64 @@ export function createControlWindow(): BrowserWindow {
   return controlWindow;
 }
 
+function getDisplayWorkAreas(): { x: number; y: number; width: number; height: number }[] {
+  return screen.getAllDisplays().map((d) => d.workArea);
+}
+
+function persistOverlayBounds(): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  try {
+    const b = overlayWindow.getBounds();
+    saveSettings({
+      overlay: {
+        bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
+      },
+    });
+  } catch (err) {
+    console.warn("Failed to persist overlay bounds:", err);
+  }
+}
+
+function clampCurrentOverlayToDisplays(): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const clamped = clampOverlayBounds(overlayWindow.getBounds(), getDisplayWorkAreas());
+  const cur = overlayWindow.getBounds();
+  if (
+    clamped.x !== cur.x ||
+    clamped.y !== cur.y ||
+    clamped.width !== cur.width ||
+    clamped.height !== cur.height
+  ) {
+    overlayWindow.setBounds(clamped);
+  }
+}
+
 export function createOverlayWindow(): BrowserWindow {
   const { workArea } = screen.getPrimaryDisplay();
-  const width = 420;
-  const height = 500;
-
   const settings = getSettings();
+
+  const defaultBounds = {
+    width: OVERLAY_DEFAULT_WIDTH,
+    height: OVERLAY_DEFAULT_HEIGHT,
+    x: workArea.x + workArea.width - OVERLAY_DEFAULT_WIDTH - 24,
+    y: workArea.y + 24,
+  };
+  const initialBounds = clampOverlayBounds(
+    settings.overlay.bounds ?? defaultBounds,
+    getDisplayWorkAreas(),
+  );
 
   // On Linux X11/Wayland, focusable:false blocks window-manager move/resize grabs on
   // frameless transparent windows, so keep the overlay focusable on Linux.
   const canUseNonFocusable = process.platform !== "linux";
 
   overlayWindow = new BrowserWindow({
-    width,
-    height,
-    minWidth: 320,
-    minHeight: 240,
-    x: workArea.x + workArea.width - width - 24,
-    y: workArea.y + 24,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    minWidth: OVERLAY_MIN_WIDTH,
+    minHeight: OVERLAY_MIN_HEIGHT,
+    x: initialBounds.x,
+    y: initialBounds.y,
     frame: false,
     transparent: true,
     resizable: true,
@@ -149,18 +196,37 @@ export function createOverlayWindow(): BrowserWindow {
   applyClickThrough(settings.overlay.clickThrough);
   applyHideFromDock(settings.overlay.hideFromDock);
 
-  // Re-assert protection on lifecycle and display topology changes.
-  const onDisplayChanged = (): void => reapplyOverlayProtection();
+  // Re-assert protection & clamp bounds on lifecycle and display topology changes.
+  const onDisplayChanged = (): void => {
+    reapplyOverlayProtection();
+    clampCurrentOverlayToDisplays();
+  };
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  const onResized = (): void => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      persistOverlayBounds();
+    }, 250);
+  };
+
   overlayWindow.on("ready-to-show", reapplyOverlayProtection);
   overlayWindow.on("show", reapplyOverlayProtection);
   overlayWindow.on("restore", reapplyOverlayProtection);
+  overlayWindow.on("blur", () => {
+    dragAnchor = null;
+  });
   overlayWindow.on("hide", () => {
     dragAnchor = null;
   });
+  overlayWindow.on("resized", onResized);
   screen.on("display-metrics-changed", onDisplayChanged);
+  screen.on("display-removed", onDisplayChanged);
 
   overlayWindow.on("closed", () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
     screen.removeListener("display-metrics-changed", onDisplayChanged);
+    screen.removeListener("display-removed", onDisplayChanged);
     dragAnchor = null;
     overlayWindow = null;
   });
@@ -231,16 +297,22 @@ export function beginOverlayDrag(): void {
 export function moveOverlayDrag(): void {
   if (!overlayWindow || overlayWindow.isDestroyed() || !dragAnchor) return;
   const cursor = screen.getCursorScreenPoint();
-  overlayWindow.setBounds({
-    x: Math.round(cursor.x - dragAnchor.dx),
-    y: Math.round(cursor.y - dragAnchor.dy),
-    width: dragAnchor.width,
-    height: dragAnchor.height,
-  });
+  const next = clampOverlayBounds(
+    {
+      x: Math.round(cursor.x - dragAnchor.dx),
+      y: Math.round(cursor.y - dragAnchor.dy),
+      width: dragAnchor.width,
+      height: dragAnchor.height,
+    },
+    getDisplayWorkAreas(),
+  );
+  overlayWindow.setBounds(next);
 }
 
 export function endOverlayDrag(): void {
+  if (!dragAnchor) return;
   dragAnchor = null;
+  persistOverlayBounds();
 }
 
 export function applyHideFromDock(hidden: boolean): void {

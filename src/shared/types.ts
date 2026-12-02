@@ -89,6 +89,13 @@ export interface OverlaySettings {
   neverStealFocus: boolean;
   /** Hide app from Dock / app switcher where supported (macOS). */
   hideFromDock: boolean;
+  /** Last persisted overlay window bounds (clamped to active displays on restore). */
+  bounds?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
 }
 
 export interface PlatformInfo {

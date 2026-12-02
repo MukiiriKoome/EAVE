@@ -205,6 +205,8 @@ export function ControlApp(): JSX.Element {
   const transcript = useStore((s) => s.transcript);
   const answer = useStore((s) => s.answer);
   const answering = useStore((s) => s.answering);
+  const previousAnswers = useStore((s) => s.previousAnswers);
+
   useEffect(() => {
     const lastThem = [...transcript].reverse().find((t) => t.speaker === "them")?.text ?? "";
     window.keet.overlay.push({
@@ -217,8 +219,25 @@ export function ControlApp(): JSX.Element {
       answering,
       provider: settings ? `${settings.llm.provider} · ${settings.stt.provider}` : "",
       persona: settings ? PERSONA_LABELS[settings.context.persona] : "",
+      previousAnswers: previousAnswers.slice(0, 6).map((a) => ({
+        id: a.id,
+        question: a.question,
+        answer: a.text,
+        createdAt: a.createdAt,
+      })),
     });
-  }, [listening, transcribing, status, error, transcript, answer, answering, settings, lastFocus]);
+  }, [
+    listening,
+    transcribing,
+    status,
+    error,
+    transcript,
+    answer,
+    answering,
+    settings,
+    lastFocus,
+    previousAnswers,
+  ]);
 
   const start = async (): Promise<void> => {
     if (starting) return;
