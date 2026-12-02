@@ -1,0 +1,73 @@
+{
+  "name": "keet",
+  "version": "0.1.0",
+  "description": "Open-source, local-first real-time meeting & interview copilot. A privacy-respecting alternative to Parakeet AI / Cluely: streaming transcription plus a stealth AI answer overlay, with bring-your-own-key models.",
+  "author": "Eesh Saxena",
+  "license": "MIT",
+  "main": "./out/main/index.js",
+  "homepage": "https://github.com/eeshsaxena/keet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eeshsaxena/keet.git"
+  },
+  "keywords": [
+    "electron",
+    "interview-copilot",
+    "meeting-assistant",
+    "ai-meeting-notes",
+    "real-time-transcription",
+    "speech-to-text",
+    "whisper",
+    "parakeet",
+    "cluely-alternative",
+    "parakeet-ai-alternative",
+    "local-first",
+    "byok"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "lint": "eslint .",
+    "test": "esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=out/core.test.mjs && node --test out/core.test.mjs",
+    "package": "electron-vite build && electron-builder",
+    "package:win": "electron-vite build && electron-builder --win",
+    "package:mac": "electron-vite build && electron-builder --mac",
+    "package:linux": "electron-vite build && electron-builder --linux"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.32.1",
+    "@google/genai": "^3.6.1",
+    "lucide-react": "^1.86.0",
+    "openai": "^4.73.0"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^3.3.3",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@typescript-eslint/eslint-plugin": "^8.18.1",
+    "@typescript-eslint/parser": "^8.18.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "eslint": "^9.17.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.1",
+    "vite": "^5.4.11",
+    "zustand": "^5.0.2"
+  }
+}

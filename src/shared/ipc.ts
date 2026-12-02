@@ -1,0 +1,64 @@
+/** Centralized IPC channel names so main/preload/renderer never drift. */
+export const IPC = {
+  // settings
+  settingsGet: "settings:get",
+  settingsSet: "settings:set",
+  settingsSetApiKey: "settings:set-api-key",
+  settingsReset: "settings:reset",
+  settingsChanged: "settings:changed",
+
+  // llm streaming & test
+  llmStart: "llm:start",
+  llmCancel: "llm:cancel",
+  llmToken: "llm:token",
+  llmEnd: "llm:end",
+  llmTest: "llm:test",
+  llmListModels: "llm:list-models",
+
+  // stt (cloud, batch-per-utterance)
+  sttTranscribe: "stt:transcribe",
+
+  // overlay / window control
+  overlayToggle: "overlay:toggle",
+  overlaySetClickThrough: "overlay:set-click-through",
+  overlaySetContentProtection: "overlay:set-content-protection",
+  overlaySetFocusable: "overlay:set-focusable",
+  overlaySetHideFromDock: "overlay:set-hide-from-dock",
+  overlaySetVisible: "overlay:set-visible",
+  overlayDragStart: "overlay:drag-start",
+  overlayDragMove: "overlay:drag-move",
+  overlayDragEnd: "overlay:drag-end",
+  panicToggle: "app:panic-toggle",
+
+  // control renderer pushes UI state -> main relays to the overlay renderer
+  overlayPush: "overlay:push",
+  overlaySync: "overlay:sync",
+  overlayRequestSync: "overlay:request-sync",
+  overlayTriggerAnswer: "overlay:trigger-answer",
+
+  // global hotkeys (main -> control renderer)
+  hotkeyAnswer: "hotkey:answer",
+
+  // app
+  appGetPlatform: "app:get-platform",
+  appShowControl: "app:show-control",
+  appHideControl: "app:hide-control",
+  appSetMainContentProtection: "app:set-main-content-protection",
+  appQuit: "app:quit",
+  openExternal: "app:open-external",
+} as const;
+
+/** Payload mirrored from the control window to the stealth overlay. */
+export interface OverlaySyncPayload {
+  listening: boolean;
+  transcribing: boolean;
+  status: string;
+  error: string | null;
+  lastQuestion: string;
+  answer: string;
+  answering: boolean;
+  provider: string;
+  persona: string;
+}
+
+export type IpcChannel = (typeof IPC)[keyof typeof IPC];

@@ -1,0 +1,219 @@
+import type {
+  RendererSettings,
+  Speaker,
+  TranscriptEntry,
+  ConversationTurn,
+  LlmRequest,
+} from "@shared/types";
+import { AudioEngine } from "./audio";
+import { transcribeUtterance } from "./stt";
+import { requestAnswer } from "./llm";
+import { looksLikeQuestion } from "./questions";
+import { warmupLocalWhisper } from "./localWhisperClient";
+
+export interface PipelineCallbacks {
+  getSettings: () => RendererSettings;
+  onTranscript: (e: TranscriptEntry) => void;
+  onLevel?: (speaker: Speaker, level: number) => void;
+  onTranscribing?: (active: boolean) => void;
+  onStatus: (s: string) => void;
+  onError: (message: string) => void;
+  onAnswerStart: (meta: { question: string; shorter?: boolean }) => void;
+  onAnswerDelta: (delta: string) => void;
+  onAnswerDone: () => void;
+}
+
+const NOISE_ONLY_RE =
+  /^([[(]?\s*(blank_audio|silence|inaudible|music|applause)\s*[\])]?|\.{2,}|\W+)$/i;
+
+/** Returns cleaned transcript text, or "" if the output is empty / Whisper silence artifact. */
+export function sanitizeTranscriptText(raw: string): string {
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text || NOISE_ONLY_RE.test(text)) return "";
+  return text;
+}
+
+/**
+ * Orchestrates the real-time loop: audio -> VAD/utterance -> STT -> transcript
+ * -> (auto or manual) LLM answer. Owns the rolling conversation history.
+ */
+export class Pipeline {
+  private engine: AudioEngine | null = null;
+  private starting = false;
+  private activeTranscriptions = 0;
+  private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
+  private history: ConversationTurn[] = [];
+  private cancelAnswer: (() => void) | null = null;
+
+  constructor(private cb: PipelineCallbacks) {}
+
+  get running(): boolean {
+    return this.engine !== null;
+  }
+
+  async start(): Promise<void> {
+    if (this.engine || this.starting) return;
+    this.starting = true;
+
+    try {
+      const s = this.cb.getSettings();
+      const isLocalWhisper = s.stt.provider === "local-whisper";
+
+      const engine = new AudioEngine({
+        micEnabled: s.capture.micEnabled,
+        systemEnabled: s.capture.systemEnabled,
+        micDeviceId: s.capture.micDeviceId,
+        vadThreshold: s.capture.vadThreshold,
+        silenceMs: s.capture.silenceMs,
+        onUtterance: this.handleUtterance,
+        onLevel: this.cb.onLevel,
+        onError: this.cb.onError,
+      });
+
+      this.cb.onStatus("Requesting audio access…");
+      await engine.start();
+      this.engine = engine;
+
+      if (isLocalWhisper) {
+        this.cb.onStatus("Preparing local speech model…");
+        warmupLocalWhisper(s.stt.model || "Xenova/whisper-base")
+          .then(() => {
+            if (this.engine === engine) this.cb.onStatus("Listening to your conversation.");
+          })
+          .catch((err) => {
+            if (this.engine === engine) {
+              this.cb.onError(
+                `Local speech model failed to load: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              this.cb.onStatus("Audio active (speech model error)");
+            }
+          });
+      } else {
+        this.cb.onStatus("Listening to your conversation.");
+      }
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  stop(): void {
+    this.engine?.stop();
+    this.engine = null;
+    this.starting = false;
+    this.activeTranscriptions = 0;
+    this.cb.onTranscribing?.(false);
+    this.cancelAnswer?.();
+    this.cancelAnswer = null;
+    this.cb.onStatus("Ready when you are.");
+  }
+
+  private handleUtterance = async (speaker: Speaker, samples: Float32Array): Promise<void> => {
+    this.activeTranscriptions += 1;
+    this.cb.onTranscribing?.(true);
+
+    let text = "";
+    try {
+      const raw = await transcribeUtterance(this.cb.getSettings(), speaker, samples);
+      text = sanitizeTranscriptText(raw);
+    } catch (err) {
+      this.cb.onError(err instanceof Error ? err.message : String(err));
+      return;
+    } finally {
+      this.activeTranscriptions = Math.max(0, this.activeTranscriptions - 1);
+      this.cb.onTranscribing?.(this.activeTranscriptions > 0);
+    }
+
+    if (!text) return;
+
+    // Prevent repeated identical segments from the same speaker within 3.5 seconds.
+    const now = Date.now();
+    if (
+      this.lastUtterance &&
+      this.lastUtterance.speaker === speaker &&
+      this.lastUtterance.text.toLowerCase() === text.toLowerCase() &&
+      now - this.lastUtterance.ts < 3500
+    ) {
+      return;
+    }
+    this.lastUtterance = { speaker, text, ts: now };
+
+    this.pushEntry(speaker, text);
+
+    const s = this.cb.getSettings();
+    if (speaker === "them" && s.behavior.autoAnswer) {
+      if (!s.behavior.autoAnswerQuestionsOnly || looksLikeQuestion(text)) this.answer(text);
+    }
+  };
+
+  private pushEntry(speaker: Speaker, text: string): void {
+    const entry: TranscriptEntry = {
+      id: crypto.randomUUID(),
+      speaker,
+      text,
+      ts: Date.now(),
+      final: true,
+    };
+    this.cb.onTranscript(entry);
+    this.history.push({ speaker, text });
+    if (this.history.length > 40) this.history = this.history.slice(-40);
+  }
+
+  /** Lets the user type a question manually (great for quick tests or silent follow-ups). */
+  askManual(question: string): void {
+    const clean = question.trim();
+    if (!clean) return;
+    this.pushEntry("them", clean);
+    this.answer(clean);
+  }
+
+  answer(focus: string, opts?: { shorter?: boolean }): void {
+    this.cancelAnswer?.();
+    const req: LlmRequest = {
+      requestId: crypto.randomUUID(),
+      history: this.history.slice(-12),
+      focus,
+      shorter: opts?.shorter || undefined,
+    };
+    let receivedChars = 0;
+    this.cb.onAnswerStart({ question: focus, shorter: opts?.shorter });
+    this.cancelAnswer = requestAnswer(req, {
+      onToken: (delta) => {
+        receivedChars += delta.length;
+        this.cb.onAnswerDelta(delta);
+      },
+      onDone: () => {
+        this.cancelAnswer = null;
+        if (receivedChars === 0) {
+          this.cb.onError(
+            "The AI provider returned an empty response. Try again or check your model in Settings.",
+          );
+        }
+        this.cb.onAnswerDone();
+      },
+      onError: (m) => {
+        this.cancelAnswer = null;
+        this.cb.onError(m);
+        this.cb.onAnswerDone();
+      },
+    });
+  }
+
+  answerLatest(): void {
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      if (this.history[i].speaker === "them") {
+        this.answer(this.history[i].text);
+        return;
+      }
+    }
+    this.cb.onError(
+      "No question from the other speaker yet. Start listening or type a prompt below.",
+    );
+  }
+
+  reset(): void {
+    this.history = [];
+    this.lastUtterance = null;
+    this.cancelAnswer?.();
+    this.cancelAnswer = null;
+  }
+}

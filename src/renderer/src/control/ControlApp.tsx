@@ -1,0 +1,520 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { APP_NAME } from "@shared/branding";
+import type { PersonaId } from "@shared/types";
+import { useStore } from "../store";
+import { Pipeline } from "../lib/pipeline";
+import { formatProviderLabel, isAiReady, PERSONA_DESCRIPTIONS, PERSONA_LABELS } from "../lib/readiness";
+import { EaveBrandTile, EaveMark, useApplyTheme } from "../components/EaveBrand";
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ICON_STROKE,
+  Mic,
+  MODE_ICONS,
+  PictureInPicture2,
+  SlidersHorizontal,
+  Square,
+} from "../components/icons";
+import { SetupPopover } from "../components/SetupPopover";
+import {
+  Button,
+  FOCUS_RING,
+  IconButton,
+  Popover,
+  ToastViewport,
+  Tooltip,
+  showToast,
+} from "../components/ui";
+import { LivePanel } from "./LivePanel";
+import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
+
+type View = "session" | "settings";
+
+const MODE_ORDER: PersonaId[] = [
+  "interview",
+  "meeting",
+  "sales",
+  "coding",
+  "lecture",
+  "custom",
+];
+
+/** Leaf component so high-frequency audio levels never re-render the full app tree. */
+function LiveAcousticBars(): JSX.Element {
+  const micLevel = useStore((s) => s.micLevel);
+  const systemLevel = useStore((s) => s.systemLevel);
+  const active = Math.min(1, Math.max(micLevel, systemLevel) * 9);
+  const s1 = Math.max(0.28, active);
+  const s2 = Math.max(0.45, active * 0.85);
+  const s3 = Math.max(0.22, active * 0.65);
+
+  return (
+    <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+      <span
+        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
+        style={{ transform: `scaleY(${s1})` }}
+      />
+      <span
+        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
+        style={{ transform: `scaleY(${s2})` }}
+      />
+      <span
+        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
+        style={{ transform: `scaleY(${s3})` }}
+      />
+    </span>
+  );
+}
+
+export function ControlApp(): JSX.Element {
+  const settings = useStore((s) => s.settings);
+  const listening = useStore((s) => s.listening);
+  const transcribing = useStore((s) => s.transcribing);
+  const status = useStore((s) => s.status);
+  const error = useStore((s) => s.error);
+  const micCheck = useStore((s) => s.micCheck);
+  const systemCheck = useStore((s) => s.systemCheck);
+  const setSettings = useStore((s) => s.setSettings);
+  const setListening = useStore((s) => s.setListening);
+  const setStatus = useStore((s) => s.setStatus);
+  const setError = useStore((s) => s.setError);
+
+  const [view, setView] = useState<View>("session");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
+  const [starting, setStarting] = useState(false);
+  const [lastFocus, setLastFocus] = useState<string>("");
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const pipelineRef = useRef<Pipeline | null>(null);
+
+  const openSettings = useCallback((sec: SettingsSection = "ai"): void => {
+    setSetupOpen(false);
+    setModeMenuOpen(false);
+    setSettingsSection(sec);
+    setView("settings");
+  }, []);
+
+  useApplyTheme(settings?.appearance?.theme);
+
+  // Load + subscribe settings.
+  useEffect(() => {
+    window.keet.settings.get().then(setSettings);
+    return window.keet.settings.onChanged(setSettings);
+  }, [setSettings]);
+
+  // Build the pipeline once. All callbacks read fresh state via getState().
+  useEffect(() => {
+    const st = useStore.getState;
+    pipelineRef.current = new Pipeline({
+      getSettings: () =>
+        st().settings ??
+        (() => {
+          throw new Error("Settings not loaded yet");
+        })(),
+      onTranscript: (e) => {
+        st().addTranscript(e);
+        if (e.speaker === "them") setLastFocus(e.text);
+      },
+      onLevel: (speaker, level) => st().setAudioLevel(speaker, level),
+      onTranscribing: (active) => st().setTranscribing(active),
+      onStatus: (s) => st().setStatus(s),
+      onError: (m) => st().setError(m),
+      onAnswerStart: (meta) => {
+        const curSettings = st().settings;
+        st().startAnswer({
+          question: meta.question,
+          providerLabel: curSettings ? formatProviderLabel(curSettings) : "",
+          shorter: meta.shorter,
+        });
+      },
+      onAnswerDelta: (d) => st().appendAnswer(d),
+      onAnswerDone: () => st().endAnswer(),
+    });
+    return () => pipelineRef.current?.stop();
+  }, []);
+
+  // Global "answer now" hotkey (Ctrl/Cmd+Enter) and overlay trigger.
+  useEffect(() => window.keet.hotkeys.onAnswer(() => pipelineRef.current?.answerLatest()), []);
+
+  // Mirror UI state to the floating assistant overlay.
+  const transcript = useStore((s) => s.transcript);
+  const answer = useStore((s) => s.answer);
+  const answering = useStore((s) => s.answering);
+  useEffect(() => {
+    const lastThem = [...transcript].reverse().find((t) => t.speaker === "them")?.text ?? "";
+    window.keet.overlay.push({
+      listening,
+      transcribing,
+      status,
+      error,
+      lastQuestion: lastFocus || lastThem,
+      answer,
+      answering,
+      provider: settings ? `${settings.llm.provider} · ${settings.stt.provider}` : "",
+      persona: settings ? PERSONA_LABELS[settings.context.persona] : "",
+    });
+  }, [listening, transcribing, status, error, transcript, answer, answering, settings, lastFocus]);
+
+  const start = async (): Promise<void> => {
+    if (starting) return;
+    const cur = useStore.getState().settings;
+    if (cur && !cur.capture.micEnabled && !cur.capture.systemEnabled) {
+      setError("Both microphone and call audio are turned off. Enable at least one source in Audio settings.");
+      setSetupOpen(true);
+      return;
+    }
+
+    setError(null);
+    setSetupOpen(false);
+    setStarting(true);
+    try {
+      await pipelineRef.current?.start();
+      setListening(true);
+      window.keet.overlay.setVisible(true);
+      // Only hide the main window if the user explicitly opted into autoHideMainOnListen.
+      if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
+        window.keet.app.hideControl();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setListening(false);
+      setStatus("Ready when you are.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const stop = (): void => {
+    pipelineRef.current?.stop();
+    setListening(false);
+  };
+
+  const handleModeChange = (persona: PersonaId): void => {
+    setModeMenuOpen(false);
+    window.keet.settings.set({ context: { persona } }).then((next) => {
+      setSettings(next);
+      showToast(`Mode: ${PERSONA_LABELS[persona]}`, "info", 2200);
+    });
+  };
+
+  const disableClickThrough = (): void => {
+    window.keet.overlay.setClickThrough(false);
+    window.keet.settings.set({ overlay: { clickThrough: false } }).then((next) => {
+      setSettings(next);
+      showToast("Overlay unlocked", "info");
+    });
+  };
+
+  const triggerAnswer = (text?: string, opts?: { shorter?: boolean }): void => {
+    if (text) {
+      setLastFocus(text);
+      pipelineRef.current?.answer(text, opts);
+    } else {
+      pipelineRef.current?.answerLatest();
+    }
+  };
+
+  const triggerManual = (question: string): void => {
+    setLastFocus(question.trim());
+    pipelineRef.current?.askManual(question);
+  };
+
+  if (!settings) {
+    return (
+      <div className="grid h-screen place-items-center bg-bg-app text-sm text-ink-muted">
+        <div className="flex items-center gap-2.5">
+          <EaveMark size={18} className="text-accent-text" />
+          <span>Loading {APP_NAME}…</span>
+        </div>
+      </div>
+    );
+  }
+
+  const readiness = isAiReady(settings);
+  const activeMode = settings.context.persona;
+  const ActiveModeIcon = MODE_ICONS[activeMode];
+
+  // Honest 3-item setup count: AI provider, Microphone, Call audio.
+  const micReady = (listening && settings.capture.micEnabled) || micCheck.status === "ready";
+  const sysReady = (listening && settings.capture.systemEnabled) || systemCheck.status === "ready";
+  const readyCount = [readiness.ready, micReady, sysReady].filter(Boolean).length;
+  const allReady = readyCount === 3;
+
+  const isMac = navigator.platform.toLowerCase().includes("mac");
+  const modKey = isMac ? "⌘" : "Ctrl";
+
+  return (
+    <div className="flex h-screen flex-col bg-bg-app text-ink-primary">
+      {/* Compact single-row application header (54px) */}
+      <header className="relative z-30 flex h-[54px] shrink-0 items-center gap-2 border-b border-line-subtle bg-bg-app px-3.5">
+        {/* Left: Brand identity + Mode selector (or Settings back nav) */}
+        <div className="flex min-w-0 items-center gap-2">
+          {view === "settings" ? (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => setView("session")}>
+                <ArrowLeft size={15} strokeWidth={ICON_STROKE} />
+                <span>Session</span>
+              </Button>
+              <span className="h-4 w-px bg-line-subtle" aria-hidden="true" />
+              <span className="text-[14px] font-medium tracking-[-0.01em] text-ink-primary">
+                Settings
+              </span>
+            </>
+          ) : (
+            <>
+              <div className="mr-1 flex items-center gap-2" translate="no">
+                <EaveBrandTile size="sm" />
+                <span className="text-[15px] font-medium tracking-[-0.015em] text-ink-primary">
+                  {APP_NAME}
+                </span>
+              </div>
+
+              {/* Conversation Mode Dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSetupOpen(false);
+                    setModeMenuOpen((o) => !o);
+                  }}
+                  aria-haspopup="listbox"
+                  aria-expanded={modeMenuOpen}
+                  aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
+                  title={PERSONA_DESCRIPTIONS[activeMode]}
+                  className={`inline-flex h-[30px] items-center gap-1.5 rounded-lg border border-line bg-bg-surface px-2.5 text-[13px] text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
+                >
+                  <ActiveModeIcon
+                    size={14}
+                    strokeWidth={ICON_STROKE}
+                    className="shrink-0 text-ink-secondary"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{PERSONA_LABELS[activeMode]}</span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={ICON_STROKE}
+                    className={`shrink-0 text-ink-muted transition-transform duration-150 ${
+                      modeMenuOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Popover
+                  open={modeMenuOpen}
+                  onClose={() => setModeMenuOpen(false)}
+                  align="left"
+                  widthClass="w-[316px]"
+                  role="listbox"
+                  ariaLabel="Conversation mode"
+                  className="p-1.5"
+                >
+                  <div
+                    onKeyDown={(e) => {
+                      const idx = MODE_ORDER.indexOf(activeMode);
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        handleModeChange(
+                          MODE_ORDER[(idx - 1 + MODE_ORDER.length) % MODE_ORDER.length],
+                        );
+                      }
+                    }}
+                  >
+                    <div className="px-2.5 pb-1.5 pt-1 text-[11.5px] font-medium text-ink-muted">
+                      Conversation mode
+                    </div>
+                    {MODE_ORDER.map((id) => {
+                      const selected = id === activeMode;
+                      const ModeIcon = MODE_ICONS[id];
+                      return (
+                        <button
+                          key={id}
+                          role="option"
+                          aria-selected={selected}
+                          type="button"
+                          onClick={() => handleModeChange(id)}
+                          className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS_RING} ${
+                            selected
+                              ? "bg-accent-tint text-ink-primary"
+                              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                          }`}
+                        >
+                          <ModeIcon
+                            size={15}
+                            strokeWidth={ICON_STROKE}
+                            className={`mt-0.5 shrink-0 ${
+                              selected ? "text-accent-text" : "text-ink-muted"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2 text-[13px] font-medium">
+                              <span className={selected ? "text-accent-text" : "text-ink-primary"}>
+                                {PERSONA_LABELS[id]}
+                              </span>
+                              {selected && (
+                                <Check
+                                  size={14}
+                                  strokeWidth={2}
+                                  className="shrink-0 text-accent-text"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] leading-snug text-ink-muted">
+                              {PERSONA_DESCRIPTIONS[id]}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Popover>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex-1" />
+
+        {/* Right: Setup readiness pill, utility controls, and primary listening CTA */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {settings.overlay.clickThrough && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={disableClickThrough}
+              className="border-state-warning/40 bg-state-warning-soft text-state-warning hover:border-state-warning/60"
+              title={`Overlay is ignoring clicks. Click to unlock (${modKey}+Shift+C).`}
+            >
+              Unlock overlay
+            </Button>
+          )}
+
+          {view === "session" && (
+            <div className="relative">
+              <button
+                type="button"
+                id="eave-setup-chip"
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  setSetupOpen((o) => !o);
+                }}
+                aria-expanded={setupOpen}
+                aria-haspopup="dialog"
+                className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border border-line bg-bg-surface px-2.5 text-[12.5px] text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    allReady ? "bg-state-success" : "bg-state-warning"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={ICON_STROKE}
+                  className={`text-ink-muted transition-transform duration-150 ${
+                    setupOpen ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              <SetupPopover
+                open={setupOpen}
+                onClose={() => setSetupOpen(false)}
+                onOpenSettings={openSettings}
+              />
+            </div>
+          )}
+
+          <Tooltip label={`Overlay (${modKey}+\\)`}>
+            <IconButton
+              size="sm"
+              variant="bordered"
+              onClick={() => window.keet.overlay.toggle()}
+              aria-label="Toggle floating assistant"
+            >
+              <PictureInPicture2 size={16} strokeWidth={ICON_STROKE} />
+            </IconButton>
+          </Tooltip>
+
+          {view !== "settings" && (
+            <Tooltip label="Settings">
+              <IconButton
+                size="sm"
+                variant="bordered"
+                onClick={() => openSettings("ai")}
+                aria-label="Settings"
+              >
+                <SlidersHorizontal size={16} strokeWidth={ICON_STROKE} />
+              </IconButton>
+            </Tooltip>
+          )}
+
+          {view === "session" && (
+            <div className="ml-0.5 flex items-center gap-1.5" aria-live="polite">
+              {listening ? (
+                <>
+                  <div
+                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-2.5 py-1.5 text-[12px] font-medium text-state-success sm:flex"
+                    title={status}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-state-success animate-pulse-soft" />
+                    <span>{transcribing ? "Transcribing…" : "Listening"}</span>
+                    <LiveAcousticBars />
+                  </div>
+                  <Button variant="secondary" size="md" onClick={stop}>
+                    <Square size={13} strokeWidth={ICON_STROKE} className="fill-current" />
+                    <span>Stop</span>
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="md"
+                  loading={starting}
+                  onClick={() => void start()}
+                  className="px-3.5"
+                >
+                  <Mic size={15} strokeWidth={ICON_STROKE} />
+                  <span>{starting ? "Starting…" : "Start listening"}</span>
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Main body */}
+      <main className="min-h-0 flex-1">
+        {view === "session" ? (
+          <LivePanel
+            readiness={readiness}
+            focusQuestion={lastFocus}
+            onOpenSettings={openSettings}
+            onAnswerNow={() => triggerAnswer()}
+            onAnswerText={(text) => triggerAnswer(text)}
+            onShorterAnswer={(text) => triggerAnswer(text, { shorter: true })}
+            onAskManual={triggerManual}
+            onClear={() => {
+              setLastFocus("");
+              useStore.getState().clearConversation();
+              pipelineRef.current?.reset();
+              showToast("Conversation cleared", "info");
+            }}
+          />
+        ) : (
+          <SettingsPanel initialSection={settingsSection} />
+        )}
+      </main>
+
+      <ToastViewport />
+    </div>
+  );
+}

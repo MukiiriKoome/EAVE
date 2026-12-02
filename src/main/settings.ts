@@ -1,0 +1,262 @@
+import { app, BrowserWindow, safeStorage } from "electron";
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  LLM_DEFAULT_MODELS,
+  STT_DEFAULT_MODELS,
+  type ApiKeyProvider,
+  type ApiKeyStatus,
+  type RendererSettings,
+  type Settings,
+  type SettingsPatch,
+} from "@shared/types";
+import { IPC } from "@shared/ipc";
+
+const API_KEY_PROVIDERS: ApiKeyProvider[] = [
+  "anthropic",
+  "openai",
+  "gemini",
+  "groq",
+  "openai-compatible",
+];
+
+/** Legacy placeholder model IDs shipped in v0.1.0 that do not exist on Anthropic's API. */
+const LEGACY_MODEL_MIGRATIONS: Record<string, string> = {
+  "claude-sonnet-5": LLM_DEFAULT_MODELS.anthropic,
+  "claude-opus-5": "claude-opus-4-5-20251101",
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  stt: {
+    provider: "local-whisper",
+    model: STT_DEFAULT_MODELS["local-whisper"],
+    language: "auto",
+  },
+  llm: {
+    provider: "anthropic",
+    model: LLM_DEFAULT_MODELS.anthropic,
+  },
+  apiKeys: {},
+  endpoints: {
+    ollamaBaseUrl: "http://localhost:11434",
+    openaiCompatibleBaseUrl: "",
+  },
+  context: {
+    role: "",
+    resume: "",
+    jobDescription: "",
+    extraContext: "",
+    persona: "interview",
+    customSystemPrompt: "",
+  },
+  behavior: {
+    autoAnswer: true,
+    autoAnswerQuestionsOnly: true,
+    answerStyle: "concise",
+  },
+  overlay: {
+    opacity: 0.95,
+    fontSize: 14,
+    clickThrough: false,
+    contentProtection: true,
+    protectMainWindow: false,
+    autoHideMainOnListen: false,
+    neverStealFocus: true,
+    hideFromDock: false,
+  },
+  capture: {
+    micEnabled: true,
+    systemEnabled: true,
+    micDeviceId: "",
+    vadThreshold: 0.015,
+    silenceMs: 900,
+  },
+  appearance: {
+    theme: "dark",
+  },
+};
+
+interface PersistedSettings extends Omit<Settings, "apiKeys"> {
+  /** Legacy plaintext keys (auto-migrated to encryptedApiKeys when safeStorage is available). */
+  apiKeys?: Record<string, string>;
+  /** Base64-encoded OS keychain-encrypted keys (via Electron safeStorage). */
+  encryptedApiKeys?: Record<string, string>;
+}
+
+let cache: Settings | null = null;
+
+function settingsPath(): string {
+  const dir = app.getPath("userData");
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const target = join(dir, "settings.json");
+
+  // Safe migration from legacy Keet userData directory when upgrading to Eave.
+  if (!existsSync(target)) {
+    const parent = dirname(dir);
+    for (const legacyName of ["keet", "Keet"]) {
+      const legacyFile = join(parent, legacyName, "settings.json");
+      if (legacyFile !== target && existsSync(legacyFile)) {
+        try {
+          writeFileSync(target, readFileSync(legacyFile, "utf-8"), "utf-8");
+          break;
+        } catch {
+          // Ignore migration write errors and fall back to defaults.
+        }
+      }
+    }
+  }
+  return target;
+}
+
+/** Deep-merge saved values over defaults so new fields always get a default. */
+function merge<T>(base: T, override: unknown): T {
+  if (override === null || typeof override !== "object" || Array.isArray(override)) {
+    return override === undefined ? base : (override as T);
+  }
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(override as Record<string, unknown>)) {
+    const b = (base as Record<string, unknown>)[k];
+    out[k] = b !== null && typeof b === "object" && !Array.isArray(b) ? merge(b, v) : v;
+  }
+  return out as T;
+}
+
+function canEncrypt(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
+function loadApiKeys(raw: PersistedSettings): Record<string, string> {
+  const keys: Record<string, string> = {};
+  if (raw.apiKeys && typeof raw.apiKeys === "object") {
+    for (const [k, v] of Object.entries(raw.apiKeys)) {
+      if (typeof v === "string" && v.trim()) keys[k] = v.trim();
+    }
+  }
+  if (raw.encryptedApiKeys && typeof raw.encryptedApiKeys === "object" && canEncrypt()) {
+    for (const [k, b64] of Object.entries(raw.encryptedApiKeys)) {
+      if (typeof b64 !== "string" || !b64) continue;
+      try {
+        const decrypted = safeStorage.decryptString(Buffer.from(b64, "base64")).trim();
+        if (decrypted) keys[k] = decrypted;
+      } catch {
+        // Ignore unreadable entries (e.g. moved across machines/keychains).
+      }
+    }
+  }
+  return keys;
+}
+
+function persist(settings: Settings): void {
+  const { apiKeys, ...rest } = settings;
+  const payload: PersistedSettings = { ...rest };
+
+  if (canEncrypt()) {
+    const encrypted: Record<string, string> = {};
+    for (const [k, v] of Object.entries(apiKeys)) {
+      if (v && v.trim()) {
+        encrypted[k] = safeStorage.encryptString(v.trim()).toString("base64");
+      }
+    }
+    payload.encryptedApiKeys = encrypted;
+  } else {
+    payload.apiKeys = apiKeys;
+  }
+
+  try {
+    const target = settingsPath();
+    const tmp = `${target}.tmp`;
+    writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8");
+    renameSync(tmp, target);
+  } catch (err) {
+    console.error("Failed to persist settings:", err);
+  }
+}
+
+function maskKey(key: string | undefined): ApiKeyStatus {
+  const trimmed = (key || "").trim();
+  if (!trimmed) return { configured: false, hint: "" };
+  const tail = trimmed.length >= 4 ? trimmed.slice(-4) : trimmed;
+  return { configured: true, hint: `••••${tail}` };
+}
+
+export function toRendererSettings(settings: Settings): RendererSettings {
+  const { apiKeys, ...rest } = settings;
+  const apiKeyStatus = {} as Record<ApiKeyProvider, ApiKeyStatus>;
+  for (const p of API_KEY_PROVIDERS) {
+    apiKeyStatus[p] = maskKey(apiKeys[p]);
+  }
+  return { ...rest, apiKeyStatus };
+}
+
+function broadcast(settings: Settings): void {
+  const safe = toRendererSettings(settings);
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC.settingsChanged, safe);
+    }
+  }
+}
+
+export function getSettings(): Settings {
+  if (cache) return cache;
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath(), "utf-8")) as PersistedSettings;
+    const keys = loadApiKeys(raw);
+    const merged = merge(DEFAULT_SETTINGS, { ...raw, apiKeys: keys });
+
+    // Auto-migrate invalid legacy Anthropic model IDs.
+    if (merged.llm.model in LEGACY_MODEL_MIGRATIONS) {
+      merged.llm.model = LEGACY_MODEL_MIGRATIONS[merged.llm.model];
+    }
+    // Auto-migrate dropped "webspeech" STT provider to local-whisper.
+    if ((merged.stt.provider as string) === "webspeech") {
+      merged.stt.provider = "local-whisper";
+      merged.stt.model = STT_DEFAULT_MODELS["local-whisper"];
+    }
+
+    cache = merged;
+  } catch {
+    cache = structuredClone(DEFAULT_SETTINGS);
+  }
+  return cache;
+}
+
+export function getRendererSettings(): RendererSettings {
+  return toRendererSettings(getSettings());
+}
+
+export function saveSettings(partial: SettingsPatch): RendererSettings {
+  const current = getSettings();
+  const next = merge(current, partial);
+  // Preserve existing main-process API keys untouched.
+  next.apiKeys = current.apiKeys;
+  cache = next;
+  persist(next);
+  broadcast(next);
+  return toRendererSettings(next);
+}
+
+export function setApiKey(provider: ApiKeyProvider, value: string): RendererSettings {
+  const current = getSettings();
+  const trimmed = value.trim();
+  const nextKeys = { ...current.apiKeys };
+  if (trimmed) nextKeys[provider] = trimmed;
+  else delete nextKeys[provider];
+
+  const next: Settings = { ...current, apiKeys: nextKeys };
+  cache = next;
+  persist(next);
+  broadcast(next);
+  return toRendererSettings(next);
+}
+
+export function resetSettings(): RendererSettings {
+  cache = structuredClone(DEFAULT_SETTINGS);
+  persist(cache);
+  broadcast(cache);
+  return toRendererSettings(cache);
+}

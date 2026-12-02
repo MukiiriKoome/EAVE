@@ -1,0 +1,769 @@
+import { useEffect, useRef, useState } from "react";
+import { useStore, type AnswerEntry } from "../store";
+import { copyTextToClipboard } from "../lib/clipboard";
+import { looksLikeQuestion } from "../lib/questions";
+import { formatProviderLabel } from "../lib/readiness";
+import { AnswerMarkdown } from "../components/AnswerMarkdown";
+import {
+  AlignLeft,
+  ArrowRight,
+  ArrowUp,
+  ChevronDown,
+  Copy,
+  ICON_STROKE,
+  Mic,
+  RefreshCw,
+  Trash2,
+  Zap,
+} from "../components/icons";
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  FOCUS_RING,
+  IconButton,
+  Kbd,
+  Notice,
+  Skeleton,
+  Spinner,
+  StatusIndicator,
+  Tooltip,
+  showToast,
+} from "../components/ui";
+import type { SettingsSection } from "./SettingsPanel";
+
+const EXAMPLE_QUESTIONS = [
+  "Help me introduce myself in a job interview",
+  "Explain how REST APIs work in simple terms",
+  "How should I respond to a client who says our price is too high?",
+];
+
+interface Props {
+  readiness: { ready: boolean; reason: string };
+  focusQuestion: string;
+  onOpenSettings: (section?: SettingsSection) => void;
+  onAnswerNow: () => void;
+  onAnswerText: (text: string) => void;
+  onShorterAnswer: (text: string) => void;
+  onAskManual: (question: string) => void;
+  onClear: () => void;
+}
+
+/** Leaf component so live audio level ticks never re-render the transcript or answer body. */
+function LiveChannelIndicators({
+  micEnabled,
+  systemEnabled,
+}: {
+  micEnabled: boolean;
+  systemEnabled: boolean;
+}): JSX.Element {
+  const micLevel = useStore((s) => s.micLevel);
+  const systemLevel = useStore((s) => s.systemLevel);
+  const speakingMic = micEnabled && micLevel > 0.014;
+  const speakingSys = systemEnabled && systemLevel > 0.014;
+  return (
+    <span className="inline-flex items-center gap-2 text-[11.5px] text-ink-muted">
+      {systemEnabled && (
+        <span className="inline-flex items-center gap-1">
+          <span
+            className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 ${
+              speakingSys ? "bg-state-success" : "bg-ink-muted/45"
+            }`}
+            aria-hidden="true"
+          />
+          <span>Them</span>
+        </span>
+      )}
+      {micEnabled && (
+        <span className="inline-flex items-center gap-1">
+          <span
+            className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 ${
+              speakingMic ? "bg-state-success" : "bg-ink-muted/45"
+            }`}
+            aria-hidden="true"
+          />
+          <span>You</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function LivePanel({
+  readiness,
+  focusQuestion,
+  onOpenSettings,
+  onAnswerNow,
+  onAnswerText,
+  onShorterAnswer,
+  onAskManual,
+  onClear,
+}: Props): JSX.Element {
+  const settings = useStore((s) => s.settings);
+  const listening = useStore((s) => s.listening);
+  const transcribing = useStore((s) => s.transcribing);
+  const error = useStore((s) => s.error);
+  const setError = useStore((s) => s.setError);
+  const transcript = useStore((s) => s.transcript);
+  const answer = useStore((s) => s.answer);
+  const answering = useStore((s) => s.answering);
+  const activeQuestion = useStore((s) => s.activeQuestion);
+  const activeProviderLabel = useStore((s) => s.activeProviderLabel);
+  const answerDurationMs = useStore((s) => s.answerDurationMs);
+  const previousAnswers = useStore((s) => s.previousAnswers);
+
+  const [manualInput, setManualInput] = useState("");
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const feedRef = useRef<HTMLDivElement>(null);
+  const feedStickRef = useRef(true);
+  const answerRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLInputElement>(null);
+  const prevAnsweringRef = useRef(false);
+
+  // Track whether the user is near the bottom of the transcript so new speech never yanks their scroll position.
+  const handleFeedScroll = (): void => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 56;
+    feedStickRef.current = nearBottom;
+    if (nearBottom && showJumpToLatest) setShowJumpToLatest(false);
+  };
+
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el || transcript.length === 0) return;
+    if (feedStickRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      setShowJumpToLatest(true);
+    }
+  }, [transcript]);
+
+  // When a brand-new answer begins, bring the reading pane cleanly back to the top so the lead sentence is visible.
+  useEffect(() => {
+    if (answering && !prevAnsweringRef.current) {
+      answerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    prevAnsweringRef.current = answering;
+  }, [answering]);
+
+  const jumpFeedToLatest = (): void => {
+    const el = feedRef.current;
+    if (!el) return;
+    feedStickRef.current = true;
+    setShowJumpToLatest(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
+
+  const submitManual = (): void => {
+    const q = manualInput.trim();
+    if (!q || answering) return;
+    setManualInput("");
+    onAskManual(q);
+  };
+
+  const handleExampleClick = (question: string): void => {
+    if (answering) return;
+    if (readiness.ready) {
+      onAskManual(question);
+    } else {
+      setManualInput(question);
+      composerRef.current?.focus();
+    }
+  };
+
+  const copyText = async (text: string, label = "Copied"): Promise<void> => {
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      showToast(label);
+    } else {
+      showToast("Could not copy to clipboard", "error");
+    }
+  };
+
+  const copyTranscript = async (): Promise<void> => {
+    if (transcript.length === 0) return;
+    const text = transcript
+      .map((t) => `[${formatTime(t.ts)}] ${t.speaker === "them" ? "Them" : "You"}: ${t.text}`)
+      .join("\n");
+    await copyText(text, "Transcript copied");
+  };
+
+  const hasContent = transcript.length > 0 || Boolean(answer) || previousAnswers.length > 0;
+  const lastThemIndex = findLastThemIndex(transcript);
+  const effectiveFocus = activeQuestion || focusQuestion;
+  const activeQuestionIndex = findHighlightedQuestionIndex(
+    transcript,
+    effectiveFocus,
+    lastThemIndex,
+  );
+  const activeQuestionText =
+    effectiveFocus || (lastThemIndex >= 0 ? transcript[lastThemIndex].text : "");
+  const hasOtherSpeakerTurn = lastThemIndex >= 0;
+
+  const isMac = navigator.platform.toLowerCase().includes("mac");
+  const modKey = isMac ? "⌘" : "Ctrl";
+
+  const providerName =
+    activeProviderLabel || (settings ? formatProviderLabel(settings) : "");
+  const answerMeta = answering
+    ? "Writing…"
+    : answer && providerName
+      ? `${providerName}${answerDurationMs ? ` · ${(answerDurationMs / 1000).toFixed(1)} s` : ""}`
+      : "";
+
+  return (
+    <div className="flex h-full flex-col bg-bg-app">
+      {/* Persistent actionable error banner */}
+      {error && (
+        <div className="shrink-0 border-b border-line-subtle bg-bg-app px-4 py-2">
+          {(() => {
+            const isAiError = /key|provider|model|ollama|endpoint|rate limit|quota|api/i.test(error);
+            const isAudioError = /mic|audio|capture|speech|whisper|device|permission|loopback/i.test(
+              error,
+            );
+            const action = isAiError ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  onOpenSettings("ai");
+                }}
+              >
+                Configure AI
+              </Button>
+            ) : isAudioError ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  onOpenSettings("audio");
+                }}
+              >
+                Audio settings
+              </Button>
+            ) : undefined;
+            return (
+              <Notice
+                tone="error"
+                compact
+                message={error}
+                action={action}
+                onDismiss={() => setError(null)}
+              />
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Asymmetric two-pane workspace: quiet 4.4fr Conversation | prominent 7.6fr Suggested answer */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(290px,4.4fr)_minmax(0,7.6fr)]">
+        {/* Left Pane: Quiet Conversation Transcript + Pill Composer */}
+        <section
+          aria-label="Conversation"
+          className="relative flex min-h-0 flex-col border-b border-line-subtle bg-bg-app md:border-b-0 md:border-r"
+        >
+          <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-3.5">
+            <h2 className="text-[12px] font-medium text-ink-muted">Conversation</h2>
+            <div className="flex items-center gap-1">
+              <Tooltip label="Copy transcript">
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  disabled={transcript.length === 0}
+                  onClick={() => void copyTranscript()}
+                  aria-label="Copy transcript"
+                >
+                  <Copy size={14} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              </Tooltip>
+              <Tooltip label="Clear conversation">
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  disabled={!hasContent}
+                  onClick={() => setConfirmClearOpen(true)}
+                  aria-label="Clear conversation"
+                >
+                  <Trash2 size={14} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              </Tooltip>
+            </div>
+          </div>
+
+          {/* Scrollable transcript feed */}
+          <div
+            ref={feedRef}
+            onScroll={handleFeedScroll}
+            className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-2"
+          >
+            {transcript.length === 0 ? (
+              <div className="space-y-3 pt-0.5">
+                <p className="text-[13.5px] leading-relaxed text-ink-muted">
+                  Speech from your call will appear here.
+                </p>
+                {listening && (
+                  <div className="flex items-center gap-3">
+                    <StatusIndicator
+                      tone={transcribing ? "accent" : "success"}
+                      pulse
+                      label={transcribing ? "Transcribing…" : "Listening"}
+                    />
+                    <LiveChannelIndicators
+                      micEnabled={Boolean(settings?.capture.micEnabled)}
+                      systemEnabled={Boolean(settings?.capture.systemEnabled)}
+                    />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3.5 pb-2">
+                {transcript.map((entry, idx) => {
+                  const isThem = entry.speaker === "them";
+                  const isActiveQuestion = idx === activeQuestionIndex;
+                  const isPastQuestion =
+                    isThem && !isActiveQuestion && looksLikeQuestion(entry.text);
+
+                  return (
+                    <article key={entry.id} className="transcript-item group">
+                      <div className="mb-1 flex items-center gap-2 text-[12px] text-ink-muted">
+                        <span className={isThem ? "font-medium text-ink-secondary" : ""}>
+                          {isThem ? "Them" : "You"}
+                        </span>
+                        <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
+                        {isThem && !isActiveQuestion && (
+                          <button
+                            type="button"
+                            onClick={() => onAnswerText(entry.text)}
+                            disabled={answering}
+                            className={`ml-auto rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-text opacity-0 transition-opacity hover:bg-accent-tint group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-0 ${FOCUS_RING}`}
+                          >
+                            Answer
+                          </button>
+                        )}
+                      </div>
+
+                      {isActiveQuestion ? (
+                        <div className="mt-1.5 rounded-[10px] bg-accent-tint px-3 py-2.5">
+                          <div className="mb-0.5 text-[11px] font-medium text-accent-text">
+                            Question
+                          </div>
+                          <p className="break-words text-[14px] leading-[1.55] text-ink-primary">
+                            {entry.text}
+                          </p>
+                        </div>
+                      ) : (
+                        <p
+                          className={`break-words text-[13.5px] leading-[1.58] ${
+                            isPastQuestion
+                              ? "border-l-2 border-accent-border pl-2.5 text-ink-secondary"
+                              : "text-ink-muted"
+                          }`}
+                        >
+                          {entry.text}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+
+                {listening && (
+                  <div className="flex items-center gap-3 pt-1">
+                    <StatusIndicator
+                      tone={transcribing ? "accent" : "success"}
+                      pulse
+                      label={transcribing ? "Transcribing…" : "Listening"}
+                    />
+                    <LiveChannelIndicators
+                      micEnabled={Boolean(settings?.capture.micEnabled)}
+                      systemEnabled={Boolean(settings?.capture.systemEnabled)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Non-intrusive jump-to-latest pill if new speech arrived while user scrolled up */}
+          {showJumpToLatest && (
+            <div className="pointer-events-none absolute bottom-[74px] left-1/2 z-10 -translate-x-1/2">
+              <button
+                type="button"
+                onClick={jumpFeedToLatest}
+                className={`pointer-events-auto inline-flex items-center gap-1 rounded-full border border-line bg-bg-popover px-3 py-1 text-[11.5px] font-medium text-ink-primary shadow-popover transition-colors hover:border-line-strong ${FOCUS_RING}`}
+              >
+                <span>Latest</span>
+                <ChevronDown size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* Sleek pill composer */}
+          <div className="shrink-0 px-4 pb-4 pt-2.5">
+            <div className="flex items-center gap-2 rounded-xl border border-line bg-bg-surface py-[5px] pl-3.5 pr-[5px] transition-[border-color,box-shadow] duration-150 focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent-soft">
+              <input
+                ref={composerRef}
+                name="prompt"
+                type="text"
+                autoComplete="off"
+                aria-label="Ask Eave anything"
+                value={manualInput}
+                onChange={(e) => setManualInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submitManual();
+                  }
+                }}
+                disabled={answering}
+                placeholder="Ask Eave anything"
+                className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+              />
+              <IconButton
+                size="xs"
+                variant="primary"
+                rounded="full"
+                disabled={!manualInput.trim() || answering}
+                onClick={submitManual}
+                aria-label="Send question"
+                title="Send question (Enter)"
+                className="h-7 w-7"
+              >
+                {answering ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
+              </IconButton>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Pane: Suggested Answer Workspace (Primary Focal Center) */}
+        <section aria-label="Suggested answer" className="flex min-h-0 flex-col bg-bg-app">
+          <div className="flex shrink-0 items-center justify-between gap-3 px-7 pb-2 pt-3.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[12px] font-medium text-ink-muted">Suggested answer</h2>
+              {previousAnswers.length > 0 && (answer || answering) && (
+                <span className="rounded-full bg-accent-tint px-2 py-0.5 text-[10.5px] font-medium text-accent-text">
+                  Latest
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5" aria-live="polite">
+              {answerMeta && (
+                <span className="text-[12px] tabular-nums text-ink-muted">{answerMeta}</span>
+              )}
+              {hasOtherSpeakerTurn && !answering && !answer && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={onAnswerNow}
+                  title={`Generate answer for latest remark (${modKey}+Enter)`}
+                >
+                  <Zap size={13} strokeWidth={ICON_STROKE} />
+                  <span>Answer now</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Scrollable Answer Column */}
+          <div ref={answerRef} className="scroll-panel min-h-0 flex-1 overflow-y-auto px-7 pb-8 pt-2">
+            {answer || answering || previousAnswers.length > 0 ? (
+              <div className="max-w-[65ch] pt-0.5">
+                {/* Latest Suggested Answer (Primary Prominence) */}
+                {answering && !answer ? (
+                  <div className="pt-1" aria-label="Generating suggested answer">
+                    <Skeleton className="mb-5 h-4 w-[62%]" />
+                    <div className="space-y-2.5">
+                      <Skeleton className="h-3 w-[94%]" />
+                      <Skeleton className="h-3 w-[88%]" />
+                      <Skeleton className="h-3 w-[70%]" />
+                    </div>
+                  </div>
+                ) : answer ? (
+                  <div>
+                    <AnswerMarkdown
+                      content={answer}
+                      streaming={answering}
+                      className="text-[15px]"
+                    />
+
+                    {/* Accessible post-answer actions */}
+                    {!answering && (
+                      <div className="mt-5 flex flex-wrap items-center gap-1.5">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void copyText(answer, "Copied")}
+                          title="Copy suggested answer"
+                        >
+                          <Copy size={14} strokeWidth={ICON_STROKE} />
+                          <span>Copy</span>
+                        </Button>
+
+                        {activeQuestionText && (
+                          <>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
+                              onClick={() => onShorterAnswer(activeQuestionText)}
+                              title="Generate a shorter, tighter answer"
+                            >
+                              <AlignLeft size={14} strokeWidth={ICON_STROKE} />
+                              <span>Shorter</span>
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
+                              onClick={() => onAnswerText(activeQuestionText)}
+                              title="Regenerate answer"
+                            >
+                              <RefreshCw size={14} strokeWidth={ICON_STROKE} />
+                              <span>Regenerate</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {/* Previous Answers (Visually Subordinate & Quietly Separated) */}
+                {previousAnswers.length > 0 && (
+                  <div className="mt-8 border-t border-line-subtle pt-5">
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-[12px] font-medium text-ink-muted">
+                        Previous answers ({previousAnswers.length})
+                      </h3>
+                    </div>
+                    <div className="space-y-2.5">
+                      {previousAnswers.map((item) => (
+                        <PreviousAnswerItem
+                          key={item.id}
+                          entry={item}
+                          disabled={answering}
+                          onCopy={() => void copyText(item.text, "Previous answer copied")}
+                          onRegenerate={
+                            item.question ? () => onAnswerText(item.question) : undefined
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Calm centered Empty State — no large empty answer box */
+              <div className="mx-auto flex h-full w-full max-w-[436px] flex-col justify-center pb-8">
+                <EmptyState
+                  icon={<Mic size={19} strokeWidth={ICON_STROKE} />}
+                  title="Ask, or start listening"
+                  description="Answers appear here as the conversation unfolds."
+                >
+                  <div className="mt-4 space-y-2">
+                    {EXAMPLE_QUESTIONS.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => handleExampleClick(q)}
+                        className={`group flex w-full items-center justify-between gap-3 rounded-[10px] border border-line bg-bg-surface px-3.5 py-2.5 text-left text-[13.5px] text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
+                      >
+                        <span className="min-w-0 flex-1 leading-snug">{q}</span>
+                        <ArrowRight
+                          size={15}
+                          strokeWidth={ICON_STROKE}
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink-primary"
+                        />
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-ink-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>{modKey}</Kbd>
+                      <Kbd>Enter</Kbd>
+                      <span className="ml-0.5">answer now</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>{modKey}</Kbd>
+                      <Kbd>\</Kbd>
+                      <span className="ml-0.5">overlay</span>
+                    </span>
+                  </div>
+
+                  {!readiness.ready && (
+                    <Notice
+                      tone="warning"
+                      compact
+                      className="mt-5"
+                      message="Connect an AI provider to generate responses."
+                      action={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => onOpenSettings("ai")}
+                        >
+                          Configure AI
+                        </Button>
+                      }
+                    />
+                  )}
+                </EmptyState>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Accessible confirmation dialog before wiping conversation history */}
+      <Dialog
+        open={confirmClearOpen}
+        onClose={() => setConfirmClearOpen(false)}
+        title="Clear conversation?"
+        description="This removes the current transcript and suggested answers from this session. Your settings and profile context remain untouched."
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmClearOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                setConfirmClearOpen(false);
+                onClear();
+              }}
+            >
+              Clear conversation
+            </Button>
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+/**
+ * Quieter, expandable history item that keeps earlier answers accessible without
+ * competing visually with the latest suggested answer.
+ */
+function PreviousAnswerItem({
+  entry,
+  disabled,
+  onCopy,
+  onRegenerate,
+}: {
+  entry: AnswerEntry;
+  disabled: boolean;
+  onCopy: () => void;
+  onRegenerate?: () => void;
+}): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const firstLine = (
+    entry.text
+      .split(/\r?\n/)
+      .find((l) => l.trim() && !l.trim().startsWith("```")) ?? ""
+  )
+    .replace(/^#+\s*/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
+
+  return (
+    <div className="rounded-xl border border-line-subtle bg-bg-surface/65 transition-colors hover:border-line">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className={`flex w-full items-start justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left ${FOCUS_RING}`}
+      >
+        <div className="min-w-0 flex-1">
+          {entry.question && (
+            <div className="truncate text-[12px] font-medium text-ink-secondary">
+              {entry.question}
+            </div>
+          )}
+          {!expanded && (
+            <div className="mt-0.5 truncate text-[12.5px] text-ink-muted">{firstLine}</div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 pt-0.5 text-[11px] tabular-nums text-ink-muted">
+          <span>{formatTime(entry.createdAt)}</span>
+          <ChevronDown
+            size={14}
+            strokeWidth={ICON_STROKE}
+            aria-hidden="true"
+            className={`transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+          />
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="border-t border-line-subtle px-3.5 pb-3 pt-2.5">
+          <AnswerMarkdown content={entry.text} compact className="text-[13.5px]" />
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] tabular-nums text-ink-muted">
+              {entry.providerLabel}
+              {entry.durationMs ? ` · ${(entry.durationMs / 1000).toFixed(1)} s` : ""}
+              {entry.shorter ? " · Shorter" : ""}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button variant="ghost" size="sm" className="h-6 px-2 text-[11.5px]" onClick={onCopy}>
+                <Copy size={12} strokeWidth={ICON_STROKE} />
+                <span>Copy</span>
+              </Button>
+              {onRegenerate && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={disabled}
+                  className="h-6 px-2 text-[11.5px]"
+                  onClick={onRegenerate}
+                >
+                  <RefreshCw size={12} strokeWidth={ICON_STROKE} />
+                  <span>Regenerate</span>
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function findLastThemIndex(transcript: { speaker: string }[]): number {
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    if (transcript[i].speaker === "them") return i;
+  }
+  return -1;
+}
+
+function findHighlightedQuestionIndex(
+  transcript: { speaker: string; text: string }[],
+  focusQuestion: string,
+  lastThemIndex: number,
+): number {
+  if (focusQuestion) {
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].speaker === "them" && transcript[i].text === focusQuestion) {
+        return i;
+      }
+    }
+  }
+  return lastThemIndex;
+}
+
+const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+function formatTime(ts: number): string {
+  return TIME_FMT.format(ts);
+}

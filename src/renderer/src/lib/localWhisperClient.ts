@@ -1,0 +1,60 @@
+/** Renderer-side client for the local Whisper worker. */
+
+interface Pending {
+  resolve: (text: string) => void;
+  reject: (err: Error) => void;
+}
+
+let worker: Worker | null = null;
+const pending = new Map<string, Pending>();
+
+function getWorker(): Worker {
+  if (worker) return worker;
+  const w = new Worker(new URL("./localWhisper.worker.ts", import.meta.url), { type: "module" });
+  w.onmessage = (e: MessageEvent): void => {
+    const m = e.data as { type: string; id?: string; text?: string; error?: string };
+    if (m.type === "result" && m.id) {
+      pending.get(m.id)?.resolve(m.text ?? "");
+      pending.delete(m.id);
+    } else if (m.type === "ready" && m.id) {
+      pending.get(m.id)?.resolve("");
+      pending.delete(m.id);
+    } else if (m.type === "error" && m.id && pending.has(m.id)) {
+      pending.get(m.id)?.reject(new Error(m.error ?? "Local speech model failed"));
+      pending.delete(m.id);
+    }
+  };
+  w.onerror = (e): void => {
+    // Reset worker reference so the next call spawns a fresh worker instead of hanging.
+    worker = null;
+    for (const p of pending.values()) {
+      p.reject(new Error(e.message || "Local speech worker crashed. Try again."));
+    }
+    pending.clear();
+  };
+  worker = w;
+  return w;
+}
+
+/** Kick off model download/initialization ahead of the first utterance and resolve when ready. */
+export function warmupLocalWhisper(model: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    pending.set(id, { resolve: () => resolve(), reject });
+    getWorker().postMessage({ type: "warmup", id, model });
+  });
+}
+
+export function localWhisperTranscribe(
+  audio: Float32Array,
+  model: string,
+  language: string,
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    pending.set(id, { resolve, reject });
+    // Copy so we can transfer the buffer without detaching the caller's array.
+    const copy = audio.slice();
+    getWorker().postMessage({ type: "transcribe", id, model, language, audio: copy }, [copy.buffer]);
+  });
+}
