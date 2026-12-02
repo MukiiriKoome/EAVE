@@ -28,6 +28,7 @@ import {
   Square,
 } from "../components/icons";
 import { SetupPopover } from "../components/SetupPopover";
+import { OnboardingModal } from "../components/OnboardingModal";
 import {
   Button,
   FOCUS_RING,
@@ -96,6 +97,14 @@ export function ControlApp(): JSX.Element {
   const [lastFocus, setLastFocus] = useState<string>("");
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    if (!settings.onboarding?.completed && !settings.onboarding?.skipped && !isAiReady(settings)) {
+      setOnboardingOpen(true);
+    }
+  }, [settings]);
   const pipelineRef = useRef<Pipeline | null>(null);
 
   const openSettings = useCallback((sec: SettingsSection = "ai"): void => {
@@ -617,6 +626,7 @@ export function ControlApp(): JSX.Element {
       </main>
 
       <ToastViewport />
+      <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
     </div>
   );
 }

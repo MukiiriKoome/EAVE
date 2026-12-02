@@ -74,6 +74,10 @@ export const DEFAULT_SETTINGS: Settings = {
   appearance: {
     theme: "dark",
   },
+  onboarding: {
+    completed: false,
+    skipped: false,
+  },
 };
 
 interface PersistedSettings extends Omit<Settings, "apiKeys"> {

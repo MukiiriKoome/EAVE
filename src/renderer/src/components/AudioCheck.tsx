@@ -360,10 +360,50 @@ export function AudioCheck(): JSX.Element {
         <Notice
           tone="warning"
           compact
-          title="Troubleshooting"
-          message="On Linux, verify PipeWire/PulseAudio monitor permissions when sharing audio. On macOS, install BlackHole for call loopback. On Windows, check Privacy & Security → Microphone."
+          title="Audio issue detected"
+          message="Check the troubleshooting guide below to resolve microphone or call-audio capture issues."
         />
       )}
+
+      <details className="rounded-xl border border-line-subtle bg-bg-subtle px-4 py-3 text-[12px] text-ink-secondary">
+        <summary className="cursor-pointer select-none font-medium text-ink-primary">
+          Audio troubleshooting guide
+        </summary>
+        <ul className="mt-2.5 space-y-1.5 leading-relaxed text-ink-muted">
+          <li>
+            <span className="font-medium text-ink-secondary">Missing microphone:</span> Connect a
+            headset or USB mic, then reopen Audio settings to refresh the device list.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">Permission denied:</span> Allow
+            microphone access in OS Privacy settings, then restart Eave.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">No microphone signal:</span> Check
+            hardware mute switches and OS input volume, then run Test microphone again.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">No system / call audio:</span> Play
+            audio in your call or browser while testing. On Linux Wayland, select the screen/window
+            with audio sharing enabled in the portal prompt.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">Incorrect input device:</span> Choose
+            your active headset or mic explicitly in the Microphone dropdown instead of System
+            default.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">Device disconnected:</span> If a
+            Bluetooth or USB device drops mid-call, stop listening, reconnect, and restart the
+            session.
+          </li>
+          <li>
+            <span className="font-medium text-ink-secondary">Unsupported OS capture:</span> On
+            macOS, install a virtual loopback device (e.g. BlackHole) if desktop audio is not
+            available natively.
+          </li>
+        </ul>
+      </details>
     </div>
   );
 }

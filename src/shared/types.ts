@@ -127,6 +127,10 @@ export interface Settings {
   overlay: OverlaySettings;
   capture: CaptureSettings;
   appearance: AppearanceSettings;
+  onboarding?: {
+    completed: boolean;
+    skipped: boolean;
+  };
 }
 
 /** Safe subset of Settings exposed to renderer windows (raw API keys never leave main). */

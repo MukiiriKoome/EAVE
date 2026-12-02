@@ -1,0 +1,336 @@
+import { useEffect, useState } from "react";
+import { validateApiKey } from "@shared/feedback";
+import {
+  LLM_DEFAULT_MODELS,
+  type LlmProviderId,
+  type TestConnectionResult,
+} from "@shared/types";
+import { feedback } from "../lib/feedbackService";
+import { isAiReady } from "../lib/readiness";
+import { useStore } from "../store";
+import { AudioCheck } from "./AudioCheck";
+import { CheckCircle2, Cpu, ICON_STROKE, Mic, Sparkles } from "./icons";
+import { Button, Dialog, FieldMessage, Input, Notice, Select, Spinner } from "./ui";
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+/**
+ * Calm, 3-step onboarding modal guiding new users to their first useful answer:
+ *   1. Choose & test an AI provider
+ *   2. Check microphone & call audio
+ *   3. Try Eave with a sample question
+ */
+export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
+  const micCheck = useStore((s) => s.micCheck);
+
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [apiKey, setApiKey] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [savingKey, setSavingKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+
+  const [samplePrompt, setSamplePrompt] = useState(
+    "Give me a 2-sentence introduction for a senior product engineer interview.",
+  );
+  const [sampleAnswer, setSampleAnswer] = useState("");
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+
+  // Skip already-completed Step 1 on initial open if AI is already configured.
+  useEffect(() => {
+    if (!open || !settings) return;
+    if (isAiReady(settings)) {
+      setStep((prev) => (prev === 1 ? 2 : prev));
+    }
+  }, [open, settings]);
+
+  if (!open || !settings) return null;
+
+  const aiReady = isAiReady(settings);
+  const provider = settings.llm.provider;
+  const needsKey = provider !== "ollama";
+
+  const handleProviderChange = async (next: LlmProviderId): Promise<void> => {
+    setTestResult(null);
+    setKeyError(null);
+    try {
+      const updated = await window.keet.settings.set({
+        llm: { provider: next, model: LLM_DEFAULT_MODELS[next] },
+      });
+      setSettings(updated);
+    } catch {
+      feedback.toast("Could not switch provider", { tone: "error" });
+    }
+  };
+
+  const handleSaveKey = async (): Promise<void> => {
+    if (provider === "ollama") return;
+    const err = validateApiKey(provider, apiKey);
+    if (err) {
+      setKeyError(err);
+      return;
+    }
+    setSavingKey(true);
+    setKeyError(null);
+    try {
+      const updated = await window.keet.settings.setApiKey(provider, apiKey.trim());
+      setSettings(updated);
+      setApiKey("");
+      feedback.toast("API key saved", { tone: "success", dedupeKey: "onboarding:key" });
+    } catch {
+      setKeyError("Could not save API key. Please try again.");
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleTestConnection = async (): Promise<void> => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await window.keet.llm.test();
+      setTestResult(res);
+    } catch {
+      setTestResult({ ok: false, message: "Connection test failed." });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleTrySample = async (): Promise<void> => {
+    if (!aiReady || !samplePrompt.trim()) return;
+    setGenerating(true);
+    setSampleAnswer("");
+    setSampleError(null);
+
+    const reqId = `onboarding-${Date.now()}`;
+    const offDelta = window.keet.llm.onToken((t) => {
+      if (t.requestId === reqId) setSampleAnswer((prev) => prev + t.delta);
+    });
+    const offEnd = window.keet.llm.onEnd((e) => {
+      if (e.requestId !== reqId) return;
+      offDelta();
+      offEnd();
+      setGenerating(false);
+      if (e.error) setSampleError(e.error);
+    });
+
+    try {
+      window.keet.llm.start({
+        requestId: reqId,
+        focus: samplePrompt.trim(),
+        history: [],
+      });
+    } catch {
+      offDelta();
+      offEnd();
+      setGenerating(false);
+      setSampleError("Could not start sample request.");
+    }
+  };
+
+  const handleSkip = async (): Promise<void> => {
+    try {
+      const updated = await window.keet.settings.set({
+        onboarding: { completed: false, skipped: true },
+      });
+      setSettings(updated);
+    } catch {
+      /* ignore */
+    }
+    onClose();
+  };
+
+  const handleFinish = async (): Promise<void> => {
+    try {
+      const updated = await window.keet.settings.set({
+        onboarding: { completed: true, skipped: false },
+      });
+      setSettings(updated);
+    } catch {
+      /* ignore */
+    }
+    onClose();
+  };
+
+  const stepsMeta = [
+    { id: 1 as const, label: "AI provider", icon: Cpu, done: aiReady },
+    { id: 2 as const, label: "Audio", icon: Mic, done: micCheck.status === "ready" },
+    { id: 3 as const, label: "Try Eave", icon: Sparkles, done: Boolean(sampleAnswer) },
+  ];
+
+  return (
+    <Dialog
+      open={open}
+      onClose={() => void handleSkip()}
+      title="Welcome to Eave"
+      description="Get set up in three quick steps so you can generate your first answer."
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button variant="ghost" size="sm" data-dialog-safe="true" onClick={() => void handleSkip()}>
+            Skip for now
+          </Button>
+          <div className="flex items-center gap-2">
+            {step > 1 && (
+              <Button variant="secondary" size="sm" onClick={() => setStep((s) => (s === 3 ? 2 : 1))}>
+                Back
+              </Button>
+            )}
+            {step < 3 ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={step === 1 && !aiReady}
+                onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+              >
+                Continue
+              </Button>
+            ) : (
+              <Button variant="primary" size="sm" onClick={() => void handleFinish()}>
+                Finish setup
+              </Button>
+            )}
+          </div>
+        </div>
+      }
+    >
+      {/* Stepper */}
+      <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-bg-subtle p-1">
+        {stepsMeta.map((s) => {
+          const Icon = s.icon;
+          const active = step === s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setStep(s.id)}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${
+                active
+                  ? "bg-bg-elevated text-ink-primary shadow-sm"
+                  : "text-ink-muted hover:text-ink-primary"
+              }`}
+            >
+              {s.done ? (
+                <CheckCircle2 size={13} strokeWidth={ICON_STROKE} className="text-state-success" />
+              ) : (
+                <Icon size={13} strokeWidth={ICON_STROKE} />
+              )}
+              <span>{s.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {step === 1 && (
+        <div className="space-y-3">
+          <Select
+            value={provider}
+            onChange={(e) => void handleProviderChange(e.target.value as LlmProviderId)}
+            options={[
+              ["gemini", "Google Gemini (Free tier via AI Studio)"],
+              ["anthropic", "Anthropic (Claude)"],
+              ["openai", "OpenAI (GPT)"],
+              ["ollama", "Ollama (Local, offline)"],
+              ["openai-compatible", "OpenAI-compatible endpoint"],
+            ]}
+          />
+          {provider === "gemini" && (
+            <p className="text-[11.5px] leading-relaxed text-ink-muted">
+              Free-tier limits and model availability depend on Google&apos;s current offering.
+            </p>
+          )}
+          {needsKey && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
+                    if (keyError) setKeyError(null);
+                  }}
+                  placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
+                  error={Boolean(keyError)}
+                />
+                <Button
+                  variant="secondary"
+                  size="md"
+                  loading={savingKey}
+                  disabled={!apiKey.trim()}
+                  onClick={() => void handleSaveKey()}
+                >
+                  Save
+                </Button>
+              </div>
+              <FieldMessage message={keyError} />
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[12px] text-ink-secondary">
+              {aiReady ? "Provider configured" : "Configure a provider to continue"}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={testing}
+              disabled={!aiReady}
+              onClick={() => void handleTestConnection()}
+            >
+              Test connection
+            </Button>
+          </div>
+          {testResult && (
+            <Notice
+              tone={testResult.ok ? "success" : "error"}
+              compact
+              message={testResult.message}
+            />
+          )}
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="max-h-[320px] space-y-3 overflow-y-auto pr-1">
+          <AudioCheck />
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="space-y-3">
+          <p className="text-[12.5px] leading-relaxed text-ink-secondary">
+            Ask a sample question below without starting a live call. When you&apos;re ready for a
+            real meeting, click <strong className="text-ink-primary">Start listening</strong> or
+            toggle the floating assistant with <strong className="text-ink-primary">Ctrl+\</strong>.
+          </p>
+          <div className="flex items-center gap-2">
+            <Input
+              value={samplePrompt}
+              onChange={(e) => setSamplePrompt(e.target.value)}
+              placeholder="Ask a sample question…"
+            />
+            <Button
+              variant="primary"
+              size="md"
+              disabled={!aiReady || generating || !samplePrompt.trim()}
+              onClick={() => void handleTrySample()}
+            >
+              {generating ? <Spinner size={13} /> : "Ask"}
+            </Button>
+          </div>
+          {sampleError && <Notice tone="error" compact message={sampleError} />}
+          {sampleAnswer && (
+            <div className="max-h-[160px] overflow-y-auto rounded-xl border border-line-subtle bg-bg-subtle p-3 text-[12.5px] leading-relaxed text-ink-primary">
+              {sampleAnswer}
+            </div>
+          )}
+        </div>
+      )}
+    </Dialog>
+  );
+}

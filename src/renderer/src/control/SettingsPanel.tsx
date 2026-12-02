@@ -77,23 +77,26 @@ import {
 export type SettingsSection =
   | "general"
   | "appearance"
+  | "ai"
   | "audio"
   | "speech"
-  | "ai"
-  | "keys"
-  | "behavior"
   | "context"
-  | "shortcuts";
+  | "modes"
+  | "behavior"
+  | "privacy"
+  | "shortcuts"
+  | "keys";
 
 const NAV_ITEMS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "ai", label: "AI providers", icon: Cpu },
   { id: "audio", label: "Audio", icon: Volume2 },
   { id: "speech", label: "Speech recognition", icon: AudioLines },
-  { id: "ai", label: "AI provider", icon: Cpu },
-  { id: "keys", label: "API keys", icon: KeyRound },
-  { id: "behavior", label: "Assistant behaviour", icon: Sparkles },
-  { id: "context", label: "Context and profile", icon: UserRound },
+  { id: "context", label: "Context & profile", icon: UserRound },
+  { id: "modes", label: "Conversation modes", icon: Sparkles },
+  { id: "behavior", label: "Assistant behaviour", icon: KeyRound },
+  { id: "privacy", label: "Privacy", icon: ShieldCheck },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
 ];
 
@@ -534,9 +537,48 @@ export function SettingsPanel({
                   </div>
                 </SettingGroup>
 
-                <SettingGroup title="Screen capture privacy">
+                <SettingGroup title="Floating assistant">
+                  <div className="grid grid-cols-1 gap-5 py-3.5 sm:grid-cols-2">
+                    <RangeField
+                      label="Surface opacity"
+                      valueText={`${Math.round(Math.max(0.7, settings.overlay.opacity) * 100)}%`}
+                      min={0.7}
+                      max={1}
+                      step={0.02}
+                      value={Math.max(0.7, settings.overlay.opacity)}
+                      onChange={(v) => void savePatch({ overlay: { opacity: v } })}
+                    />
+                    <RangeField
+                      label="Answer font size"
+                      valueText={`${settings.overlay.fontSize}px`}
+                      min={12}
+                      max={20}
+                      step={1}
+                      value={settings.overlay.fontSize}
+                      onChange={(v) => void savePatch({ overlay: { fontSize: v } })}
+                    />
+                  </div>
+                  <ToggleRow
+                    label="Click-through mode"
+                    description="Allows mouse clicks to pass through the floating assistant. Press Ctrl/Cmd+Shift+C or use the tray icon to regain control."
+                    checked={settings.overlay.clickThrough}
+                    onChange={(v) => {
+                      void savePatch({ overlay: { clickThrough: v } });
+                      window.keet.overlay.setClickThrough(v);
+                    }}
+                  />
+                </SettingGroup>
+              </SectionShell>
+            )}
+
+            {section === "privacy" && (
+              <SectionShell
+                title="Privacy"
+                description="Control screen-capture exclusion, window auto-hide, and focus behaviour during shared calls."
+              >
+                <SettingGroup title="Screen-capture privacy">
                   {platformInfo && (
-                    <div className="space-y-2.5 py-3.5">
+                    <div className="mb-3 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-primary">
                           {platformInfo.captureProtection === "supported" ? (
@@ -628,36 +670,6 @@ export function SettingsPanel({
                       }}
                     />
                   )}
-                  <ToggleRow
-                    label="Click-through mode"
-                    description="Allows mouse clicks to pass through the floating assistant. Press Ctrl/Cmd+Shift+C or use the tray icon to regain control."
-                    checked={settings.overlay.clickThrough}
-                    onChange={(v) => {
-                      void savePatch({ overlay: { clickThrough: v } });
-                      window.keet.overlay.setClickThrough(v);
-                    }}
-                  />
-
-                  <div className="grid grid-cols-1 gap-5 py-3.5 sm:grid-cols-2">
-                    <RangeField
-                      label="Surface opacity"
-                      valueText={`${Math.round(Math.max(0.7, settings.overlay.opacity) * 100)}%`}
-                      min={0.7}
-                      max={1}
-                      step={0.02}
-                      value={Math.max(0.7, settings.overlay.opacity)}
-                      onChange={(v) => void savePatch({ overlay: { opacity: v } })}
-                    />
-                    <RangeField
-                      label="Answer font size"
-                      valueText={`${settings.overlay.fontSize}px`}
-                      min={12}
-                      max={20}
-                      step={1}
-                      value={settings.overlay.fontSize}
-                      onChange={(v) => void savePatch({ overlay: { fontSize: v } })}
-                    />
-                  </div>
                 </SettingGroup>
               </SectionShell>
             )}
@@ -974,6 +986,90 @@ export function SettingsPanel({
               </SectionShell>
             )}
 
+            {section === "modes" && (
+              <SectionShell
+                title="Conversation modes"
+                description="Choose how Eave shapes its system instructions, tone, and structure for each kind of conversation."
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {PERSONA_ORDER.map((id) => {
+                    const Icon = MODE_ICONS[id];
+                    const active = settings.context.persona === id;
+                    const meta: Record<
+                      PersonaId,
+                      { output: string; example: string; contextUsed: string }
+                    > = {
+                      interview: {
+                        output: "Concise, first-person talking points & STAR beats.",
+                        example: "\"Tell me about a time you handled a production outage.\"",
+                        contextUsed: "Role, Resume / CV, Job description, Additional context",
+                      },
+                      meeting: {
+                        output: "Crisp summaries, trade-offs, and next-step phrasing.",
+                        example: "\"Should we ship this behind a feature flag this sprint?\"",
+                        contextUsed: "Role, Additional context",
+                      },
+                      sales: {
+                        output: "Value-focused framing, objection handling, and discovery.",
+                        example: "\"How does this compare to our current vendor?\"",
+                        contextUsed: "Role, Additional context",
+                      },
+                      coding: {
+                        output: "Direct solution, clean code snippet, and complexity.",
+                        example: "\"Implement an idempotent webhook handler in TypeScript.\"",
+                        contextUsed: "Role, Resume / CV, Job description",
+                      },
+                      lecture: {
+                        output: "Plain-language explanations with clear analogies.",
+                        example: "\"What is the difference between optimistic and pessimistic locking?\"",
+                        contextUsed: "Additional context",
+                      },
+                      custom: {
+                        output: "Follows your custom system instructions verbatim.",
+                        example: "\"Answer in French using 3 short bullet points.\"",
+                        contextUsed: "Custom instructions + all saved context fields",
+                      },
+                    };
+                    const m = meta[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => void savePatch({ context: { persona: id } })}
+                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${FOCUS_RING} ${
+                          active
+                            ? "border-accent bg-accent-tint"
+                            : "border-line-subtle bg-bg-surface hover:border-line hover:bg-bg-elevated"
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-ink-primary">
+                            <Icon size={15} strokeWidth={ICON_STROKE} className="text-accent-text" />
+                            {PERSONA_LABELS[id]}
+                          </span>
+                          {active && <StatusPill tone="accent">Active</StatusPill>}
+                        </div>
+                        <p className="mt-1.5 text-[12px] leading-relaxed text-ink-secondary">
+                          {PERSONA_DESCRIPTIONS[id]}
+                        </p>
+                        <div className="mt-2.5 space-y-1 text-[11.5px] text-ink-muted">
+                          <div>
+                            <span className="font-medium text-ink-secondary">Output:</span> {m.output}
+                          </div>
+                          <div>
+                            <span className="font-medium text-ink-secondary">Example:</span> {m.example}
+                          </div>
+                          <div>
+                            <span className="font-medium text-ink-secondary">Uses:</span> {m.contextUsed}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SectionShell>
+            )}
+
             {section === "behavior" && (
               <SectionShell
                 title="Assistant behaviour"
@@ -1019,6 +1115,12 @@ export function SettingsPanel({
                 title="Context and profile"
                 description="Your active mode and personal background are included in Eave's instructions so answers sound grounded in your real experience."
               >
+                <Notice
+                  tone="info"
+                  compact
+                  title="How your context is used"
+                  message="Only the fields you fill in here are sent to your selected AI provider when generating answers. Leave any field blank if you prefer not to share it."
+                />
                 <SettingGroup title="Conversation mode">
                   <div className="grid grid-cols-1 gap-2 py-3.5 sm:grid-cols-2 lg:grid-cols-3">
                     {PERSONA_ORDER.map((id) => {
@@ -1514,11 +1616,11 @@ function ConnectionStatusBadge({
     return testResult.ok ? (
       <StatusPill tone="success">Connected</StatusPill>
     ) : (
-      <StatusPill tone="error">Error</StatusPill>
+      <StatusPill tone="error">Failed</StatusPill>
     );
   }
   return ready ? (
-    <StatusPill tone="success">Configured</StatusPill>
+    <StatusPill tone="accent">Configured (untested)</StatusPill>
   ) : (
     <StatusPill tone="neutral">Not configured</StatusPill>
   );
