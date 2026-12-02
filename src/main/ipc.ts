@@ -36,6 +36,14 @@ import {
   togglePanicHide,
 } from "./windows";
 
+const VALID_KEY_PROVIDERS = new Set<ApiKeyProvider>([
+  "anthropic",
+  "openai",
+  "gemini",
+  "groq",
+  "openai-compatible",
+]);
+
 const activeLlm = new Map<string, AbortController>();
 let lastOverlayPayload: OverlaySyncPayload | null = null;
 let ipcRegistered = false;
@@ -46,9 +54,12 @@ export function registerIpc(): void {
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, () => getRendererSettings());
   ipcMain.handle(IPC.settingsSet, (_e, partial: SettingsPatch) => saveSettings(partial));
-  ipcMain.handle(IPC.settingsSetApiKey, (_e, provider: ApiKeyProvider, value: string) =>
-    setApiKey(provider, value),
-  );
+  ipcMain.handle(IPC.settingsSetApiKey, (_e, provider: ApiKeyProvider, value: string) => {
+    if (!VALID_KEY_PROVIDERS.has(provider) || typeof value !== "string") {
+      throw new Error("Invalid API key provider or value.");
+    }
+    return setApiKey(provider, value);
+  });
   ipcMain.handle(IPC.settingsReset, () => {
     const next = resetSettings();
     applyClickThrough(DEFAULT_SETTINGS.overlay.clickThrough);
@@ -70,6 +81,7 @@ export function registerIpc(): void {
 
   // ---- LLM streaming ----
   ipcMain.on(IPC.llmStart, async (e, req: LlmRequest) => {
+    if (!req || typeof req.requestId !== "string" || !req.requestId.trim()) return;
     activeLlm.get(req.requestId)?.abort();
     const controller = new AbortController();
     activeLlm.set(req.requestId, controller);
@@ -145,7 +157,7 @@ export function registerIpc(): void {
     setMainWindowContentProtection(enabled),
   );
   ipcMain.on(IPC.openExternal, (_e, url: string) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
   });
   ipcMain.on(IPC.appQuit, () => app.quit());
 }

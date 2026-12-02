@@ -18,13 +18,19 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onOpenSettings: (section: SettingsSection) => void;
+  onOpenOnboarding?: () => void;
 }
 
 /**
  * Anchored "Before you start" setup popover triggered by the header readiness pill.
  * Wired strictly to real provider configuration and live AudioProbe diagnostics.
  */
-export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Element | null {
+export function SetupPopover({
+  open,
+  onClose,
+  onOpenSettings,
+  onOpenOnboarding,
+}: Props): JSX.Element | null {
   const settings = useStore((s) => s.settings);
   const listening = useStore((s) => s.listening);
   const micCheck = useStore((s) => s.micCheck);
@@ -339,6 +345,19 @@ export function SetupPopover({ open, onClose, onOpenSettings }: Props): JSX.Elem
           <span>Audio devices &amp; diagnostics</span>
           <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
         </button>
+        {onOpenOnboarding && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenOnboarding();
+            }}
+            className={`mt-1.5 flex w-full items-center justify-between rounded-md py-0.5 text-[12px] text-accent-text transition-colors hover:opacity-85 ${FOCUS_RING}`}
+          >
+            <span>Open 3-step setup guide</span>
+            <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </Popover>
   );

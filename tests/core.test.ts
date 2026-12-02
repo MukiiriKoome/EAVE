@@ -568,3 +568,21 @@ test("clampOverlayBounds keeps overlay reachable across display boundaries and m
   assert.equal(oversized.width, 800);
   assert.equal(oversized.height, 600);
 });
+
+test("buildPrompt distinguishes concise vs detailed style and omits blank context fields", () => {
+  const base = makeSettings("interview");
+  base.context.role = "";
+  base.context.resume = "";
+  base.context.jobDescription = "";
+  base.context.extraContext = "";
+
+  base.behavior.answerStyle = "concise";
+  const concise = buildPrompt(base, { requestId: "r1", history: [], focus: "Why this role?" });
+  assert.ok(concise.system.includes("3–5 short bullet points"));
+  assert.ok(!concise.system.includes("background / resume"));
+  assert.ok(!concise.system.includes("Conversation / role context"));
+
+  base.behavior.answerStyle = "detailed";
+  const detailed = buildPrompt(base, { requestId: "r2", history: [], focus: "Why this role?" });
+  assert.ok(detailed.system.includes("thorough, well-structured response"));
+});

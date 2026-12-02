@@ -101,7 +101,11 @@ export function ControlApp(): JSX.Element {
 
   useEffect(() => {
     if (!settings) return;
-    if (!settings.onboarding?.completed && !settings.onboarding?.skipped && !isAiReady(settings)) {
+    if (
+      !settings.onboarding?.completed &&
+      !settings.onboarding?.skipped &&
+      !isAiReady(settings).ready
+    ) {
       setOnboardingOpen(true);
     }
   }, [settings]);
@@ -554,6 +558,7 @@ export function ControlApp(): JSX.Element {
                 open={setupOpen}
                 onClose={() => setSetupOpen(false)}
                 onOpenSettings={openSettings}
+                onOpenOnboarding={() => setOnboardingOpen(true)}
               />
             </div>
           )}
@@ -640,6 +645,7 @@ export function ControlApp(): JSX.Element {
           <SettingsPanel
             initialSection={settingsSection}
             onBannerAction={handleBannerAction}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
           />
         )}
       </main>

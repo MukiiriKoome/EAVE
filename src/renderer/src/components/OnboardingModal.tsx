@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { validateApiKey } from "@shared/feedback";
 import {
   LLM_DEFAULT_MODELS,
@@ -42,17 +42,21 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
 
-  // Skip already-completed Step 1 on initial open if AI is already configured.
+  const wasOpenRef = useRef(false);
+
+  // Skip already-completed Step 1 ONLY when the modal freshly opens (not mid-Step-1 after saving a key).
   useEffect(() => {
-    if (!open || !settings) return;
-    if (isAiReady(settings)) {
-      setStep((prev) => (prev === 1 ? 2 : prev));
-    }
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened || !settings) return;
+    setTestResult(null);
+    setKeyError(null);
+    setStep(isAiReady(settings).ready ? 2 : 1);
   }, [open, settings]);
 
   if (!open || !settings) return null;
 
-  const aiReady = isAiReady(settings);
+  const aiReady = isAiReady(settings).ready;
   const provider = settings.llm.provider;
   const needsKey = provider !== "ollama";
 

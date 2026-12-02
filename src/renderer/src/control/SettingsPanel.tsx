@@ -154,9 +154,11 @@ const ALL_KEY_PROVIDERS: {
 export function SettingsPanel({
   initialSection = "ai",
   onBannerAction,
+  onOpenOnboarding,
 }: {
   initialSection?: SettingsSection;
   onBannerAction?: (kind: FeedbackActionKind) => void;
+  onOpenOnboarding?: () => void;
 }): JSX.Element {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
@@ -429,9 +431,9 @@ export function SettingsPanel({
             {section === "general" && (
               <SectionShell
                 title="General"
-                description={`${APP_NAME} — ${APP_TAGLINE}. All settings and API keys stay locally on your device.`}
+                description={`${APP_NAME} — ${APP_TAGLINE}. Settings and encrypted API keys stay locally on your device; transcripts and saved context are sent to your selected cloud provider when used.`}
               >
-                <SettingGroup title="Status">
+                <SettingGroup title="Status & setup">
                   <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
                     <div>
                       <div className="text-[13.5px] font-medium text-ink-primary">
@@ -443,6 +445,21 @@ export function SettingsPanel({
                       Test connection
                     </Button>
                   </div>
+                  {onOpenOnboarding && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                      <div>
+                        <div className="text-[13.5px] font-medium text-ink-primary">
+                          Guided setup
+                        </div>
+                        <div className="mt-0.5 text-[12px] text-ink-secondary">
+                          Reopen the 3-step setup guide to configure your AI provider, test audio, and try a sample question.
+                        </div>
+                      </div>
+                      <Button variant="secondary" size="sm" onClick={onOpenOnboarding}>
+                        Open setup guide
+                      </Button>
+                    </div>
+                  )}
                   {testResult && (
                     <div className="pb-3.5">
                       <Notice
