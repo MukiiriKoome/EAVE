@@ -41,3 +41,7 @@ This document records a direct code-and-runtime review of the completed Phase 1 
 ## 4. Real Meeting Application Caveat
 
 > **Important:** Screen-capture exclusion has **not** been tested against live third-party meeting or recording applications (Zoom, Google Meet, Microsoft Teams, Discord, OBS) in this environment. On Ubuntu GNOME Wayland, Electron's `setContentProtection()` is an OS/compositor no-op and Eave remains visible during full-monitor PipeWire capture; users on Linux must share a single browser tab or application window rather than the full desktop. Windows 10 2004+/11 and macOS ScreenCaptureKit behaviors still require manual verification on target hardware.
+
+## 5. Stage 1 Privacy Hardening Follow-up
+
+See [privacy-stage1-hardening.md](privacy-stage1-hardening.md) for the subsequent Stage 1 improvements (Windows default main-window protection migration, `second-instance` `panicHidden` guard, `powerMonitor` resume/unlock re-assertion, shortcut registration status reporting, workspace visibility scoping, display-removal bounds clamping, and honest runtime privacy status reporting).
