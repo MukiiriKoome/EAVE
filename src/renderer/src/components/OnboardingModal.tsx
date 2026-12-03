@@ -9,8 +9,8 @@ import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import { useStore } from "../store";
 import { AudioCheck } from "./AudioCheck";
-import { CheckCircle2, Cpu, ICON_STROKE, Mic, Sparkles } from "./icons";
-import { Button, Dialog, FieldMessage, Input, Notice, Select, Spinner } from "./ui";
+import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Sparkles } from "./icons";
+import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Select, Spinner } from "./ui";
 
 interface Props {
   open: boolean;
@@ -30,6 +30,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [apiKey, setApiKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -98,10 +99,18 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await window.keet.llm.test();
+      const res = await window.keet.llm.test(provider, settings.llm.model);
+      if (res.provider !== provider) {
+        setTestResult({
+          ok: false,
+          provider,
+          message: `Provider routing mismatch: expected ${provider}, got ${res.provider ?? "legacy response"}. Restart Eave to reload main/preload handlers.`,
+        });
+        return;
+      }
       setTestResult(res);
     } catch {
-      setTestResult({ ok: false, message: "Connection test failed." });
+      setTestResult({ ok: false, provider, message: "Connection test failed." });
     } finally {
       setTesting(false);
     }
@@ -238,6 +247,8 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
             onChange={(e) => void handleProviderChange(e.target.value as LlmProviderId)}
             options={[
               ["gemini", "Google Gemini (Free tier via AI Studio)"],
+              ["groq", "Groq (Ultra-fast open models)"],
+              ["fireworks", "Fireworks AI (Serverless open models)"],
               ["anthropic", "Anthropic (Claude)"],
               ["openai", "OpenAI (GPT)"],
               ["ollama", "Ollama (Local, offline)"],
@@ -252,16 +263,31 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           {needsKey && (
             <div className="space-y-1.5">
               <div className="flex items-center gap-2">
-                <Input
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    if (keyError) setKeyError(null);
-                  }}
-                  placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
-                  error={Boolean(keyError)}
-                />
+                <div className="relative flex-1">
+                  <Input
+                    type={showKey ? "text" : "password"}
+                    className="pr-10"
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value);
+                      if (keyError) setKeyError(null);
+                    }}
+                    placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
+                    error={Boolean(keyError)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((v) => !v)}
+                    className={`absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+                    aria-label={showKey ? "Hide API key" : "Show API key"}
+                  >
+                    {showKey ? (
+                      <EyeOff size={14} strokeWidth={ICON_STROKE} />
+                    ) : (
+                      <Eye size={14} strokeWidth={ICON_STROKE} />
+                    )}
+                  </button>
+                </div>
                 <Button
                   variant="secondary"
                   size="md"

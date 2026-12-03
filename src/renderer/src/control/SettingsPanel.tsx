@@ -1,29 +1,27 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { APP_NAME, APP_TAGLINE } from "@shared/branding";
+import { formatAllowedContextSummary } from "@shared/contextModes";
 import {
   sanitizeErrorText,
-  validateApiKey,
   validateCustomPrompt,
-  validateEndpointUrl,
-  validateModelId,
   type FeedbackActionKind,
 } from "@shared/feedback";
 import {
-  LLM_DEFAULT_MODELS,
-  LLM_MODEL_SUGGESTIONS,
   STT_DEFAULT_MODELS,
   STT_MODEL_SUGGESTIONS,
   type ApiKeyProvider,
-  type LlmProviderId,
   type PersonaId,
   type PlatformInfo,
+  type PrivacyRuntimeStatus,
+  type PrivacyStatusCode,
   type RendererSettings,
   type SettingsPatch,
   type SttProviderId,
   type TestConnectionResult,
   type ThemeMode,
 } from "@shared/types";
+import { shouldOverlaySpanAllWorkspaces } from "@shared/privacyStatus";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
 import {
@@ -32,14 +30,15 @@ import {
   PERSONA_DESCRIPTIONS,
   PERSONA_LABELS,
 } from "../lib/readiness";
+import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
+import { HowEaveWorks } from "../components/HowEaveWorks";
+import { SecureKeyField } from "../components/SecureKeyField";
 import {
   AudioLines,
+  BookOpen,
   Check,
   Cpu,
-  ExternalLink,
-  Eye,
-  EyeOff,
   ICON_STROKE,
   KeyRound,
   Keyboard,
@@ -47,7 +46,6 @@ import {
   Monitor,
   Moon,
   Palette,
-  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -61,7 +59,6 @@ import {
 import {
   BannerStack,
   Button,
-  Card,
   Dialog,
   FOCUS_RING,
   FieldMessage,
@@ -85,6 +82,7 @@ export type SettingsSection =
   | "behavior"
   | "privacy"
   | "shortcuts"
+  | "how-it-works"
   | "keys";
 
 const NAV_ITEMS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
@@ -98,6 +96,7 @@ const NAV_ITEMS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: "behavior", label: "Assistant behaviour", icon: KeyRound },
   { id: "privacy", label: "Privacy", icon: ShieldCheck },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+  { id: "how-it-works", label: "How Eave works", icon: BookOpen },
 ];
 
 const PERSONA_ORDER: PersonaId[] = [
@@ -124,6 +123,20 @@ const ALL_KEY_PROVIDERS: {
     keyUrlLabel: "Google AI Studio",
   },
   {
+    id: "groq",
+    label: "Groq",
+    desc: "Powers ultra-fast Groq LLM models and Groq Cloud Whisper",
+    keyUrl: "https://console.groq.com/keys",
+    keyUrlLabel: "Groq Console",
+  },
+  {
+    id: "fireworks",
+    label: "Fireworks AI",
+    desc: "Serverless inference for open-weight chat & reasoning models",
+    keyUrl: "https://app.fireworks.ai",
+    keyUrlLabel: "Fireworks AI Dashboard",
+  },
+  {
     id: "anthropic",
     label: "Anthropic",
     desc: "Required for Claude models",
@@ -136,13 +149,6 @@ const ALL_KEY_PROVIDERS: {
     desc: "Used for GPT models and OpenAI Whisper",
     keyUrl: "https://platform.openai.com/api-keys",
     keyUrlLabel: "OpenAI Platform",
-  },
-  {
-    id: "groq",
-    label: "Groq",
-    desc: "Used for fast cloud Whisper transcription",
-    keyUrl: "https://console.groq.com/keys",
-    keyUrlLabel: "Groq Console",
   },
   {
     id: "openai-compatible",
@@ -167,18 +173,9 @@ export function SettingsPanel({
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
-  const [savingExplicit, setSavingExplicit] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
-  const [geminiModels, setGeminiModels] = useState<string[]>(LLM_MODEL_SUGGESTIONS.gemini);
-  const [geminiModelsLive, setGeminiModelsLive] = useState(false);
-  const [geminiModelsNote, setGeminiModelsNote] = useState<string | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
-
-  // Inline validation errors for settings fields
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [ollamaUrlError, setOllamaUrlError] = useState<string | null>(null);
-  const [customUrlError, setCustomUrlError] = useState<string | null>(null);
+  const [privacyStatus, setPrivacyStatus] = useState<PrivacyRuntimeStatus | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -186,34 +183,12 @@ export function SettingsPanel({
 
   useEffect(() => {
     window.keet.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
+    window.keet.app.getPrivacyStatus?.().then(setPrivacyStatus).catch(() => undefined);
+    const off = window.keet.app.onPrivacyStatusChanged?.(setPrivacyStatus);
+    return () => {
+      off?.();
+    };
   }, []);
-
-  const refreshGeminiModels = async (notify = false): Promise<void> => {
-    setLoadingModels(true);
-    setGeminiModelsNote(null);
-    try {
-      const res = await window.keet.llm.listModels("gemini");
-      if (res.models.length > 0) setGeminiModels(res.models);
-      setGeminiModelsLive(res.live);
-      if (res.error) {
-        setGeminiModelsNote(`Using fallback list — ${res.error}`);
-      } else if (notify) {
-        feedback.success("Gemini models refreshed", "gemini:models");
-      }
-    } catch (err) {
-      setGeminiModelsNote(
-        `Using fallback list — ${sanitizeErrorText(err) || "couldn't reach Google Gemini."}`,
-      );
-    } finally {
-      setLoadingModels(false);
-    }
-  };
-
-  useEffect(() => {
-    if (settings?.llm.provider === "gemini" && settings.apiKeyStatus.gemini.configured) {
-      void refreshGeminiModels(false);
-    }
-  }, [settings?.llm.provider, settings?.apiKeyStatus.gemini.configured]);
 
   if (!settings) return <div className="p-6 text-sm text-ink-muted">Loading settings…</div>;
 
@@ -246,17 +221,6 @@ export function SettingsPanel({
     }
   };
 
-  const handleLlmProviderChange = async (provider: LlmProviderId): Promise<void> => {
-    const suggestions = LLM_MODEL_SUGGESTIONS[provider];
-    const keepModel = suggestions.includes(settings.llm.model);
-    const nextModel = keepModel ? settings.llm.model : LLM_DEFAULT_MODELS[provider];
-    setTestResult(null);
-    setModelError(null);
-    setOllamaUrlError(null);
-    setCustomUrlError(null);
-    await savePatch({ llm: { provider, model: nextModel } });
-  };
-
   const handleSttProviderChange = async (provider: SttProviderId): Promise<void> => {
     const suggestions = STT_MODEL_SUGGESTIONS[provider];
     const keepModel = suggestions.includes(settings.stt.model);
@@ -264,39 +228,11 @@ export function SettingsPanel({
     await savePatch({ stt: { provider, model: nextModel } });
   };
 
-  const handleExplicitAiSave = async (): Promise<void> => {
-    const p = settings.llm.provider;
-    const mErr = p === "gemini" ? null : validateModelId(settings.llm.model, p === "openai-compatible");
-    const oErr = p === "ollama" ? validateEndpointUrl(settings.endpoints.ollamaBaseUrl, "Ollama base URL") : null;
-    const cErr =
-      p === "openai-compatible"
-        ? validateEndpointUrl(settings.endpoints.openaiCompatibleBaseUrl, "Base URL")
-        : null;
-
-    setModelError(mErr);
-    setOllamaUrlError(oErr);
-    setCustomUrlError(cErr);
-    if (mErr || oErr || cErr) {
-      feedback.warning("Fix the highlighted provider fields before saving.", "settings:invalid");
-      return;
-    }
-
-    setSavingExplicit(true);
-    try {
-      await savePatch(
-        { llm: { provider: settings.llm.provider, model: settings.llm.model.trim() } },
-        { toast: "Settings saved", dedupeKey: "settings:saved" },
-      );
-    } finally {
-      setSavingExplicit(false);
-    }
-  };
-
   const runTest = async (): Promise<void> => {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await window.keet.llm.test();
+      const res = await window.keet.llm.test(settings.llm.provider, settings.llm.model);
       setTestResult(res);
       if (res.ok) {
         feedback.resolveBannersByPrefix("ai:");
@@ -320,9 +256,6 @@ export function SettingsPanel({
       const next = await window.keet.settings.reset();
       setSettings(next);
       setTestResult(null);
-      setModelError(null);
-      setOllamaUrlError(null);
-      setCustomUrlError(null);
       setResetDialogOpen(false);
       feedback.resolveBanner("settings:save-failed");
       feedback.info("Settings reset to defaults", "settings:reset");
@@ -427,7 +360,12 @@ export function SettingsPanel({
         {onBannerAction && <BannerStack onAction={onBannerAction} />}
 
         <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-8 py-7">
-          <div key={section} className="animate-entry mx-auto max-w-[612px]">
+          <div
+            key={section}
+            className={`animate-entry mx-auto ${
+              section === "ai" || section === "how-it-works" ? "max-w-[780px]" : "max-w-[612px]"
+            }`}
+          >
             {section === "general" && (
               <SectionShell
                 title="General"
@@ -588,51 +526,100 @@ export function SettingsPanel({
               </SectionShell>
             )}
 
-            {section === "privacy" && (
+            {section === "privacy" && (() => {
+              const effectiveOverall: PrivacyStatusCode =
+                privacyStatus?.overall ??
+                (platformInfo?.captureProtection === "supported"
+                  ? "native-requested-unverified"
+                  : "unavailable");
+              const overallLabel =
+                privacyStatus?.overallLabel ??
+                (platformInfo?.captureProtection === "supported"
+                  ? "OS exclusion requested (unverified)"
+                  : platformInfo?.captureProtection === "partial"
+                    ? "Partial — app-dependent (unverified)"
+                    : "Unavailable on full desktop");
+              const overallDetail =
+                privacyStatus?.overallDetail ?? platformInfo?.captureDetail ?? "";
+
+              return (
               <SectionShell
                 title="Privacy"
-                description="Control screen-capture exclusion, window auto-hide, and focus behaviour during shared calls."
+                description="Control screen-capture exclusion, window auto-hide, workspace visibility, and focus behaviour during shared calls."
               >
                 <SettingGroup title="Screen-capture privacy">
-                  {platformInfo && (
-                    <div className="mb-3 space-y-2">
+                  {(privacyStatus || platformInfo) && (
+                    <div className="mb-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-primary">
-                          {platformInfo.captureProtection === "supported" ? (
+                          {effectiveOverall === "native-requested-unverified" ? (
                             <ShieldCheck
                               size={15}
                               strokeWidth={ICON_STROKE}
-                              className="text-state-success"
+                              className="text-accent-text"
                               aria-hidden="true"
                             />
                           ) : (
                             <ShieldAlert
                               size={15}
                               strokeWidth={ICON_STROKE}
-                              className="text-state-warning"
+                              className={
+                                effectiveOverall === "failed"
+                                  ? "text-state-error"
+                                  : effectiveOverall === "disabled" ||
+                                      effectiveOverall === "fallback-hidden"
+                                    ? "text-ink-muted"
+                                    : "text-state-warning"
+                              }
                               aria-hidden="true"
                             />
                           )}
-                          <span>OS capture exclusion status</span>
+                          <span>Capture exclusion status</span>
                         </span>
-                        <StatusPill
-                          tone={
-                            platformInfo.captureProtection === "supported" ? "success" : "warning"
-                          }
-                        >
-                          {platformInfo.captureProtection === "supported"
-                            ? "Supported"
-                            : platformInfo.captureProtection === "partial"
-                              ? "Partial (app-dependent)"
-                              : "Unsupported on full desktop"}
-                        </StatusPill>
+                        <PrivacyStatusPill code={effectiveOverall} label={overallLabel} />
                       </div>
+
                       <Notice
-                        tone={platformInfo.captureProtection === "supported" ? "success" : "warning"}
+                        tone={
+                          effectiveOverall === "failed"
+                            ? "error"
+                            : effectiveOverall === "native-requested-unverified" ||
+                                effectiveOverall === "fallback-hidden"
+                              ? "info"
+                              : "warning"
+                        }
                         compact
-                        title={platformInfo.captureSummary}
-                        message={platformInfo.captureDetail}
+                        title={overallLabel}
+                        message={overallDetail}
                       />
+
+                      {privacyStatus && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]">
+                            <span className="text-ink-secondary">Floating assistant</span>
+                            <PrivacyStatusPill
+                              code={privacyStatus.overlay.status}
+                              label={privacyStatus.overlay.label}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]">
+                            <span className="text-ink-secondary">Main control window</span>
+                            <PrivacyStatusPill
+                              code={privacyStatus.control.status}
+                              label={privacyStatus.control.label}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {settings.keyStorageEncrypted === false && (
+                        <Notice
+                          tone="warning"
+                          compact
+                          title="API key storage is unencrypted"
+                          message="OS keychain encryption is unavailable on this session, so saved API keys fall back to plain text in Eave's local settings file. Enable GNOME Keyring or KWallet to encrypt keys at rest."
+                        />
+                      )}
                     </div>
                   )}
 
@@ -640,18 +627,20 @@ export function SettingsPanel({
                     label="Exclude floating assistant from screen capture"
                     description="Requests OS capture exclusion for the floating overlay before it becomes visible (effective on Windows 10 2004+/11 and legacy macOS capture)."
                     checked={settings.overlay.contentProtection}
-                    onChange={(v) => {
-                      void savePatch({ overlay: { contentProtection: v } });
-                      window.keet.overlay.setContentProtection(v);
+                    onChange={async (v) => {
+                      const ok = await savePatch({ overlay: { contentProtection: v } });
+                      if (ok) window.keet.overlay.setContentProtection(v);
                     }}
                   />
                   <ToggleRow
                     label="Also exclude main Eave window from screen capture"
-                    description="Applies OS capture exclusion to the main control window where supported so it does not appear during full-desktop sharing."
+                    description="Applies OS capture exclusion to the main control window where supported. Enabled by default on Windows 10 2004+/11 to protect transcripts and context."
                     checked={settings.overlay.protectMainWindow}
-                    onChange={(v) => {
-                      void savePatch({ overlay: { protectMainWindow: v } });
-                      window.keet.app.setMainContentProtection(v);
+                    onChange={async (v) => {
+                      const ok = await savePatch({
+                        overlay: { protectMainWindow: v, protectMainWindowUserSet: true },
+                      });
+                      if (ok) window.keet.app.setMainContentProtection(v);
                     }}
                   />
                   <ToggleRow
@@ -660,6 +649,38 @@ export function SettingsPanel({
                     checked={settings.overlay.autoHideMainOnListen}
                     onChange={(v) => void savePatch({ overlay: { autoHideMainOnListen: v } })}
                   />
+                  {platformInfo && (
+                    <ToggleRow
+                      label="Show floating assistant on all workspaces"
+                      description={
+                        platformInfo.nativeContentProtection
+                          ? "Keeps the protected floating assistant visible across virtual desktops and full-screen spaces."
+                          : "Off by default on platforms without capture exclusion so moving Eave to another workspace keeps it off shared displays."
+                      }
+                      checked={shouldOverlaySpanAllWorkspaces(settings.overlay, platformInfo)}
+                      onChange={async (v) => {
+                        const ok = await savePatch({ overlay: { visibleOnAllWorkspaces: v } });
+                        if (ok) window.keet.overlay.setVisibleOnAllWorkspaces?.(v);
+                      }}
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                    <div className="min-w-0 flex-1 pr-2">
+                      <div className="text-[13.5px] font-medium text-ink-primary">
+                        Quick fallback hide
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-ink-secondary">
+                        Hide both Eave windows immediately without stopping background audio. Restore anytime from the tray menu.
+                      </div>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => window.keet.app.panicToggle()}
+                    >
+                      Hide all windows
+                    </Button>
+                  </div>
                   {platformInfo?.platform !== "linux" ? (
                     <ToggleRow
                       label="Never steal focus"
@@ -689,7 +710,8 @@ export function SettingsPanel({
                   )}
                 </SettingGroup>
               </SectionShell>
-            )}
+              );
+            })()}
 
             {section === "audio" && (
               <SectionShell
@@ -797,195 +819,29 @@ export function SettingsPanel({
             )}
 
             {section === "ai" && (
-              <SectionShell
-                title="AI provider"
-                description="Select the language model that drafts your real-time responses."
-              >
-                <SettingGroup>
-                  <div className="space-y-4 py-3.5">
-                    {/* Clear connection status header */}
-                    <div className="flex items-center justify-between rounded-xl border border-line-subtle bg-bg-surface px-3.5 py-2.5 text-[12.5px]">
-                      <span className="font-medium text-ink-secondary">Connection status</span>
-                      <ConnectionStatusBadge
-                        testing={testing}
-                        ready={readiness.ready}
-                        testResult={testResult}
-                      />
-                    </div>
-
-                    <Field label="Provider">
-                      <Select
-                        value={settings.llm.provider}
-                        onChange={(e) => void handleLlmProviderChange(e.target.value as LlmProviderId)}
-                        options={[
-                          ["gemini", "Google Gemini"],
-                          ["anthropic", "Anthropic (Claude)"],
-                          ["openai", "OpenAI (GPT)"],
-                          ["ollama", "Ollama (Local, offline)"],
-                          ["openai-compatible", "OpenAI-compatible endpoint"],
-                        ]}
-                      />
-                    </Field>
-
-                    {settings.llm.provider !== "ollama" &&
-                      (() => {
-                        const keyProvider = settings.llm.provider as ApiKeyProvider;
-                        const meta = ALL_KEY_PROVIDERS.find((p) => p.id === keyProvider);
-                        if (!meta) return null;
-                        return (
-                          <SecureKeyField
-                            provider={keyProvider}
-                            label={meta.label}
-                            description={meta.desc}
-                            keyUrl={meta.keyUrl}
-                            keyUrlLabel={meta.keyUrlLabel}
-                            status={settings.apiKeyStatus[keyProvider]}
-                            onSaved={(next) => {
-                              setSettings(next);
-                              setTestResult(null);
-                            }}
-                          />
-                        );
-                      })()}
-
-                    {settings.llm.provider === "gemini" ? (
-                      <Field
-                        label="Model"
-                        hint={
-                          geminiModelsNote ??
-                          (geminiModelsLive
-                            ? "Showing live models available for your Gemini key."
-                            : "Default: gemini-2.5-flash (low-latency real-time responses).")
-                        }
-                      >
-                        <div className="flex gap-2">
-                          <Select
-                            value={
-                              geminiModels.includes(settings.llm.model)
-                                ? settings.llm.model
-                                : LLM_DEFAULT_MODELS.gemini
-                            }
-                            onChange={(e) => {
-                              setTestResult(null);
-                              void savePatch({ llm: { model: e.target.value } });
-                            }}
-                            options={geminiModels.map((m) => [
-                              m,
-                              m === "gemini-2.5-flash"
-                                ? `${m} (Recommended · Fast)`
-                                : m === "gemini-2.5-flash-lite"
-                                  ? `${m} (Ultra-fast)`
-                                  : m === "gemini-2.5-pro"
-                                    ? `${m} (Deep reasoning)`
-                                    : m,
-                            ])}
-                          />
-                          {settings.apiKeyStatus.gemini.configured && (
-                            <Button
-                              variant="secondary"
-                              size="lg"
-                              loading={loadingModels}
-                              onClick={() => void refreshGeminiModels(true)}
-                              title="Refresh available Gemini models"
-                            >
-                              <RefreshCw size={14} strokeWidth={ICON_STROKE} />
-                              <span>Refresh</span>
-                            </Button>
-                          )}
-                        </div>
-                      </Field>
-                    ) : (
-                      <Field label="Model" error={modelError}>
-                        <DebouncedInput
-                          value={settings.llm.model}
-                          error={Boolean(modelError)}
-                          onValidate={(v) =>
-                            validateModelId(v, settings.llm.provider === "openai-compatible")
-                          }
-                          onErrorChange={setModelError}
-                          onCommit={(v) => {
-                            setTestResult(null);
-                            void savePatch({ llm: { model: v.trim() } });
-                          }}
-                          list="llm-models"
-                          placeholder="Model identifier"
-                        />
-                        <datalist id="llm-models">
-                          {(LLM_MODEL_SUGGESTIONS[settings.llm.provider] ?? []).map((m) => (
-                            <option key={m} value={m} />
-                          ))}
-                        </datalist>
-                      </Field>
-                    )}
-
-                    {settings.llm.provider === "ollama" && (
-                      <Field
-                        label="Ollama base URL"
-                        hint="Default: http://localhost:11434"
-                        error={ollamaUrlError}
-                      >
-                        <DebouncedInput
-                          value={settings.endpoints.ollamaBaseUrl}
-                          error={Boolean(ollamaUrlError)}
-                          onValidate={(v) => validateEndpointUrl(v, "Ollama base URL")}
-                          onErrorChange={setOllamaUrlError}
-                          onCommit={(v) =>
-                            void savePatch({ endpoints: { ollamaBaseUrl: v.trim() } })
-                          }
-                        />
-                      </Field>
-                    )}
-
-                    {settings.llm.provider === "openai-compatible" && (
-                      <Field
-                        label="Base URL"
-                        hint="Example: https://openrouter.ai/api/v1"
-                        error={customUrlError}
-                      >
-                        <DebouncedInput
-                          value={settings.endpoints.openaiCompatibleBaseUrl}
-                          error={Boolean(customUrlError)}
-                          onValidate={(v) => validateEndpointUrl(v, "Base URL")}
-                          onErrorChange={setCustomUrlError}
-                          onCommit={(v) =>
-                            void savePatch({ endpoints: { openaiCompatibleBaseUrl: v.trim() } })
-                          }
-                          placeholder="https://openrouter.ai/api/v1"
-                        />
-                      </Field>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button variant="primary" size="md" loading={testing} onClick={() => void runTest()}>
-                        Test connection
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="md"
-                        loading={savingExplicit}
-                        onClick={() => void handleExplicitAiSave()}
-                      >
-                        Save settings
-                      </Button>
-                    </div>
-
-                    {testResult && (
-                      <Notice
-                        tone={testResult.ok ? "success" : "error"}
-                        compact
-                        message={testResult.message}
-                      />
-                    )}
-                  </div>
-                </SettingGroup>
-              </SectionShell>
+              <AiProvidersPanel
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                savePatch={savePatch}
+              />
             )}
 
             {section === "keys" && (
               <SectionShell
                 title="API keys"
-                description="Keys connect Eave directly to your chosen provider. They are encrypted in the main process and never returned in plain text."
+                description={
+                  settings.keyStorageEncrypted === false
+                    ? "Keys connect Eave directly to your chosen provider. They stay in the main process and are never returned to the UI, but OS keychain encryption is currently unavailable."
+                    : "Keys connect Eave directly to your chosen provider. They are encrypted in the main process and never returned in plain text."
+                }
               >
+                {settings.keyStorageEncrypted === false && (
+                  <Notice
+                    tone="warning"
+                    title="OS keychain encryption unavailable"
+                    message="Your desktop session does not provide an active OS keyring (such as GNOME Keyring or KWallet). Saved API keys are stored in plain text in your local Eave settings file instead of encrypted storage. Keys still stay in the main process and are never exposed to the UI."
+                  />
+                )}
                 <div className="space-y-3">
                   {ALL_KEY_PROVIDERS.map((p) => (
                     <SecureKeyField
@@ -996,6 +852,7 @@ export function SettingsPanel({
                       keyUrl={p.keyUrl}
                       keyUrlLabel={p.keyUrlLabel}
                       status={settings.apiKeyStatus[p.id]}
+                      keyStorageEncrypted={settings.keyStorageEncrypted}
                       onSaved={setSettings}
                     />
                   ))}
@@ -1014,40 +871,35 @@ export function SettingsPanel({
                     const active = settings.context.persona === id;
                     const meta: Record<
                       PersonaId,
-                      { output: string; example: string; contextUsed: string }
+                      { output: string; example: string }
                     > = {
                       interview: {
                         output: "Concise, first-person talking points & STAR beats.",
                         example: "\"Tell me about a time you handled a production outage.\"",
-                        contextUsed: "Role, Resume / CV, Job description, Additional context",
                       },
                       meeting: {
                         output: "Crisp summaries, trade-offs, and next-step phrasing.",
                         example: "\"Should we ship this behind a feature flag this sprint?\"",
-                        contextUsed: "Role, Additional context",
                       },
                       sales: {
                         output: "Value-focused framing, objection handling, and discovery.",
                         example: "\"How does this compare to our current vendor?\"",
-                        contextUsed: "Role, Additional context",
                       },
                       coding: {
                         output: "Direct solution, clean code snippet, and complexity.",
                         example: "\"Implement an idempotent webhook handler in TypeScript.\"",
-                        contextUsed: "Role, Resume / CV, Job description",
                       },
                       lecture: {
                         output: "Plain-language explanations with clear analogies.",
                         example: "\"What is the difference between optimistic and pessimistic locking?\"",
-                        contextUsed: "Additional context",
                       },
                       custom: {
                         output: "Follows your custom system instructions verbatim.",
                         example: "\"Answer in French using 3 short bullet points.\"",
-                        contextUsed: "Custom instructions + all saved context fields",
                       },
                     };
                     const m = meta[id];
+                    const contextUsed = formatAllowedContextSummary(id);
                     return (
                       <button
                         key={id}
@@ -1077,7 +929,7 @@ export function SettingsPanel({
                             <span className="font-medium text-ink-secondary">Example:</span> {m.example}
                           </div>
                           <div>
-                            <span className="font-medium text-ink-secondary">Uses:</span> {m.contextUsed}
+                            <span className="font-medium text-ink-secondary">Uses:</span> {contextUsed}
                           </div>
                         </div>
                       </button>
@@ -1273,28 +1125,50 @@ export function SettingsPanel({
             {section === "shortcuts" && (
               <SectionShell
                 title="Keyboard shortcuts"
-                description="Global shortcuts work even while your call or browser window is in focus."
+                description="Global shortcuts work even while your call or browser window is in focus, when permitted by your display server."
               >
+                {privacyStatus &&
+                  privacyStatus.shortcuts.some((s) => !s.registered) && (
+                    <Notice
+                      tone="warning"
+                      compact
+                      title="Some global shortcuts could not be registered"
+                      message="Your current desktop session (such as Wayland) restricts global keyboard grabs. You can still hide, restore, and toggle click-through anytime from the system tray icon or in-app buttons."
+                    />
+                  )}
                 <SettingGroup>
                   <ShortcutRow
                     label="Toggle floating assistant"
                     desc="Show or hide the floating overlay window"
                     keys="Ctrl / Cmd + \"
+                    registered={
+                      privacyStatus?.shortcuts.find((s) => s.id === "toggleOverlay")?.registered
+                    }
                   />
                   <ShortcutRow
                     label="Answer now"
                     desc="Immediately draft an answer for the latest remark"
                     keys="Ctrl / Cmd + Enter"
+                    registered={
+                      privacyStatus?.shortcuts.find((s) => s.id === "answerNow")?.registered
+                    }
                   />
                   <ShortcutRow
                     label="Toggle click-through"
                     desc="Enable or disable overlay click-through to regain window control"
                     keys="Ctrl / Cmd + Shift + C"
+                    registered={
+                      privacyStatus?.shortcuts.find((s) => s.id === "toggleClickThrough")
+                        ?.registered
+                    }
                   />
                   <ShortcutRow
                     label="Hide / restore all windows"
                     desc="Instantly hide both Eave windows without stopping audio"
                     keys="Ctrl / Cmd + Shift + H"
+                    registered={
+                      privacyStatus?.shortcuts.find((s) => s.id === "panicHide")?.registered
+                    }
                   />
                   <ShortcutRow
                     label="Send manual prompt"
@@ -1304,6 +1178,8 @@ export function SettingsPanel({
                 </SettingGroup>
               </SectionShell>
             )}
+
+            {section === "how-it-works" && <HowEaveWorks />}
           </div>
         </div>
       </div>
@@ -1340,7 +1216,11 @@ export function SettingsPanel({
         open={resetDialogOpen}
         onClose={() => setResetDialogOpen(false)}
         title="Reset all settings?"
-        description="This restores every Eave preference to its factory default and removes all saved API keys from encrypted storage."
+        description={
+          settings.keyStorageEncrypted === false
+            ? "This restores every Eave preference to its factory default and removes all saved API keys from local storage."
+            : "This restores every Eave preference to its factory default and removes all saved API keys from encrypted storage."
+        }
         footer={
           <>
             <Button
@@ -1593,269 +1473,49 @@ function RangeField({
   );
 }
 
+function PrivacyStatusPill({
+  code,
+  label,
+}: {
+  code: PrivacyStatusCode;
+  label: string;
+}): JSX.Element {
+  const tone =
+    code === "failed"
+      ? "error"
+      : code === "unavailable"
+        ? "warning"
+        : code === "native-requested-unverified"
+          ? "accent"
+          : "neutral";
+  return <StatusPill tone={tone}>{label}</StatusPill>;
+}
+
 function ShortcutRow({
   label,
   desc,
   keys,
+  registered,
 }: {
   label: string;
   desc: string;
   keys: string;
+  registered?: boolean;
 }): JSX.Element {
   return (
     <div className="flex items-center justify-between gap-4 py-3.5">
       <div>
-        <div className="text-[13.5px] font-medium text-ink-primary">{label}</div>
+        <div className="flex items-center gap-2">
+          <span className="text-[13.5px] font-medium text-ink-primary">{label}</span>
+          {registered !== undefined && (
+            <StatusPill tone={registered ? "success" : "warning"}>
+              {registered ? "Active" : "Unavailable"}
+            </StatusPill>
+          )}
+        </div>
         <div className="mt-0.5 text-[12px] text-ink-secondary">{desc}</div>
       </div>
       <Kbd>{keys}</Kbd>
     </div>
-  );
-}
-
-function ConnectionStatusBadge({
-  testing,
-  ready,
-  testResult,
-}: {
-  testing: boolean;
-  ready: boolean;
-  testResult: TestConnectionResult | null;
-}): JSX.Element {
-  if (testing) {
-    return (
-      <StatusPill tone="accent" pulse>
-        Testing…
-      </StatusPill>
-    );
-  }
-  if (testResult) {
-    return testResult.ok ? (
-      <StatusPill tone="success">Connected</StatusPill>
-    ) : (
-      <StatusPill tone="error">Failed</StatusPill>
-    );
-  }
-  return ready ? (
-    <StatusPill tone="accent">Configured (untested)</StatusPill>
-  ) : (
-    <StatusPill tone="neutral">Not configured</StatusPill>
-  );
-}
-
-function SecureKeyField({
-  provider,
-  label,
-  description,
-  keyUrl,
-  keyUrlLabel,
-  status,
-  onSaved,
-}: {
-  provider: ApiKeyProvider;
-  label: string;
-  description: string;
-  keyUrl?: string;
-  keyUrlLabel?: string;
-  status: { configured: boolean; hint: string };
-  onSaved: (s: RendererSettings) => void;
-}): JSX.Element {
-  const errId = useId();
-  const [draft, setDraft] = useState("");
-  const [showDraft, setShowDraft] = useState(false);
-  const [editing, setEditing] = useState(!status.configured);
-  const [saving, setSaving] = useState(false);
-  const [fieldError, setFieldError] = useState<string | null>(null);
-  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
-
-  useEffect(() => {
-    setEditing(!status.configured);
-    setDraft("");
-    setShowDraft(false);
-    setFieldError(null);
-  }, [provider, status.configured]);
-
-  const save = async (): Promise<void> => {
-    const validationError = validateApiKey(provider, draft);
-    if (validationError) {
-      setFieldError(validationError);
-      return;
-    }
-    setFieldError(null);
-    setSaving(true);
-    try {
-      const next = await window.keet.settings.setApiKey(provider, draft.trim());
-      onSaved(next);
-      setDraft("");
-      setShowDraft(false);
-      setEditing(false);
-      feedback.resolveBannersByPrefix("ai:");
-      feedback.success(`${label} API key saved`, `key:saved:${provider}`);
-    } catch (err) {
-      setFieldError(
-        sanitizeErrorText(err) ||
-          "Eave couldn't save this API key to encrypted storage. Check disk permissions and try again.",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const disconnect = async (): Promise<void> => {
-    setSaving(true);
-    try {
-      const next = await window.keet.settings.setApiKey(provider, "");
-      onSaved(next);
-      setDraft("");
-      setShowDraft(false);
-      setFieldError(null);
-      setEditing(true);
-      setConfirmDisconnectOpen(false);
-      feedback.info(`${label} disconnected`, `key:removed:${provider}`);
-    } catch (err) {
-      setConfirmDisconnectOpen(false);
-      feedback.error(
-        sanitizeErrorText(err) || `Couldn't remove ${label} API key. Try again.`,
-        "settings:save-failed",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Card variant="surface" className="p-3.5">
-      <div className="mb-2.5 flex items-start justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[13.5px] font-medium text-ink-primary">{label} API key</span>
-            {keyUrl && keyUrlLabel && (
-              <button
-                type="button"
-                onClick={() => window.keet.app.openExternal(keyUrl)}
-                className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-accent-text transition-colors hover:text-accent ${FOCUS_RING}`}
-              >
-                <span>{keyUrlLabel}</span>
-                <ExternalLink size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <div className="mt-0.5 text-[11.5px] text-ink-muted">{description}</div>
-        </div>
-        {status.configured ? (
-          <StatusPill tone="success" dot={false} className="font-mono">
-            {status.hint}
-          </StatusPill>
-        ) : (
-          <StatusPill tone="neutral" dot={false}>
-            Not set
-          </StatusPill>
-        )}
-      </div>
-
-      {editing ? (
-        <div>
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Input
-                name={`api-key-${provider}`}
-                type={showDraft ? "text" : "password"}
-                autoComplete="off"
-                spellCheck={false}
-                error={Boolean(fieldError)}
-                aria-label={`${label} API key`}
-                aria-describedby={fieldError ? errId : undefined}
-                className="pr-10"
-                value={draft}
-                placeholder="Paste API key…"
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setDraft(next);
-                  if (fieldError) {
-                    setFieldError(validateApiKey(provider, next));
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void save();
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowDraft((v) => !v)}
-                className={`absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
-                aria-label={showDraft ? "Hide API key" : "Show API key"}
-                title={showDraft ? "Hide API key" : "Show API key"}
-              >
-                {showDraft ? (
-                  <EyeOff size={14} strokeWidth={ICON_STROKE} />
-                ) : (
-                  <Eye size={14} strokeWidth={ICON_STROKE} />
-                )}
-              </button>
-            </div>
-            <Button variant="primary" size="lg" loading={saving} onClick={() => void save()}>
-              Save key
-            </Button>
-            {status.configured && (
-              <Button
-                variant="ghost"
-                size="lg"
-                onClick={() => {
-                  setDraft("");
-                  setShowDraft(false);
-                  setFieldError(null);
-                  setEditing(false);
-                }}
-              >
-                Cancel
-              </Button>
-            )}
-          </div>
-          <FieldMessage id={errId} tone="error" message={fieldError} />
-        </div>
-      ) : (
-        <div className="flex items-center justify-end gap-1.5">
-          <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
-            Replace
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={saving}
-            onClick={() => setConfirmDisconnectOpen(true)}
-            className="text-state-error hover:bg-state-error-soft hover:text-state-error"
-          >
-            Disconnect
-          </Button>
-        </div>
-      )}
-
-      <Dialog
-        open={confirmDisconnectOpen}
-        onClose={() => setConfirmDisconnectOpen(false)}
-        title={`Disconnect ${label}?`}
-        description={`This removes your saved ${label} API key from encrypted local storage. Eave will not be able to use ${label} until you enter a key again.`}
-        footer={
-          <>
-            <Button
-              data-dialog-safe="true"
-              variant="ghost"
-              size="sm"
-              onClick={() => setConfirmDisconnectOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              loading={saving}
-              onClick={() => void disconnect()}
-            >
-              Disconnect
-            </Button>
-          </>
-        }
-      />
-    </Card>
   );
 }

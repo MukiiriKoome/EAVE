@@ -1,0 +1,647 @@
+import {
+  applyConnectionTestResult,
+  applyConnectionTestStart,
+  applyModelDiscoveryResult,
+  createEmptyHealthRecord,
+} from "../../shared/diagnostics";
+import {
+  formatConnectionTestError,
+  formatProviderError,
+  providerDisplayName,
+  redactSecrets,
+} from "../../shared/feedback";
+import {
+  filterFireworksTextModels,
+  filterGroqTextModels,
+  filterOpenAiTextModels,
+  formatModelDisplayName,
+  getFallbackModels,
+  isLlmProviderConfigured,
+  LLM_PROVIDER_ORDER,
+  PROVIDER_CATALOG,
+  resolveConnectionTestTarget,
+} from "../../shared/providers";
+import type {
+  LlmProviderId,
+  ModelDiscoveryResult,
+  ModelInfo,
+  ProviderHealthRecord,
+  Settings,
+  TestConnectionResult,
+} from "../../shared/types";
+
+export const TEST_CONNECTION_TIMEOUT_MS = 12_000;
+const MODEL_LIST_TIMEOUT_MS = 10_000;
+const MODEL_CACHE_TTL_MS = 5 * 60_000;
+
+export class ProviderConfigError extends Error {
+  constructor(
+    public readonly provider: LlmProviderId,
+    public readonly model: string,
+    public readonly kind: "missingKey" | "missingEndpoint",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function collectKnownSecrets(settings: Settings): string[] {
+  return Object.values(settings.apiKeys).filter(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
+}
+
+export function resolveProviderKey(settings: Settings, provider: LlmProviderId, model = ""): string {
+  const key = settings.apiKeys[provider];
+  if (!key || !key.trim()) {
+    const formatted = formatConnectionTestError(provider, model, null, { missingKey: true });
+    throw new ProviderConfigError(provider, model, "missingKey", formatted.message);
+  }
+  return key.trim();
+}
+
+export function resolveOpenAiCompatibleTarget(
+  settings: Settings,
+  provider: LlmProviderId,
+  model = "",
+): { apiKey: string; baseURL: string | undefined } {
+  if (provider === "groq") {
+    return {
+      apiKey: resolveProviderKey(settings, "groq", model),
+      baseURL: PROVIDER_CATALOG.groq.apiBaseUrl,
+    };
+  }
+  if (provider === "fireworks") {
+    return {
+      apiKey: resolveProviderKey(settings, "fireworks", model),
+      baseURL: PROVIDER_CATALOG.fireworks.apiBaseUrl,
+    };
+  }
+  if (provider === "ollama") {
+    const rawUrl = settings.endpoints.ollamaBaseUrl.trim();
+    if (!rawUrl) {
+      const formatted = formatConnectionTestError("ollama", model, null, {
+        missingEndpoint: true,
+      });
+      throw new ProviderConfigError("ollama", model, "missingEndpoint", formatted.message);
+    }
+    return {
+      baseURL: `${rawUrl.replace(/\/$/, "")}/v1`,
+      apiKey: "ollama",
+    };
+  }
+  if (provider === "openai-compatible") {
+    const rawUrl = settings.endpoints.openaiCompatibleBaseUrl.trim();
+    if (!rawUrl) {
+      const formatted = formatConnectionTestError("openai-compatible", model, null, {
+        missingEndpoint: true,
+      });
+      throw new ProviderConfigError("openai-compatible", model, "missingEndpoint", formatted.message);
+    }
+    return {
+      baseURL: rawUrl.replace(/\/$/, ""),
+      apiKey:
+        (settings.apiKeys["openai-compatible"] || settings.apiKeys.openai || "").trim() || "none",
+    };
+  }
+  return {
+    apiKey: resolveProviderKey(settings, "openai", model),
+    baseURL: PROVIDER_CATALOG.openai.apiBaseUrl,
+  };
+}
+
+export interface ProviderDiagnosticsSink {
+  onTestStart?: (provider: LlmProviderId, model: string, settings: Settings) => void;
+  onTestComplete?: (provider: LlmProviderId, result: TestConnectionResult, settings: Settings) => void;
+  onModelDiscovery?: (provider: LlmProviderId, result: ModelDiscoveryResult, settings: Settings) => void;
+}
+
+export interface ProviderTestTransport {
+  runInferenceTest?: (params: {
+    provider: LlmProviderId;
+    model: string;
+    apiKey: string;
+    baseURL: string | undefined;
+    signal: AbortSignal;
+  }) => Promise<void>;
+  fetchFn?: typeof fetch;
+  listGeminiModels?: (apiKey: string) => Promise<AsyncIterable<{
+    name?: string;
+    supportedActions?: string[];
+    inputTokenLimit?: number;
+    outputTokenLimit?: number;
+  }>>;
+}
+
+export function createInMemoryHealthTracker(initialSettings: Settings): {
+  sink: ProviderDiagnosticsSink;
+  getHealth: (provider: LlmProviderId) => ProviderHealthRecord;
+  snapshotAll: () => Record<LlmProviderId, ProviderHealthRecord>;
+  setSettings: (next: Settings) => void;
+} {
+  let currentSettings = initialSettings;
+  const store = {} as Record<LlmProviderId, ProviderHealthRecord>;
+
+  const ensure = (provider: LlmProviderId): ProviderHealthRecord => {
+    const configured = isLlmProviderConfigured(provider, {
+      endpoints: currentSettings.endpoints,
+      apiKeys: currentSettings.apiKeys,
+    });
+    if (!store[provider]) {
+      store[provider] = createEmptyHealthRecord(provider, configured);
+    } else {
+      store[provider].configured = configured;
+    }
+    return store[provider];
+  };
+
+  for (const p of LLM_PROVIDER_ORDER) ensure(p);
+
+  return {
+    setSettings: (next) => {
+      currentSettings = next;
+      for (const p of LLM_PROVIDER_ORDER) ensure(p);
+    },
+    getHealth: (provider) => ({ ...ensure(provider) }),
+    snapshotAll: () => {
+      const out = {} as Record<LlmProviderId, ProviderHealthRecord>;
+      for (const p of LLM_PROVIDER_ORDER) out[p] = { ...ensure(p) };
+      return out;
+    },
+    sink: {
+      onTestStart: (provider, model, settings) => {
+        currentSettings = settings;
+        applyConnectionTestStart(ensure(provider), model);
+      },
+      onTestComplete: (provider, result, settings) => {
+        currentSettings = settings;
+        applyConnectionTestResult(ensure(provider), result);
+      },
+      onModelDiscovery: (provider, result, settings) => {
+        currentSettings = settings;
+        applyModelDiscoveryResult(ensure(provider), result);
+      },
+    },
+  };
+}
+
+interface ModelCacheEntry {
+  fingerprint: string;
+  expiresAt: number;
+  result: ModelDiscoveryResult;
+}
+
+export interface ProviderTestCoordinator {
+  testConnection: (
+    settings: Settings,
+    rawProvider?: unknown,
+    rawModel?: unknown,
+    opts?: {
+      sink?: ProviderDiagnosticsSink;
+      transport?: ProviderTestTransport;
+      timeoutMs?: number;
+    },
+  ) => Promise<TestConnectionResult>;
+  listModels: (
+    settings: Settings,
+    rawProvider: unknown,
+    forceRefresh?: boolean,
+    opts?: {
+      sink?: ProviderDiagnosticsSink;
+      transport?: ProviderTestTransport;
+      timeoutMs?: number;
+    },
+  ) => Promise<ModelDiscoveryResult>;
+  /** Returns cached live discovery metadata without triggering any network request. */
+  getCachedModelInfo: (provider: LlmProviderId, modelId: string) => ModelInfo | null;
+  clearModelCache: () => void;
+}
+
+function buildDiscoveryFingerprint(settings: Settings, provider: LlmProviderId): string {
+  const keyProv = PROVIDER_CATALOG[provider].apiKeyProvider;
+  const key = keyProv ? (settings.apiKeys[keyProv] || "").trim() : "";
+  const keySig = key ? `${key.length}:${key.slice(-4)}` : "none";
+  const endpointSig =
+    provider === "ollama"
+      ? settings.endpoints.ollamaBaseUrl
+      : provider === "openai-compatible"
+        ? settings.endpoints.openaiCompatibleBaseUrl
+        : "";
+  return `${provider}|${keySig}|${endpointSig}`;
+}
+
+function makeFallbackDiscovery(
+  provider: LlmProviderId,
+  opts: { error?: string; status?: ModelDiscoveryResult["status"] } = {},
+): ModelDiscoveryResult {
+  const details = getFallbackModels(provider);
+  return {
+    provider,
+    models: details.map((d) => d.id),
+    details,
+    live: false,
+    status: opts.status ?? (opts.error ? "error" : "fallback"),
+    fetchedAt: Date.now(),
+    ...(opts.error ? { error: opts.error } : {}),
+  };
+}
+
+function resolveInferenceRunner(opts: {
+  transport?: ProviderTestTransport;
+}): NonNullable<ProviderTestTransport["runInferenceTest"]> {
+  const runner = opts.transport?.runInferenceTest;
+  if (!runner) {
+    throw new Error("No inference transport registered for connection test.");
+  }
+  return runner;
+}
+
+export function createProviderTestCoordinator(): ProviderTestCoordinator {
+  const activeTests = new Map<LlmProviderId, { seq: number; controller: AbortController }>();
+  const seqCounters = new Map<LlmProviderId, number>();
+  const modelCache = new Map<LlmProviderId, ModelCacheEntry>();
+
+  const testConnection: ProviderTestCoordinator["testConnection"] = async (
+    settings,
+    rawProvider,
+    rawModel,
+    opts = {},
+  ) => {
+    const target = resolveConnectionTestTarget(settings.llm, rawProvider, rawModel);
+    if (!target.ok) {
+      return {
+        ok: false,
+        outcome: "missing-credentials",
+        errorCategory: "missing-config",
+        testedAt: Date.now(),
+        message: target.message,
+      };
+    }
+
+    const { provider, model } = target;
+    const nextSeq = (seqCounters.get(provider) ?? 0) + 1;
+    seqCounters.set(provider, nextSeq);
+
+    // Abort any older in-flight connection test for this exact provider.
+    activeTests.get(provider)?.controller.abort();
+    const controller = new AbortController();
+    activeTests.set(provider, { seq: nextSeq, controller });
+
+    opts.sink?.onTestStart?.(provider, model, settings);
+
+    let timedOut = false;
+    const timeoutMs = opts.timeoutMs ?? TEST_CONNECTION_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const knownSecrets = collectKnownSecrets(settings);
+    const displayName = providerDisplayName(provider);
+    const startPerf = performance.now();
+
+    const finish = (result: TestConnectionResult): TestConnectionResult => {
+      // Only let the newest test for this provider commit its state to diagnostics.
+      if (seqCounters.get(provider) === nextSeq) {
+        opts.sink?.onTestComplete?.(provider, result, settings);
+      }
+      if (activeTests.get(provider)?.controller === controller) {
+        activeTests.delete(provider);
+      }
+      return result;
+    };
+
+    try {
+      let apiKey: string;
+      let baseURL: string | undefined;
+
+      if (provider === "anthropic") {
+        apiKey = resolveProviderKey(settings, "anthropic", model);
+      } else if (provider === "gemini") {
+        apiKey = resolveProviderKey(settings, "gemini", model);
+      } else {
+        const resolved = resolveOpenAiCompatibleTarget(settings, provider, model);
+        apiKey = resolved.apiKey;
+        baseURL = resolved.baseURL;
+      }
+
+      const runner = resolveInferenceRunner(opts);
+      await runner({ provider, model, apiKey, baseURL, signal: controller.signal });
+
+      return finish({
+        ok: true,
+        provider,
+        model,
+        outcome: "success",
+        latencyMs: Math.max(1, Math.round(performance.now() - startPerf)),
+        testedAt: Date.now(),
+        message: `Connected to ${displayName} (${formatModelDisplayName(provider, model)}).`,
+      });
+    } catch (err) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - startPerf));
+      const superseded =
+        controller.signal.aborted && !timedOut && seqCounters.get(provider) !== nextSeq;
+
+      if (err instanceof ProviderConfigError) {
+        return finish({
+          ok: false,
+          provider,
+          model,
+          latencyMs,
+          outcome: "missing-credentials",
+          errorCategory: "missing-config",
+          testedAt: Date.now(),
+          message: err.message,
+        });
+      }
+
+      const detail = redactSecrets(err instanceof Error ? err.message : String(err), knownSecrets);
+      if (!superseded) {
+        console.warn(`[llm:${provider}] connection test failed:`, detail);
+      }
+
+      const formatted = formatConnectionTestError(provider, model, err, {
+        secrets: knownSecrets,
+        timedOut: timedOut || superseded,
+      });
+
+      return finish({
+        ok: false,
+        provider,
+        model,
+        latencyMs,
+        outcome: formatted.outcome,
+        errorCategory: formatted.errorCategory,
+        testedAt: Date.now(),
+        message: formatted.message,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const listModels: ProviderTestCoordinator["listModels"] = async (
+    settings,
+    rawProvider,
+    forceRefresh = false,
+    opts = {},
+  ) => {
+    const resolved = resolveConnectionTestTarget(settings.llm, rawProvider);
+    if (!resolved.ok) {
+      return {
+        provider: "openai",
+        models: [],
+        details: [],
+        live: false,
+        status: "error",
+        fetchedAt: Date.now(),
+        error: resolved.message,
+      };
+    }
+
+    const provider = resolved.provider;
+    const fingerprint = buildDiscoveryFingerprint(settings, provider);
+    const cached = modelCache.get(provider);
+    if (
+      !forceRefresh &&
+      cached &&
+      cached.fingerprint === fingerprint &&
+      Date.now() < cached.expiresAt
+    ) {
+      return { ...cached.result, cached: true };
+    }
+
+    const doFetch = opts.transport?.fetchFn ?? fetch;
+    const fetchWithTimeout = async (
+      url: string,
+      headers: Record<string, string>,
+    ): Promise<Response> => {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? MODEL_LIST_TIMEOUT_MS);
+      try {
+        return await doFetch(url, { headers, signal: ctrl.signal });
+      } finally {
+        clearTimeout(t);
+      }
+    };
+
+    const knownSecrets = collectKnownSecrets(settings);
+
+    try {
+      let details: ModelInfo[] = [];
+
+      if (provider === "anthropic" || provider === "openai-compatible") {
+        const res = makeFallbackDiscovery(provider, { status: "fallback" });
+        opts.sink?.onModelDiscovery?.(provider, res, settings);
+        return res;
+      }
+
+      if (provider === "groq") {
+        const apiKey = (settings.apiKeys.groq || "").trim();
+        if (!apiKey) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const resp = await fetchWithTimeout("https://api.groq.com/openai/v1/models", {
+          Authorization: `Bearer ${apiKey}`,
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${await resp.text()}`);
+        }
+        const json = (await resp.json()) as { data?: unknown[] };
+        details = filterGroqTextModels(Array.isArray(json.data) ? json.data : []);
+      } else if (provider === "fireworks") {
+        const apiKey = (settings.apiKeys.fireworks || "").trim();
+        if (!apiKey) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const headers = { Authorization: `Bearer ${apiKey}` };
+        const catalogResp = await fetchWithTimeout(
+          "https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless=true&pageSize=100",
+          headers,
+        );
+        if (catalogResp.ok) {
+          details = filterFireworksTextModels(await catalogResp.json());
+        } else if (catalogResp.status === 401 || catalogResp.status === 403) {
+          throw new Error(`HTTP ${catalogResp.status} ${await catalogResp.text()}`);
+        } else {
+          const compatResp = await fetchWithTimeout(
+            "https://api.fireworks.ai/inference/v1/models",
+            headers,
+          );
+          if (!compatResp.ok) {
+            throw new Error(`HTTP ${compatResp.status} ${await compatResp.text()}`);
+          }
+          details = filterFireworksTextModels(await compatResp.json());
+        }
+      } else if (provider === "openai") {
+        const apiKey = (settings.apiKeys.openai || "").trim();
+        if (!apiKey) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const resp = await fetchWithTimeout("https://api.openai.com/v1/models", {
+          Authorization: `Bearer ${apiKey}`,
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${await resp.text()}`);
+        }
+        const json = (await resp.json()) as { data?: unknown[] };
+        details = filterOpenAiTextModels(Array.isArray(json.data) ? json.data : []);
+      } else if (provider === "ollama") {
+        const base = settings.endpoints.ollamaBaseUrl.trim().replace(/\/$/, "");
+        if (!base) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const resp = await fetchWithTimeout(`${base}/api/tags`, {});
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const json = (await resp.json()) as { models?: { name?: string }[] };
+        const seen = new Set<string>();
+        for (const m of json.models ?? []) {
+          const id = typeof m.name === "string" ? m.name.trim() : "";
+          if (id && !seen.has(id)) {
+            seen.add(id);
+            details.push({
+              id,
+              displayName: id,
+              supportsStreaming: true,
+              contextWindow: null,
+            });
+          }
+        }
+      } else if (provider === "gemini") {
+        const apiKey = (settings.apiKeys.gemini || "").trim();
+        if (!apiKey) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const pager = opts.transport?.listGeminiModels
+          ? await opts.transport.listGeminiModels(apiKey)
+          : await (async function* (): AsyncGenerator<{
+              name?: string;
+              supportedActions?: string[];
+              inputTokenLimit?: number;
+              outputTokenLimit?: number;
+            }> {
+              // Empty default if no Gemini model transport was injected.
+            })();
+        const discovered: ModelInfo[] = [];
+        const fallbackOrder = getFallbackModels("gemini").map((m) => m.id);
+
+        for await (const m of pager) {
+          const id = (m.name || "").replace(/^models\//, "");
+          const actions = m.supportedActions ?? [];
+          if (
+            id.startsWith("gemini-") &&
+            !/(embedding|imagen|veo|tts|aqa|bisheng)/i.test(id) &&
+            (actions.length === 0 || actions.includes("generateContent"))
+          ) {
+            const maxOut =
+              typeof m.outputTokenLimit === "number" &&
+              Number.isFinite(m.outputTokenLimit) &&
+              m.outputTokenLimit > 0
+                ? m.outputTokenLimit
+                : null;
+            discovered.push({
+              id,
+              displayName: formatModelDisplayName("gemini", id),
+              supportsStreaming: true,
+              contextWindow:
+                typeof m.inputTokenLimit === "number" &&
+                Number.isFinite(m.inputTokenLimit) &&
+                m.inputTokenLimit > 0
+                  ? m.inputTokenLimit
+                  : null,
+              ...(maxOut !== null ? { maxOutputTokens: maxOut } : {}),
+            });
+          }
+        }
+
+        const preferred = discovered
+          .filter((d) => fallbackOrder.includes(d.id))
+          .sort((a, b) => fallbackOrder.indexOf(a.id) - fallbackOrder.indexOf(b.id));
+        const rest = discovered
+          .filter((d) => !fallbackOrder.includes(d.id))
+          .sort((a, b) => b.id.localeCompare(a.id));
+        details = [...preferred, ...rest];
+      }
+
+      if (details.length === 0) {
+        const res = makeFallbackDiscovery(provider, { status: "fallback" });
+        opts.sink?.onModelDiscovery?.(provider, res, settings);
+        return res;
+      }
+
+      const preferredIds = getFallbackModels(provider).map((m) => m.id);
+      const ordered = [
+        ...details
+          .filter((d) => preferredIds.includes(d.id))
+          .sort((a, b) => preferredIds.indexOf(a.id) - preferredIds.indexOf(b.id)),
+        ...details.filter((d) => !preferredIds.includes(d.id)),
+      ];
+
+      const result: ModelDiscoveryResult = {
+        provider,
+        models: ordered.map((d) => d.id),
+        details: ordered,
+        live: true,
+        status: "live",
+        fetchedAt: Date.now(),
+      };
+
+      modelCache.set(provider, {
+        fingerprint,
+        expiresAt: Date.now() + MODEL_CACHE_TTL_MS,
+        result,
+      });
+      opts.sink?.onModelDiscovery?.(provider, result, settings);
+      return result;
+    } catch (err) {
+      const detail = redactSecrets(err instanceof Error ? err.message : String(err), knownSecrets);
+      console.warn(`[llm:${provider}] model discovery failed:`, detail);
+      const formatted = formatProviderError(provider, err, { secrets: knownSecrets });
+      const res = makeFallbackDiscovery(provider, {
+        status: "error",
+        error: formatted.message,
+      });
+      opts.sink?.onModelDiscovery?.(provider, res, settings);
+      return res;
+    }
+  };
+
+  const getCachedModelInfo: ProviderTestCoordinator["getCachedModelInfo"] = (
+    provider,
+    modelId,
+  ) => {
+    const target = modelId.trim();
+    if (!target) return null;
+    const entry = modelCache.get(provider);
+    if (!entry) return null;
+    const normalizedTarget = formatModelDisplayName(provider, target);
+    for (const detail of entry.result.details) {
+      if (
+        detail.id === target ||
+        formatModelDisplayName(provider, detail.id) === normalizedTarget
+      ) {
+        return detail;
+      }
+    }
+    return null;
+  };
+
+  return {
+    testConnection,
+    listModels,
+    getCachedModelInfo,
+    clearModelCache: () => modelCache.clear(),
+  };
+}

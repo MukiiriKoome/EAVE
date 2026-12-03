@@ -1,4 +1,5 @@
 import type { PersonaId, RendererSettings } from "@shared/types";
+import { formatModelDisplayName, isLlmProviderConfigured } from "../../../shared/providers";
 
 export const PERSONA_LABELS: Record<PersonaId, string> = {
   interview: "Interview",
@@ -25,33 +26,43 @@ export const PERSONA_DESCRIPTIONS: Record<PersonaId, string> = {
 
 export function isAiReady(settings: RendererSettings): { ready: boolean; reason: string } {
   const p = settings.llm.provider;
+  const configured = isLlmProviderConfigured(p, {
+    endpoints: settings.endpoints,
+    apiKeyStatus: settings.apiKeyStatus,
+  });
+
   if (p === "ollama") {
-    return settings.endpoints.ollamaBaseUrl.trim()
+    return configured
       ? { ready: true, reason: `Ollama · ${settings.llm.model || "llama3.1"}` }
       : { ready: false, reason: "Set your Ollama URL in Settings to start generating responses." };
   }
   if (p === "openai-compatible") {
-    if (!settings.endpoints.openaiCompatibleBaseUrl.trim()) {
-      return {
-        ready: false,
-        reason: "Set your custom endpoint URL in Settings to start generating responses.",
-      };
-    }
-    return { ready: true, reason: `Custom · ${settings.llm.model || "model"}` };
+    return configured
+      ? { ready: true, reason: `Custom · ${settings.llm.model || "model"}` }
+      : {
+          ready: false,
+          reason: "Set your custom endpoint URL in Settings to start generating responses.",
+        };
   }
-  if (p === "gemini") {
-    return settings.apiKeyStatus.gemini.configured
-      ? { ready: true, reason: `Gemini · ${settings.llm.model}` }
-      : { ready: false, reason: "Connect an AI provider to start generating responses." };
+  if (!configured) {
+    return { ready: false, reason: "Connect an AI provider to start generating responses." };
   }
-  if (p === "anthropic") {
-    return settings.apiKeyStatus.anthropic.configured
-      ? { ready: true, reason: `Anthropic · ${settings.llm.model}` }
-      : { ready: false, reason: "Connect an AI provider to start generating responses." };
-  }
-  return settings.apiKeyStatus.openai.configured
-    ? { ready: true, reason: `OpenAI · ${settings.llm.model}` }
-    : { ready: false, reason: "Connect an AI provider to start generating responses." };
+
+  const prefix =
+    p === "gemini"
+      ? "Gemini"
+      : p === "groq"
+        ? "Groq"
+        : p === "fireworks"
+          ? "Fireworks"
+          : p === "anthropic"
+            ? "Anthropic"
+            : "OpenAI";
+
+  return {
+    ready: true,
+    reason: `${prefix} · ${formatModelDisplayName(p, settings.llm.model)}`,
+  };
 }
 
 /** Compact human-readable model label for the answer metadata bar and setup popover. */
@@ -63,6 +74,12 @@ export function formatProviderLabel(settings: RendererSettings): string {
       .replace(/^gemini-/i, "Gemini ")
       .replace(/-/g, " ")
       .replace(/\b(flash|pro|lite|ultra|nano)\b/gi, (m) => m[0].toUpperCase() + m.slice(1).toLowerCase());
+  }
+  if (provider === "groq") {
+    return model ? `Groq · ${formatModelDisplayName("groq", model)}` : "Groq";
+  }
+  if (provider === "fireworks") {
+    return model ? `Fireworks · ${formatModelDisplayName("fireworks", model)}` : "Fireworks AI";
   }
   if (provider === "anthropic") {
     return model ? `Claude · ${model}` : "Anthropic";
