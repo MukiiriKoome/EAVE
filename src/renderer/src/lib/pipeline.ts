@@ -147,6 +147,7 @@ export class Pipeline {
   private sessionGeneration = 0;
   private audioActive = false;
   private audioTransitioning = false;
+  private audioStartSeq = 0;
   private answerSeq = 0;
   private activeTranscriptions = 0;
   private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
@@ -300,6 +301,7 @@ export class Pipeline {
   }
 
   private teardownAudioResources(clearHandlers = true): void {
+    this.audioStartSeq += 1;
     for (const controller of this.transcriptionControllers) {
       this.diagnostics.cancelledTranscriptions += 1;
       controller.abort();
@@ -323,7 +325,8 @@ export class Pipeline {
     }
   }
 
-  private async initializeAudioForCurrentSession(myGeneration: number): Promise<void> {
+  private async initializeAudioForCurrentSession(myGeneration: number): Promise<boolean> {
+    const myAudioSeq = ++this.audioStartSeq;
     const s = this.cb.getSettings();
     const isLocalWhisper = s.stt.provider === "local-whisper";
 
@@ -334,18 +337,27 @@ export class Pipeline {
       vadThreshold: s.capture.vadThreshold,
       silenceMs: s.capture.silenceMs,
       onUtterance: (speaker, samples) => {
+        if (this.audioStartSeq !== myAudioSeq) return;
         void this.handleUtterance(speaker, samples, myGeneration);
       },
       onLevel: (speaker, level) => {
-        if (this.sessionGeneration === myGeneration && this.audioActive) {
+        if (
+          this.sessionGeneration === myGeneration &&
+          this.audioStartSeq === myAudioSeq &&
+          this.audioActive
+        ) {
           this.cb.onLevel?.(speaker, level);
         }
       },
       onError: (msg) => {
-        if (this.sessionGeneration === myGeneration) this.cb.onError(msg);
+        if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
+          this.cb.onError(msg);
+        }
       },
       onFeedback: (fb) => {
-        if (this.sessionGeneration === myGeneration) this.cb.onFeedback?.(fb);
+        if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
+          this.cb.onFeedback?.(fb);
+        }
       },
     });
 
@@ -355,11 +367,12 @@ export class Pipeline {
     // If pause/end/newSession raced while audio permissions were pending, tear down immediately.
     if (
       myGeneration !== this.sessionGeneration ||
+      myAudioSeq !== this.audioStartSeq ||
       (this.sessionState !== "starting" && this.sessionState !== "active")
     ) {
       this.diagnostics.audioCleanups += 1;
       engine.stop();
-      return;
+      return false;
     }
 
     this.engine = engine;
@@ -369,12 +382,20 @@ export class Pipeline {
       this.cb.onStatus("Preparing local speech model…");
       this.warmupFn(s.stt.model || "Xenova/whisper-base")
         .then(() => {
-          if (this.isGenerationActive(myGeneration) && this.engine === engine) {
+          if (
+            this.isGenerationActive(myGeneration) &&
+            this.audioStartSeq === myAudioSeq &&
+            this.engine === engine
+          ) {
             this.cb.onStatus("Listening to your conversation.");
           }
         })
         .catch((err) => {
-          if (this.isGenerationActive(myGeneration) && this.engine === engine) {
+          if (
+            this.isGenerationActive(myGeneration) &&
+            this.audioStartSeq === myAudioSeq &&
+            this.engine === engine
+          ) {
             const fb = formatSttError("local-whisper", err);
             this.cb.onFeedback?.(fb);
             this.cb.onError(fb.message);
@@ -384,6 +405,7 @@ export class Pipeline {
     } else {
       this.cb.onStatus("Listening to your conversation.");
     }
+    return true;
   }
 
   /**
@@ -429,9 +451,13 @@ export class Pipeline {
 
     try {
       this.audioTransitioning = true;
-      await this.initializeAudioForCurrentSession(myGeneration);
+      const startedAudio = await this.initializeAudioForCurrentSession(myGeneration);
 
-      if (myGeneration !== this.sessionGeneration || this.getSessionState() !== "starting") {
+      if (
+        !startedAudio ||
+        myGeneration !== this.sessionGeneration ||
+        this.getSessionState() !== "starting"
+      ) {
         return false;
       }
 
@@ -530,22 +556,25 @@ export class Pipeline {
     }
 
     const myGeneration = this.sessionGeneration;
+    const expectedAudioSeq = this.audioStartSeq + 1;
     this.audioTransitioning = true;
     try {
-      await this.initializeAudioForCurrentSession(myGeneration);
-      if (!this.isGenerationActive(myGeneration) || !this.engine) {
+      const startedAudio = await this.initializeAudioForCurrentSession(myGeneration);
+      if (!startedAudio || !this.isGenerationActive(myGeneration) || !this.engine) {
         return false;
       }
       this.transitionState("active", "resume-audio");
       return true;
     } catch (err) {
-      if (this.sessionGeneration === myGeneration) {
+      if (this.sessionGeneration === myGeneration && this.audioStartSeq === expectedAudioSeq) {
         this.teardownAudioResources();
         this.emitSessionSync();
       }
       throw err;
     } finally {
-      this.audioTransitioning = false;
+      if (this.audioStartSeq === expectedAudioSeq || this.sessionGeneration !== myGeneration) {
+        this.audioTransitioning = false;
+      }
     }
   }
 

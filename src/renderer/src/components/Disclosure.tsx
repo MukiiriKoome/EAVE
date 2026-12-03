@@ -1,6 +1,6 @@
-import { forwardRef, type ReactNode } from "react";
-import { ChevronRight } from "./icons";
+import { forwardRef, useState, type ReactNode } from "react";
 import { cn } from "../lib/utils";
+import { ChevronRight } from "./icons";
 
 export interface DisclosureProps {
   summary: ReactNode;
@@ -11,43 +11,44 @@ export interface DisclosureProps {
 
 /**
  * Animated, keyboard-accessible disclosure component.
- * Uses native <details>/<summary> with CSS animations.
- * Respects prefers-reduced-motion.
+ * Uses native `<details>`/`<summary>` synced through local state so re-renders
+ * never override user toggles.
  */
 export const Disclosure = forwardRef<HTMLDetailsElement, DisclosureProps>(
   function Disclosure({ summary, children, defaultOpen = false, className = "" }, ref) {
+    const [isOpen, setIsOpen] = useState(defaultOpen);
+
     return (
       <details
         ref={ref}
-        open={defaultOpen}
+        open={isOpen}
+        onToggle={(e) => setIsOpen(e.currentTarget.open)}
         className={cn(
-          "group rounded-xl border border-line bg-bg-surface overflow-hidden",
+          "group overflow-hidden rounded-xl border border-line bg-bg-surface",
           className,
         )}
       >
-        <summary className={cn(
-          "flex items-center justify-between px-4 py-3 list-none cursor-pointer",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app",
-        )}>
+        <summary
+          className={cn(
+            "flex cursor-pointer list-none items-center justify-between px-4 py-3",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app",
+          )}
+        >
           <span className="flex-1">{summary}</span>
           <ChevronRight
             size={15}
             strokeWidth={1.6}
             className={cn(
-              "transition-transform duration-150 shrink-0 text-ink-muted",
+              "shrink-0 text-ink-muted transition-transform duration-150",
               "group-open:rotate-90",
             )}
             aria-hidden="true"
           />
         </summary>
-        <div className={cn(
-          "border-t border-line px-4 pb-3 pt-2 animate-disclosure",
-        )}>
-          {children}
-        </div>
+        <div className="animate-disclosure border-t border-line px-4 pb-3 pt-2">{children}</div>
       </details>
     );
-  }
+  },
 );
 
 Disclosure.displayName = "Disclosure";

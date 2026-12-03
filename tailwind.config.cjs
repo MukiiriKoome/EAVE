@@ -48,6 +48,8 @@ module.exports = {
         },
       },
       boxShadow: {
+        surface: "var(--shadow-surface)",
+        float: "var(--shadow-float)",
         popover: "var(--shadow-popover)",
         dialog: "var(--shadow-dialog)",
         toast: "var(--shadow-toast)",

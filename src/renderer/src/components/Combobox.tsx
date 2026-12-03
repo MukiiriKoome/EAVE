@@ -4,12 +4,13 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type ChangeEvent,
+  type KeyboardEvent,
+  type MouseEvent,
 } from "react";
-import { Popover } from "./ui";
-import { AlertCircle, ChevronDown, X, Loader2, Check } from "./icons";
 import { cn } from "../lib/utils";
+import { AlertCircle, Check, ChevronDown, Loader2, X } from "./icons";
+import { Popover } from "./ui";
 
 export interface ComboboxOption {
   value: string;
@@ -54,77 +55,106 @@ export function Combobox({
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [filterText, setFilterText] = useState("");
+  const [isEditing, setIsEditing] = useState(false);
   const [isFiltering, setIsFiltering] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const liveRegionRef = useRef<HTMLDivElement>(null);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Filter options based on input
+  const clearBlurTimer = (): void => {
+    if (blurTimerRef.current !== null) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearBlurTimer(), []);
+
   const filteredOptions = useMemo(() => {
-    if (!filterText.trim()) return options;
-    const lower = filterText.toLowerCase();
+    const query = isEditing ? filterText.trim() : "";
+    if (!query) return options;
+    const lower = query.toLowerCase();
     return options.filter(
       (opt) =>
         opt.label.toLowerCase().includes(lower) ||
         opt.value.toLowerCase().includes(lower) ||
         opt.description?.toLowerCase().includes(lower),
     );
-  }, [options, filterText]);
+  }, [options, filterText, isEditing]);
 
-  // Handle input change - filter but don't change value yet
-  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const text = e.target.value;
-    setFilterText(text);
-    setIsFiltering(true);
-    // Don't call onChange here - wait for selection or blur
+  const enabledIndices = useMemo(
+    () =>
+      filteredOptions.reduce<number[]>((acc, opt, idx) => {
+        if (!opt.disabled) acc.push(idx);
+        return acc;
+      }, []),
+    [filteredOptions],
+  );
+
+  const closeAndResetFilter = (): void => {
+    setIsOpen(false);
+    setHighlightedIndex(-1);
+    setIsEditing(false);
+    setFilterText("");
   };
 
-  // Commit the current filter text as value (for custom entry)
-  const commitFilterText = () => {
-    if (filterText.trim() && allowCustom) {
-      onChange(filterText.trim());
-      setFilterText("");
+  const handleInputChange = (e: ChangeEvent<HTMLInputElement>): void => {
+    const text = e.target.value;
+    setFilterText(text);
+    setIsEditing(true);
+    setIsFiltering(true);
+    if (!isOpen && !disabled) {
+      setIsOpen(true);
     }
   };
 
-  // Select an option
-  const selectOption = (option: ComboboxOption) => {
-    onChange(option.value);
-    setFilterText("");
-    setHighlightedIndex(-1);
-    setIsOpen(false);
-    // Focus will return to input via Popover's onClose
+  const commitFilterText = (): void => {
+    if (filterText.trim() && allowCustom) {
+      onChange(filterText.trim());
+    }
+    closeAndResetFilter();
   };
 
-  // Handle keyboard navigation
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    const visibleOptions = filteredOptions.filter((o) => !o.disabled);
+  const selectOption = (option: ComboboxOption): void => {
+    clearBlurTimer();
+    onChange(option.value);
+    closeAndResetFilter();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
+    const currentEnabledPos = enabledIndices.indexOf(highlightedIndex);
 
     switch (e.key) {
       case "ArrowDown": {
         e.preventDefault();
         if (!isOpen) {
           setIsOpen(true);
-          setHighlightedIndex(0);
-        } else if (highlightedIndex < visibleOptions.length - 1) {
-          setHighlightedIndex((i) => i + 1);
+          setHighlightedIndex(enabledIndices[0] ?? -1);
+        } else if (enabledIndices.length > 0) {
+          const nextPos =
+            currentEnabledPos < 0
+              ? 0
+              : Math.min(currentEnabledPos + 1, enabledIndices.length - 1);
+          setHighlightedIndex(enabledIndices[nextPos]);
         }
         break;
       }
       case "ArrowUp": {
         e.preventDefault();
-        if (isOpen && highlightedIndex > 0) {
-          setHighlightedIndex((i) => i - 1);
-        } else if (isOpen && highlightedIndex === 0) {
+        if (!isOpen) return;
+        if (currentEnabledPos > 0) {
+          setHighlightedIndex(enabledIndices[currentEnabledPos - 1]);
+        } else if (currentEnabledPos === 0) {
           setHighlightedIndex(-1);
           inputRef.current?.focus();
         }
         break;
       }
       case "Enter": {
-        if (isOpen && highlightedIndex >= 0 && highlightedIndex < visibleOptions.length) {
+        if (isOpen && highlightedIndex >= 0 && !filteredOptions[highlightedIndex]?.disabled) {
           e.preventDefault();
-          selectOption(visibleOptions[highlightedIndex]);
-        } else if (isOpen && allowCustom && filterText.trim()) {
+          selectOption(filteredOptions[highlightedIndex]);
+        } else if (isOpen && allowCustom && isEditing && filterText.trim()) {
           e.preventDefault();
           commitFilterText();
         } else if (!isOpen) {
@@ -134,86 +164,83 @@ export function Combobox({
         break;
       }
       case "Escape": {
-        if (isOpen) {
+        if (isOpen || isEditing) {
           e.preventDefault();
-          setFilterText("");
-          setHighlightedIndex(-1);
-          setIsOpen(false);
+          closeAndResetFilter();
         }
         break;
       }
       case "Tab": {
         if (isOpen) {
-          if (highlightedIndex >= 0 && highlightedIndex < visibleOptions.length) {
+          if (highlightedIndex >= 0 && !filteredOptions[highlightedIndex]?.disabled) {
             e.preventDefault();
-            selectOption(visibleOptions[highlightedIndex]);
-          } else if (allowCustom && filterText.trim()) {
+            selectOption(filteredOptions[highlightedIndex]);
+          } else if (allowCustom && isEditing && filterText.trim()) {
             commitFilterText();
           } else {
-            setFilterText("");
-            setIsOpen(false);
+            closeAndResetFilter();
           }
         }
         break;
       }
       case "Home": {
-        if (isOpen) {
+        if (isOpen && enabledIndices.length > 0) {
           e.preventDefault();
-          setHighlightedIndex(0);
+          setHighlightedIndex(enabledIndices[0]);
         }
         break;
       }
       case "End": {
-        if (isOpen) {
+        if (isOpen && enabledIndices.length > 0) {
           e.preventDefault();
-          setHighlightedIndex(visibleOptions.length - 1);
+          setHighlightedIndex(enabledIndices[enabledIndices.length - 1]);
         }
         break;
       }
     }
   };
 
-  // Handle input focus
-  const handleFocus = () => {
+  const handleFocus = (): void => {
+    clearBlurTimer();
     if (!isOpen && !disabled) {
       setIsOpen(true);
     }
   };
 
-  // Handle blur - defer to allow click on option
-  const handleBlur = () => {
-    setTimeout(() => {
-      if (isOpen) {
-        setFilterText("");
-        setHighlightedIndex(-1);
-        setIsOpen(false);
-      }
+  const handleBlur = (): void => {
+    clearBlurTimer();
+    blurTimerRef.current = setTimeout(() => {
+      blurTimerRef.current = null;
+      closeAndResetFilter();
     }, 150);
   };
 
-  // Announce result count for screen readers
   useEffect(() => {
     if (isFiltering && liveRegionRef.current) {
-      const count = filteredOptions.filter((o) => !o.disabled).length;
-      liveRegionRef.current.textContent = count === 1 ? "1 option available" : `${count} options available`;
+      const count = enabledIndices.length;
+      liveRegionRef.current.textContent =
+        count === 1 ? "1 option available" : `${count} options available`;
       setIsFiltering(false);
     }
-  }, [filteredOptions, isFiltering]);
+  }, [enabledIndices.length, isFiltering]);
 
-  // Sync highlighted index with filter changes
   useEffect(() => {
     if (isOpen) {
       setHighlightedIndex(-1);
     }
   }, [filterText, isOpen]);
 
-  const handleClear = (e: React.MouseEvent) => {
+  const handleClear = (e: MouseEvent<HTMLButtonElement>): void => {
     e.preventDefault();
     e.stopPropagation();
+    clearBlurTimer();
     onChange("");
     setFilterText("");
+    setIsEditing(false);
     setHighlightedIndex(-1);
   };
+
+  const displayValue = isEditing ? filterText : value;
 
   return (
     <div className="relative w-full">
@@ -226,14 +253,16 @@ export function Combobox({
             role="combobox"
             aria-expanded={isOpen}
             aria-controls={listboxId}
-            aria-activedescendant={highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined}
+            aria-activedescendant={
+              highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined
+            }
             aria-autocomplete="both"
             aria-haspopup="listbox"
             aria-invalid={error ? "true" : "false"}
             aria-describedby={error ? `${inputId}-error` : undefined}
             aria-label={ariaLabel}
             placeholder={placeholder}
-            value={filterText || value}
+            value={displayValue}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             onFocus={handleFocus}
@@ -248,8 +277,15 @@ export function Combobox({
               error ? "border-state-error" : "border-line hover:border-line-strong",
             )}
           />
-          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5 pointer-events-none">
-            {loading && <Loader2 size={14} strokeWidth={1.5} className="text-ink-muted animate-spin" aria-hidden="true" />}
+          <div className="pointer-events-none absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+            {loading && (
+              <Loader2
+                size={14}
+                strokeWidth={1.5}
+                className="animate-spin text-ink-muted"
+                aria-hidden="true"
+              />
+            )}
             <ChevronDown
               size={14}
               strokeWidth={1.5}
@@ -257,11 +293,11 @@ export function Combobox({
               aria-hidden="true"
             />
           </div>
-          {(filterText || value) && !disabled && (
+          {displayValue && !disabled && (
             <button
               type="button"
               onClick={handleClear}
-              className="absolute right-8 top-1/2 -translate-y-1/2 p-0.5 text-ink-muted hover:text-ink-primary transition-colors"
+              className="absolute right-8 top-1/2 -translate-y-1/2 p-0.5 text-ink-muted transition-colors hover:text-ink-primary"
               aria-label="Clear selection"
             >
               <X size={12} strokeWidth={1.5} aria-hidden="true" />
@@ -269,34 +305,41 @@ export function Combobox({
           )}
         </div>
         {error && (
-          <div id={`${inputId}-error`} className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug text-state-error" role="alert">
+          <div
+            id={`${inputId}-error`}
+            className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug text-state-error"
+            role="alert"
+          >
             <AlertCircle size={13} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span><span className="sr-only">Error: </span>{error}</span>
+            <span>
+              <span className="sr-only">Error: </span>
+              {error}
+            </span>
           </div>
         )}
       </div>
 
       <Popover
         open={isOpen && !disabled}
-        onClose={() => setIsOpen(false)}
+        onClose={closeAndResetFilter}
         align="left"
         widthClass="w-full max-w-[360px]"
         ariaLabel={ariaLabel}
-        role="listbox"
+        role="presentation"
         className="max-h-[300px] overflow-auto"
       >
         <div id={listboxId} role="listbox" aria-label={ariaLabel} aria-multiselectable="false">
           {loading ? (
-            <div className="px-4 py-3 flex items-center gap-2 text-ink-muted">
+            <div className="flex items-center gap-2 px-4 py-3 text-ink-muted">
               <Loader2 size={14} strokeWidth={1.5} className="animate-spin" aria-hidden="true" />
               <span>{loadingMessage}</span>
             </div>
           ) : filteredOptions.length === 0 ? (
-            <div className="px-4 py-3 text-ink-muted text-center">{emptyMessage}</div>
+            <div className="px-4 py-3 text-center text-ink-muted">{emptyMessage}</div>
           ) : (
             filteredOptions.map((option, index) => {
               const isHighlighted = index === highlightedIndex;
-              const isSelected = option.value === value && !filterText;
+              const isSelected = option.value === value && !isEditing;
               return (
                 <div
                   key={option.value}
@@ -305,10 +348,10 @@ export function Combobox({
                   aria-selected={isSelected}
                   aria-disabled={option.disabled || undefined}
                   className={cn(
-                    "flex items-start gap-2.5 px-3 py-2 cursor-pointer",
+                    "flex cursor-pointer items-start gap-2.5 px-3 py-2",
                     "hover:bg-bg-hover",
                     isHighlighted && "bg-accent-soft outline-none",
-                    option.disabled && "opacity-40 pointer-events-none",
+                    option.disabled && "pointer-events-none opacity-40",
                   )}
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -316,16 +359,28 @@ export function Combobox({
                   }}
                   onMouseEnter={() => !option.disabled && setHighlightedIndex(index)}
                 >
-                  <div className="flex-1 min-w-0">
-                    <div className={cn("text-[13px] leading-snug truncate", isSelected ? "font-medium text-ink-primary" : "text-ink-secondary")}>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={cn(
+                        "truncate text-[13px] leading-snug",
+                        isSelected ? "font-medium text-ink-primary" : "text-ink-secondary",
+                      )}
+                    >
                       {option.label}
                     </div>
                     {option.description && (
-                      <div className="text-[11.5px] text-ink-muted truncate mt-0.5">{option.description}</div>
+                      <div className="mt-0.5 truncate text-[11.5px] text-ink-muted">
+                        {option.description}
+                      </div>
                     )}
                   </div>
                   {isSelected && (
-                    <Check size={14} strokeWidth={2} className="shrink-0 text-accent mt-0.5" aria-hidden="true" />
+                    <Check
+                      size={14}
+                      strokeWidth={2}
+                      className="mt-0.5 shrink-0 text-accent"
+                      aria-hidden="true"
+                    />
                   )}
                 </div>
               );
@@ -334,13 +389,7 @@ export function Combobox({
         </div>
       </Popover>
 
-      {/* Live region for screen reader announcements */}
-      <div
-        ref={liveRegionRef}
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-      />
+      <div ref={liveRegionRef} aria-live="polite" aria-atomic="true" className="sr-only" />
     </div>
   );
 }

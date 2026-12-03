@@ -25,10 +25,14 @@
   --text-secondary: #a3a8b8;
   --text-muted: #7d8394;
 
-  /* Restrained lavender accent system — 3 tokens only */
+  /* Restrained lavender accent system — 3 primary tokens + semantic UI variants */
   --accent: #8b7cf6;
+  --accent-hover: #9b8ef8;
+  --accent-fg: #14102f;
+  --accent-tint: #1b1a33;
   --accent-soft: rgba(139, 124, 246, 0.10);
   --accent-border: rgba(139, 124, 246, 0.35);
+  --accent-text: #a99cff;
 
   /* Semantic status roles */
   --success: #4ade80;
@@ -53,6 +57,10 @@
   /* Shadows — 2 elevation levels */
   --shadow-surface: 0 2px 8px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(255, 255, 255, 0.05);
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-popover: var(--shadow-float);
+  --shadow-dialog: var(--shadow-float);
+  --shadow-toast: var(--shadow-float);
+  --shadow-overlay: var(--shadow-float);
 
   /* Radii — 3 steps only */
   --radius-sm: 6px;
@@ -96,10 +104,14 @@
   --text-secondary: #505569;
   --text-muted: #6f758a;
 
-  /* Lavender accent system for light theme — 3 tokens */
+  /* Lavender accent system for light theme — 3 primary tokens + semantic UI variants */
   --accent: #6b5ce0;
+  --accent-hover: #5d4ed2;
+  --accent-fg: #ffffff;
+  --accent-tint: #ece9fd;
   --accent-soft: rgba(107, 92, 224, 0.10);
   --accent-border: rgba(107, 92, 224, 0.35);
+  --accent-text: #5a49d6;
 
   /* Semantic status roles */
   --success: #1f8a4c;
@@ -124,6 +136,10 @@
   /* Shadows — 2 elevation levels */
   --shadow-surface: 0 2px 8px rgba(20, 22, 40, 0.08), 0 0 0 1px rgba(20, 22, 40, 0.06);
   --shadow-float: 0 12px 32px rgba(20, 22, 40, 0.18), 0 0 0 1px rgba(20, 22, 40, 0.1);
+  --shadow-popover: var(--shadow-float);
+  --shadow-dialog: var(--shadow-float);
+  --shadow-toast: var(--shadow-float);
+  --shadow-overlay: var(--shadow-float);
 
   /* Radii — 3 steps */
   --radius-sm: 6px;

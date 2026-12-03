@@ -283,7 +283,8 @@ export function Switch({
   label: string;
   disabled?: boolean;
 }): JSX.Element {
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
+    if (disabled) return;
     if (e.key === " " || e.key === "Enter") {
       e.preventDefault();
       onChange(!checked);
@@ -291,29 +292,27 @@ export function Switch({
   };
 
   return (
-    <label className="inline-flex items-center gap-2 cursor-pointer">
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onKeyDown={handleKeyDown}
+      onClick={() => !disabled && onChange(!checked)}
+      className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
+        checked
+          ? "border-accent bg-accent"
+          : "border-line-strong bg-bg-elevated hover:border-ink-muted"
+      }`}
+    >
       <span
-        role="switch"
-        aria-checked={checked}
-        aria-disabled={disabled}
-        tabIndex={disabled ? -1 : 0}
-        onKeyDown={handleKeyDown}
-        onClick={() => !disabled && onChange(!checked)}
-        className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
-          checked
-            ? "border-accent bg-accent"
-            : "border-line-strong bg-bg-elevated hover:border-ink-muted"
+        aria-hidden="true"
+        className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-150 ${
+          checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
         }`}
-      >
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-150 ${
-            checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
-          }`}
-        />
-      </span>
-      <span className="text-[13px] text-ink-primary">{label}</span>
-    </label>
+      />
+    </button>
   );
 }
 
@@ -380,7 +379,7 @@ export function Popover({
   align?: "left" | "right";
   widthClass?: string;
   ariaLabel: string;
-  role?: "dialog" | "menu" | "listbox";
+  role?: "dialog" | "menu" | "listbox" | "presentation";
   className?: string;
   children: ReactNode;
 }): JSX.Element | null {
@@ -453,56 +452,55 @@ export function Dialog({
   const descId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (open) {
-      const prevActive = document.activeElement as HTMLElement;
-      triggerRef.current = prevActive;
+    if (!open) return;
 
-      const root = dialogRef.current;
-      if (root) {
-        const safeBtn = root.querySelector<HTMLElement>('[data-dialog-safe="true"]');
-        const closeBtn = root.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
-        (safeBtn ?? closeBtn ?? root).focus();
-      }
+    const prevActive = document.activeElement as HTMLElement | null;
+    triggerRef.current = prevActive;
 
-      const onKey = (e: KeyboardEvent): void => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          onClose();
-          return;
-        }
-        if (e.key === "Tab" && dialogRef.current) {
-          const focusables = Array.from(
-            dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-          );
-          if (focusables.length === 0) return;
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-      };
-
-      window.addEventListener("keydown", onKey);
-      return () => {
-        window.removeEventListener("keydown", onKey);
-        triggerRef.current?.focus?.();
-        triggerRef.current = null;
-      };
-    } else {
-      const el = triggerRef.current;
-      if (el) {
-        el.focus();
-        triggerRef.current = null;
-      }
+    const root = dialogRef.current;
+    if (root) {
+      const safeBtn = root.querySelector<HTMLElement>('[data-dialog-safe="true"]');
+      const closeBtn = root.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
+      (safeBtn ?? closeBtn ?? root).focus();
     }
-  }, [open, onClose]);
+
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const prev = triggerRef.current;
+      triggerRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -630,7 +628,7 @@ export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: 
     <div
       role="status"
       aria-live={liveRegion}
-      className={`animate-entry flex max-w-[440px] items-start gap-2.5 rounded-xl border bg-bg-popover px-3.5 py-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
+      className={`pointer-events-auto animate-entry flex max-w-[440px] items-start gap-2.5 rounded-xl border bg-bg-popover px-3.5 py-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
     >
       <div className="shrink-0 mt-0.5">{TONE_ICONS[toast.tone]}</div>
       <div className="flex-1 min-w-0">

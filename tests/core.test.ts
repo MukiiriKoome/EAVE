@@ -4926,3 +4926,321 @@ test("Phase 7 hardening fixes: listen-only summary trigger, hung-transport timeo
   assert.equal(listenPipeline.getSessionState(), "ended");
   assert.equal(listenPipeline.getRollingSummary(), null);
 });
+
+test("Phase 7 race & switching integration: mid-start and mid-resume audio cancellation, stale session rejection, and mid-session provider switching", async () => {
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+
+  const settings = makeRendererSettings("meeting");
+  settings.llm.provider = "openai";
+  settings.llm.model = "gpt-4o-mini";
+  settings.apiKeyStatus.openai = { configured: true, hint: "...1111" };
+  settings.apiKeyStatus.groq = { configured: true, hint: "...2222" };
+  settings.apiKeyStatus.anthropic = { configured: true, hint: "...3333" };
+  useStore.getState().setSettings(settings);
+
+  const engineStops: number[] = [];
+  const resolveStarts: Array<() => void> = [];
+  const audioCallbacks: AudioEngineOptions[] = [];
+  const dispatchedProviders: Array<{ provider: LlmProviderId; model: string; sessionId: string | null }> = [];
+  let seqId = 1;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onSessionContextChange: (ctx) => useStore.getState().setSessionContext(ctx),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      createId: () => `race-${seqId++}`,
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        const idx = audioCallbacks.length;
+        audioCallbacks.push(opts);
+        return {
+          start: () =>
+            new Promise<void>((res) => {
+              resolveStarts.push(res);
+            }),
+          stop: () => {
+            engineStops.push(idx);
+          },
+        };
+      },
+      transcribeUtterance: async () => "Late utterance text",
+      requestAnswer: (rawReq, cb) => {
+        const s = useStore.getState().settings!;
+        dispatchedProviders.push({
+          provider: s.llm.provider,
+          model: s.llm.model,
+          sessionId: rawReq.sessionId ?? null,
+        });
+        const built = buildConversationWithSegments(
+          {
+            ...makeSettings(s.context.persona),
+            llm: s.llm,
+            context: s.context,
+            profile: s.profile,
+          },
+          validateLlmRequest(rawReq)!,
+        );
+        const payload = formatProviderRequestPayload(s.llm.provider, s.llm.model, built.conversation, 256);
+        assert.ok(payload);
+        cb.onToken(`Reply from ${s.llm.provider}`);
+        cb.onDone();
+        return () => undefined;
+      },
+    },
+  );
+
+  // 1. Mid-startup cancellation while engine.start() is still pending
+  const pendingStart = pipeline.startSession({ withAudio: true });
+  assert.equal(pipeline.getSessionState(), "starting");
+  assert.equal(pipeline.running, false);
+  pipeline.stop();
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(pipeline.running, false);
+
+  // Late engine.start() resolution must immediately call stop() and reject stale utterance callbacks
+  resolveStarts[0]();
+  assert.equal(await pendingStart, false);
+  assert.equal(pipeline.running, false);
+  assert.equal(engineStops.includes(0), true);
+  assert.ok(pipeline.getSessionSnapshot().diagnostics.audioCleanups >= 1);
+  audioCallbacks[0].onUtterance("them", new Float32Array([0.3, 0.4]));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(useStore.getState().transcript.length, 0);
+
+  // 2. Active manual session + mid-resume cancellation while resumeListening() is pending
+  assert.equal(await pipeline.newSession({ withAudio: false }), true);
+  pipeline.setSessionContext({ focus: "Provider switch durability check", instructions: "Be direct." });
+  assert.equal(pipeline.askManual("Initial OpenAI question"), true);
+  assert.equal(dispatchedProviders[0].provider, "openai");
+  const activeSessionId = pipeline.getActiveSessionId();
+
+  const pendingResume = pipeline.resumeListening();
+  assert.equal(pipeline.running, false);
+  pipeline.pauseListening();
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.getActiveSessionId(), activeSessionId);
+
+  // Late resume completion must immediately stop engine 1 without activating audio
+  resolveStarts[1]();
+  assert.equal(await pendingResume, false);
+  assert.equal(pipeline.running, false);
+  assert.equal(engineStops.includes(1), true);
+  audioCallbacks[1].onUtterance("them", new Float32Array([0.3, 0.4]));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(useStore.getState().transcript.length, 1); // Only initial manual question
+
+  // Subsequent clean resumeListening() succeeds
+  const cleanResume = pipeline.resumeListening();
+  resolveStarts[2]();
+  assert.equal(await cleanResume, true);
+  assert.equal(pipeline.running, true);
+
+  // 3. Mid-session provider switching (openai -> groq -> anthropic) keeps session identity & context intact
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    llm: { provider: "groq", model: "llama-3.3-70b-versatile" },
+  });
+  assert.equal(pipeline.askManual("Groq follow-up question"), true);
+  assert.equal(dispatchedProviders[1].provider, "groq");
+  assert.equal(dispatchedProviders[1].sessionId, activeSessionId);
+
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    llm: { provider: "anthropic", model: "claude-sonnet-4-5-20250929" },
+  });
+  assert.equal(pipeline.askManual("Anthropic follow-up question"), true);
+  assert.equal(dispatchedProviders[2].provider, "anthropic");
+  assert.equal(dispatchedProviders[2].sessionId, activeSessionId);
+  assert.equal(useStore.getState().sessionContext.focus, "Provider switch durability check");
+
+  // New session clears context & stops engine cleanly without leaking into next session
+  const newSessPromise = pipeline.newSession({ withAudio: false });
+  assert.equal(await newSessPromise, true);
+  assert.equal(engineStops.includes(2), true);
+  assert.notEqual(pipeline.getActiveSessionId(), activeSessionId);
+  assert.deepEqual(useStore.getState().sessionContext, createEmptySessionContext());
+  pipeline.endSession("app-shutdown");
+});
+
+test("Phase 7 security & privacy boundaries: overlay stripping, forged IPC payload rejection, and clean shutdown teardown", async () => {
+  // 1. Overlay stripping removes profile, legacy context fields, and credentials
+  const fullRenderer = makeRendererSettings("interview");
+  fullRenderer.profile = normalizeUserProfile({
+    role: "SECRET_CANDIDATE_ROLE",
+    background: "SECRET_RESUME_BACKGROUND",
+    skills: "SECRET_SKILLS",
+    ongoingContext: "SECRET_ONGOING_PROJECT",
+    notes: "SECRET_PRIVATE_NOTES",
+  });
+  fullRenderer.context.role = "LEGACY_ROLE";
+  fullRenderer.context.resume = "LEGACY_RESUME";
+  fullRenderer.context.jobDescription = "LEGACY_JD";
+  fullRenderer.context.extraContext = "LEGACY_EXTRA";
+  fullRenderer.context.customSystemPrompt = "LEGACY_CUSTOM";
+
+  const overlaySafe = stripProfileForOverlay(fullRenderer);
+  const overlayJson = JSON.stringify(overlaySafe);
+  for (const forbidden of [
+    "SECRET_CANDIDATE_ROLE",
+    "SECRET_RESUME_BACKGROUND",
+    "SECRET_SKILLS",
+    "SECRET_ONGOING_PROJECT",
+    "SECRET_PRIVATE_NOTES",
+    "LEGACY_ROLE",
+    "LEGACY_RESUME",
+    "LEGACY_JD",
+    "LEGACY_EXTRA",
+    "LEGACY_CUSTOM",
+  ]) {
+    assert.equal(overlayJson.includes(forbidden), false, `Overlay leaked ${forbidden}`);
+  }
+  assert.equal(overlaySafe.context.persona, "interview");
+  assert.equal(overlaySafe.appearance.theme, fullRenderer.appearance.theme);
+  assert.equal(overlaySafe.overlay.opacity, fullRenderer.overlay.opacity);
+
+  // 2. Forged/prototype-polluted/oversized/secret-bearing IPC payloads are rejected or sanitized
+  assert.equal(validateSessionGeneration(-1), null);
+  assert.equal(validateSessionGeneration(Number.NaN), null);
+  assert.equal(validateSessionGeneration(3), 3);
+
+  assert.equal(validateLlmRequest({ focus: "x".repeat(40_000) }), null);
+  assert.equal(
+    validateLlmRequest({
+      requestId: "r-forged",
+      focus: "Valid question",
+      sessionContext: { focus: "sk-ant-api03-secretleakedtoken1234567890" },
+    }),
+    null,
+  );
+  assert.equal(
+    validateRollingSummaryRequest({
+      requestId: "s-bad",
+      sessionId: "sess-1",
+      sessionGeneration: 0, // Must be >= 1
+      summaryVersion: 1,
+      persona: "meeting",
+      existingSummary: null,
+      turnsToSummarize: [],
+      fromTurnSeq: 1,
+      toTurnSeq: 1,
+    }),
+    null,
+  );
+  const validOverlayPayload = validateOverlaySyncPayload({
+    listening: true,
+    transcribing: false,
+    status: "ok",
+    error: null,
+    lastQuestion: "Q",
+    answer: "A",
+    answering: false,
+    provider: "openai",
+    persona: "meeting",
+    sessionGeneration: 5,
+  });
+  assert.equal(validOverlayPayload?.sessionGeneration, 5);
+  assert.equal(shouldAcceptOverlaySync({ ...validOverlayPayload!, sessionGeneration: 4 }, 5), false);
+  assert.equal(shouldAcceptOverlaySync({ ...validOverlayPayload!, sessionGeneration: 6 }, 5), true);
+
+  const pollutedPayload = JSON.parse(
+    '{"context":{"extraContext":"hello"},"apiKeys":{"openai":"sk-forged"},"__proto__":{"polluted":true}}',
+  ) as Record<string, unknown>;
+  const sanitizedPatch = sanitizeSettingsPatch(pollutedPayload);
+  assert.equal(Object.prototype.hasOwnProperty.call(sanitizedPatch, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(sanitizedPatch, "apiKeys"), false);
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  assert.equal(sanitizedPatch.context?.extraContext, "hello");
+  assert.throws(
+    () => sanitizeSettingsPatch({ profile: { notes: "sk-proj-secret12345678901234567890" } }),
+    /Profile fields cannot contain API keys/,
+  );
+  assert.throws(() => sanitizeSettingsPatch("not-an-object"), /Invalid settings update payload/);
+
+  // 3. Shutdown teardown aborts active answer stream, stops audio, clears session state, and drops late tokens
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+  const s = makeRendererSettings("meeting");
+  useStore.getState().setSettings(s);
+
+  let abortedStream = false;
+  let stoppedEngine = false;
+  let lateCallbacks!: Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1];
+
+  const shutdownPipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onSessionContextChange: (ctx) => useStore.getState().setSessionContext(ctx),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onTranscript: (e) => useStore.getState().addTranscript(e),
+      onStatus: (st) => useStore.getState().setStatus(st),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: () => ({
+        start: async () => undefined,
+        stop: () => {
+          stoppedEngine = true;
+        },
+      }),
+      requestAnswer: (_req, cb) => {
+        lateCallbacks = cb;
+        return () => {
+          abortedStream = true;
+        };
+      },
+    },
+  );
+
+  assert.equal(await shutdownPipeline.startSession({ withAudio: true }), true);
+  shutdownPipeline.setSessionContext({ focus: "Temporary shutdown context" });
+  assert.equal(shutdownPipeline.askManual("Streaming question before quit"), true);
+  const genDuringStream = shutdownPipeline.getSessionGeneration();
+  lateCallbacks.onToken("Partial answer before shutdown");
+  assert.equal(useStore.getState().answer, "Partial answer before shutdown");
+
+  shutdownPipeline.endSession("app-shutdown");
+  assert.equal(abortedStream, true);
+  assert.equal(stoppedEngine, true);
+  assert.equal(shutdownPipeline.getSessionState(), "ended");
+  assert.equal(shutdownPipeline.running, false);
+  assert.deepEqual(useStore.getState().sessionContext, createEmptySessionContext());
+  assert.equal(useStore.getState().transcript.length, 0);
+  assert.ok(shutdownPipeline.getSessionGeneration() > genDuringStream);
+
+  // Late tokens arriving after shutdown must be dropped cleanly
+  lateCallbacks.onToken("Stale post-shutdown token");
+  lateCallbacks.onDone();
+  assert.equal(useStore.getState().answer, "");
+});
