@@ -160,12 +160,22 @@ export function ControlApp(): JSX.Element {
   // Build the pipeline once. All callbacks read fresh state via getState().
   useEffect(() => {
     const st = useStore.getState;
-    pipelineRef.current = new Pipeline({
+    const pipeline = new Pipeline({
       getSettings: () =>
         st().settings ??
         (() => {
           throw new Error("Settings not loaded yet");
         })(),
+      getSessionContext: () => st().sessionContext,
+      onSessionContextChange: (ctx) => st().setSessionContext(ctx),
+      onSummaryChange: (summary, status) => st().setRollingSummary(summary, status),
+      onSessionChange: (snap) => {
+        const prevSessionId = st().sessionId;
+        st().syncSession(snap);
+        if (snap.state === "ended" || snap.sessionId !== prevSessionId) {
+          setLastFocus("");
+        }
+      },
       onTranscript: (e) => {
         st().addTranscript(e);
         if (e.speaker === "them" || e.source === "manual") setLastFocus(e.text);
@@ -180,6 +190,8 @@ export function ControlApp(): JSX.Element {
       onAnswerStart: (meta) => {
         const curSettings = st().settings;
         st().startAnswer({
+          sessionId: meta.sessionId,
+          sessionGeneration: meta.sessionGeneration,
           question: meta.question,
           providerLabel: curSettings ? formatProviderLabel(curSettings) : "",
           shorter: meta.shorter,
@@ -188,9 +200,10 @@ export function ControlApp(): JSX.Element {
           focusSource: meta.focusSource,
         });
       },
-      onAnswerDelta: (d) => st().appendAnswer(d),
+      onAnswerDelta: (d, gen) => st().appendAnswer(d, gen),
       onAnswerDone: (meta) => {
-        st().endAnswer();
+        st().endAnswer(meta.sessionGeneration);
+        if (meta.sessionGeneration !== st().sessionGeneration) return;
         if (meta.succeeded) {
           st().setError(null);
           feedback.resolveBannersByPrefix("ai:");
@@ -202,7 +215,13 @@ export function ControlApp(): JSX.Element {
         }
       },
     });
-    return () => pipelineRef.current?.stop();
+    pipelineRef.current = pipeline;
+    const onUnload = (): void => pipeline.endSession("app-shutdown");
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      pipeline.endSession("app-shutdown");
+    };
   }, []);
 
   // Global "answer now" hotkey (Ctrl/Cmd+Enter) and overlay trigger.
@@ -213,9 +232,18 @@ export function ControlApp(): JSX.Element {
   const answer = useStore((s) => s.answer);
   const answering = useStore((s) => s.answering);
   const previousAnswers = useStore((s) => s.previousAnswers);
+  const sessionId = useStore((s) => s.sessionId);
+  const sessionGeneration = useStore((s) => s.sessionGeneration);
+  const sessionState = useStore((s) => s.sessionState);
 
   useEffect(() => {
-    const lastThem = [...transcript].reverse().find((t) => t.speaker === "them")?.text ?? "";
+    let lastThem = "";
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].speaker === "them") {
+        lastThem = transcript[i].text;
+        break;
+      }
+    }
     window.keet.overlay.push({
       listening,
       transcribing,
@@ -232,6 +260,9 @@ export function ControlApp(): JSX.Element {
         answer: a.text,
         createdAt: a.createdAt,
       })),
+      sessionId,
+      sessionGeneration,
+      sessionState,
     });
   }, [
     listening,
@@ -244,6 +275,9 @@ export function ControlApp(): JSX.Element {
     settings,
     lastFocus,
     previousAnswers,
+    sessionId,
+    sessionGeneration,
+    sessionState,
   ]);
 
   const start = async (): Promise<void> => {
@@ -263,11 +297,15 @@ export function ControlApp(): JSX.Element {
     setStarting(true);
     try {
       await pipelineRef.current?.start();
-      setListening(true);
-      window.keet.overlay.setVisible(true);
-      // Only hide the main window if the user explicitly opted into autoHideMainOnListen.
-      if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
-        window.keet.app.hideControl();
+      if (pipelineRef.current?.running) {
+        setListening(true);
+        window.keet.overlay.setVisible(true);
+        // Only hide the main window if the user explicitly opted into autoHideMainOnListen.
+        if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
+          window.keet.app.hideControl();
+        }
+      } else {
+        setListening(false);
       }
     } catch (e) {
       const msg = sanitizeErrorText(e) || formatAudioFeedback("no-audio-sources").message;
@@ -313,17 +351,33 @@ export function ControlApp(): JSX.Element {
   };
 
   const triggerAnswer = (text?: string, opts?: AnswerOptions): void => {
+    const p = pipelineRef.current;
+    if (!p) return;
+    if (p.getSessionState() !== "active") {
+      if (!text) {
+        p.answerLatest();
+        return;
+      }
+      if (!p.startManualSession()) return;
+    }
     if (text) {
       setLastFocus(text);
-      pipelineRef.current?.answer(text, opts);
+      p.answer(text, opts);
     } else {
-      pipelineRef.current?.answerLatest();
+      p.answerLatest();
     }
   };
 
   const triggerManual = (question: string): void => {
-    setLastFocus(question.trim());
-    pipelineRef.current?.askManual(question);
+    const p = pipelineRef.current;
+    if (!p) return;
+    const clean = question.trim();
+    if (!clean) return;
+    if (p.getSessionState() !== "active" && !p.startManualSession()) {
+      return;
+    }
+    setLastFocus(clean);
+    p.askManual(clean);
   };
 
   const handleBannerAction = (kind: FeedbackActionKind): void => {
@@ -346,6 +400,7 @@ export function ControlApp(): JSX.Element {
           regenerate: true,
           action: "regenerate",
           previousAnswer: st.answer || undefined,
+          sourceSessionId: st.activeAnswerSessionId ?? st.sessionId,
           focusRole: st.activeFocusRole,
           focusSource: st.activeFocusSource,
         });
@@ -644,11 +699,11 @@ export function ControlApp(): JSX.Element {
             }
             onAskManual={triggerManual}
             onClear={() => {
+              pipelineRef.current?.endSession("clear-session");
               setLastFocus("");
               useStore.getState().clearConversation();
-              pipelineRef.current?.reset();
               feedback.resolveBannersByPrefix("ai:");
-              feedback.info("Conversation cleared", "conversation:cleared");
+              feedback.info("Started a fresh session", "conversation:cleared");
             }}
           />
         ) : (

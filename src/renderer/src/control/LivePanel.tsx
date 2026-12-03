@@ -106,6 +106,10 @@ export function LivePanel({
   onClear,
 }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
+  const sessionId = useStore((s) => s.sessionId);
+  const sessionState = useStore((s) => s.sessionState);
+  const rollingSummary = useStore((s) => s.rollingSummary);
+  const rollingSummaryStatus = useStore((s) => s.rollingSummaryStatus);
   const listening = useStore((s) => s.listening);
   const transcribing = useStore((s) => s.transcribing);
   const transcript = useStore((s) => s.transcript);
@@ -120,7 +124,11 @@ export function LivePanel({
 
   const [manualInput, setManualInput] = useState("");
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [summaryOpenSessionId, setSummaryOpenSessionId] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const summaryOpen = Boolean(
+    rollingSummary && sessionState === "active" && summaryOpenSessionId === sessionId,
+  );
 
   const feedRef = useRef<HTMLDivElement>(null);
   const feedStickRef = useRef(true);
@@ -238,7 +246,41 @@ export function LivePanel({
           className="relative flex min-h-0 flex-col border-b border-line-subtle bg-bg-app md:border-b-0 md:border-r"
         >
           <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-3.5">
-            <h2 className="text-[12px] font-medium text-ink-muted">Conversation</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[12px] font-medium text-ink-muted">Conversation</h2>
+              {sessionState === "active" && (
+                <span className="rounded-full bg-bg-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
+                  {listening ? "Live session" : "Session active"}
+                </span>
+              )}
+              {sessionState === "active" && rollingSummaryStatus === "updating" && (
+                <span className="text-[10.5px] text-ink-muted">Maintaining context…</span>
+              )}
+              {sessionState === "active" &&
+                (rollingSummaryStatus === "updated" ||
+                  (rollingSummaryStatus === "unavailable" && rollingSummary)) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSummaryOpenSessionId(summaryOpen ? null : sessionId)
+                    }
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${FOCUS_RING} ${
+                      rollingSummaryStatus === "unavailable"
+                        ? "bg-state-warning/15 text-state-warning"
+                        : "bg-bg-subtle text-ink-secondary hover:text-ink-primary"
+                    }`}
+                  >
+                    {rollingSummaryStatus === "unavailable"
+                      ? "Summary unavailable"
+                      : "Context summarized"}
+                  </button>
+                )}
+              {sessionState === "active" &&
+                rollingSummaryStatus === "unavailable" &&
+                !rollingSummary && (
+                  <span className="text-[10.5px] text-state-warning">Summary unavailable</span>
+                )}
+            </div>
             <div className="flex items-center gap-1">
               <Tooltip label="Copy transcript">
                 <IconButton
@@ -251,19 +293,63 @@ export function LivePanel({
                   <Copy size={14} strokeWidth={ICON_STROKE} />
                 </IconButton>
               </Tooltip>
-              <Tooltip label="Clear conversation">
+              <Tooltip label="New session (clear conversation)">
                 <IconButton
                   size="xs"
                   variant="ghost"
-                  disabled={!hasContent}
-                  onClick={() => setConfirmClearOpen(true)}
-                  aria-label="Clear conversation"
+                  disabled={!hasContent && sessionState !== "active"}
+                  onClick={() => {
+                    if (hasContent) setConfirmClearOpen(true);
+                    else onClear();
+                  }}
+                  aria-label="New session"
                 >
                   <Trash2 size={14} strokeWidth={ICON_STROKE} />
                 </IconButton>
               </Tooltip>
             </div>
           </div>
+
+          {summaryOpen && rollingSummary && sessionState === "active" && (
+            <div className="mx-4 mb-2 rounded-lg border border-line-subtle bg-bg-surface px-3 py-2.5 text-[11.5px] text-ink-secondary">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-ink-primary">
+                  Session summary · {rollingSummary.coveredTurnCount} earlier turns
+                </span>
+                <span className="text-[10.5px] text-ink-muted">Temporary · Cleared on reset</span>
+              </div>
+              {rollingSummary.sections.objective && (
+                <p className="mt-1.5 leading-snug text-ink-primary">
+                  <span className="font-medium">Objective:</span>{" "}
+                  {rollingSummary.sections.objective}
+                </p>
+              )}
+              {rollingSummary.sections.establishedFacts.length > 0 && (
+                <div className="mt-1.5">
+                  <span className="font-medium text-ink-secondary">Facts:</span>{" "}
+                  {rollingSummary.sections.establishedFacts.join(" · ")}
+                </div>
+              )}
+              {rollingSummary.sections.decisions.length > 0 && (
+                <div className="mt-1">
+                  <span className="font-medium text-ink-secondary">Decisions:</span>{" "}
+                  {rollingSummary.sections.decisions.join(" · ")}
+                </div>
+              )}
+              {rollingSummary.sections.openQuestions.length > 0 && (
+                <div className="mt-1">
+                  <span className="font-medium text-ink-secondary">Open questions:</span>{" "}
+                  {rollingSummary.sections.openQuestions.join(" · ")}
+                </div>
+              )}
+              {rollingSummary.sections.nextSteps.length > 0 && (
+                <div className="mt-1">
+                  <span className="font-medium text-ink-secondary">Next steps:</span>{" "}
+                  {rollingSummary.sections.nextSteps.join(" · ")}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Scrollable transcript feed */}
           <div
@@ -491,6 +577,7 @@ export function LivePanel({
                               onClick={() =>
                                 onShorterAnswer(activeQuestionText, {
                                   previousAnswer: answer,
+                                  sourceSessionId: sessionId,
                                   focusRole: activeFocusRole,
                                   focusSource: activeFocusSource,
                                 })
@@ -509,6 +596,7 @@ export function LivePanel({
                                   regenerate: true,
                                   action: "regenerate",
                                   previousAnswer: answer,
+                                  sourceSessionId: sessionId,
                                   focusRole: activeFocusRole,
                                   focusSource: activeFocusSource,
                                 })
@@ -547,6 +635,7 @@ export function LivePanel({
                                     regenerate: true,
                                     action: "regenerate",
                                     previousAnswer: item.text,
+                                    sourceSessionId: item.sessionId ?? sessionId,
                                     focusRole: item.focusRole,
                                     focusSource: item.focusSource,
                                   })

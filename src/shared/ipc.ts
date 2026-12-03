@@ -1,3 +1,5 @@
+import type { SessionLifecycleState } from "./types";
+
 /** Centralized IPC channel names so main/preload/renderer never drift. */
 export const IPC = {
   // settings
@@ -10,6 +12,8 @@ export const IPC = {
   // llm streaming, test & diagnostics
   llmStart: "llm:start",
   llmCancel: "llm:cancel",
+  llmInvalidateSession: "llm:invalidate-session",
+  llmSummarize: "llm:summarize",
   llmToken: "llm:token",
   llmEnd: "llm:end",
   llmTest: "llm:test",
@@ -78,6 +82,9 @@ export interface OverlaySyncPayload {
   provider: string;
   persona: string;
   previousAnswers?: OverlayPreviousAnswer[];
+  sessionId?: string | null;
+  sessionGeneration?: number;
+  sessionState?: SessionLifecycleState;
 }
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];

@@ -5,6 +5,8 @@ import { useStore } from "../src/renderer/src/store";
 import { looksLikeQuestion } from "../src/renderer/src/lib/questions";
 import { concatFloat32, encodeWav16, resampleTo16k, rms } from "../src/renderer/src/lib/audioUtils";
 import { Pipeline, sanitizeTranscriptText } from "../src/renderer/src/lib/pipeline";
+import type { AudioEngineOptions } from "../src/renderer/src/lib/audio";
+import { shouldAcceptOverlaySync } from "../src/shared/sessionSync";
 import {
   buildContentSecurityPolicy,
   isAllowedExternalUrl,
@@ -16,8 +18,25 @@ import {
   validateLlmConversation,
   validateLlmRequest,
   validateOverlaySyncPayload,
+  validateRollingSummaryRequest,
+  validateSessionGeneration,
   validateSttRequest,
 } from "../src/shared/ipcValidation";
+import {
+  formatRollingSummaryText,
+  ROLLING_SUMMARY_SCHEMA_VERSION,
+  selectTurnsForSummaryBatch,
+  SUMMARY_FIELD_LIMITS,
+  SUMMARY_MAX_BATCH_TURNS,
+  SUMMARY_RECENT_TURNS_KEEP,
+  validateRollingSummary,
+  validateSummarySectionsStrict,
+} from "../src/shared/summary";
+import {
+  buildSummaryConversation,
+  generateRollingSummaryWithTransport,
+  parseSummaryModelOutput,
+} from "../src/main/llm/summarizer";
 import { formatProviderLabel, isAiReady } from "../src/renderer/src/lib/readiness";
 import {
   buildConversation,
@@ -38,9 +57,24 @@ import {
 } from "../src/main/llm/budget";
 import {
   formatAllowedContextSummary,
+  formatAllowedProfileSummary,
   MODE_ALLOWED_CONTEXT_FIELDS,
   selectContextForMode,
+  selectProfileForMode,
 } from "../src/shared/contextModes";
+import {
+  countPopulatedProfileFields,
+  createEmptyProfile,
+  createEmptySessionContext,
+  hasPopulatedProfile,
+  migrateProfileSettings,
+  normalizeSessionContext,
+  normalizeUserProfile,
+  PROFILE_FIELD_LIMITS,
+  PROFILE_SCHEMA_VERSION,
+  PROFILE_TOTAL_MAX_CHARS,
+  stripProfileForOverlay,
+} from "../src/shared/profile";
 import { detectPlatformCapabilities } from "../src/main/platform";
 import {
   BENCHMARK_CONTROLLED_PROMPT,
@@ -1008,6 +1042,7 @@ test("Stage 2 Pipeline suppresses stale answers and tears down races on stop()",
     },
   );
 
+  pipeline.startManualSession();
   pipeline.answer("First question?");
   pipeline.answer("Second question?");
 
@@ -1772,6 +1807,7 @@ test("Phase 1 continuity: Pipeline distinguishes manual/live turns, includes ass
     },
   );
 
+  pipeline.startManualSession();
   // 1. Live speech from "them" and live mic speech from "you" stay distinct.
   pipeline.answer("Tell me about your scaling work.", {
     focusRole: "other",
@@ -1897,6 +1933,7 @@ test("Phase 1 refinement: Shorter & Regenerate preserve original question, preve
     },
   );
 
+  pipeline.startManualSession();
   // Initial manual question & answer
   pipeline.askManual("How do you ensure database migrations are zero-downtime?");
   callbacks[0].onToken("Long explanation using expand-and-contract pattern with dual writes.");
@@ -2722,4 +2759,2155 @@ test("Phase 3 error classification, HTTP 503 capacity separation, controlled ret
   assert.equal(cachedGemini?.contextWindow, 1_048_576);
   assert.equal(cachedGemini?.maxOutputTokens, 65_536);
   assert.ok(estimateConversationTokens(built.conversation, "gemini").tokens > 0);
+});
+
+function makeRendererSettings(persona: PersonaId = "interview"): RendererSettings {
+  const s = makeSettings(persona);
+  return {
+    stt: s.stt,
+    llm: s.llm,
+    apiKeyStatus: {
+      anthropic: { configured: false, hint: "" },
+      openai: { configured: false, hint: "" },
+      gemini: { configured: false, hint: "" },
+      groq: { configured: false, hint: "" },
+      fireworks: { configured: false, hint: "" },
+      "openai-compatible": { configured: false, hint: "" },
+    },
+    endpoints: s.endpoints,
+    context: s.context,
+    behavior: s.behavior,
+    overlay: s.overlay,
+    capture: s.capture,
+    appearance: s.appearance,
+    keyStorageEncrypted: true,
+  };
+}
+
+test("Phase 4 state machine: deterministic transitions, idempotency, overlap rejection, and failed start cleanup", async () => {
+  const states: string[] = [];
+  let enginesCreated = 0;
+  let enginesStopped = 0;
+  let seq = 1;
+  let failNextStart = false;
+  let resolveDeferredStart: (() => void) | null = null;
+  let deferNextStart = false;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => makeRendererSettings("interview"),
+      onTranscript: () => undefined,
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onSessionChange: (snap) => {
+        states.push(`${snap.state}:g${snap.sessionGeneration}:a${snap.audioActive ? 1 : 0}`);
+      },
+      onAnswerStart: () => undefined,
+      onAnswerDelta: () => undefined,
+      onAnswerDone: () => undefined,
+    },
+    {
+      createId: () => `s-${seq++}`,
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: () => {
+        enginesCreated += 1;
+        return {
+          start: async () => {
+            if (failNextStart) {
+              throw new Error("Permission denied");
+            }
+            if (deferNextStart) {
+              await new Promise<void>((resolve) => {
+                resolveDeferredStart = resolve;
+              });
+            }
+          },
+          stop: () => {
+            enginesStopped += 1;
+          },
+        };
+      },
+    },
+  );
+
+  assert.equal(pipeline.getSessionState(), "idle");
+  assert.equal(pipeline.getActiveSessionId(), null);
+  assert.equal(pipeline.getSessionGeneration(), 0);
+
+  // Idempotent end/stop before start should be a safe no-op.
+  pipeline.endSession("manual-end");
+  assert.equal(pipeline.getSessionState(), "idle");
+
+  // Failed start transitions cleanly to ended and does not claim active/running.
+  failNextStart = true;
+  await assert.rejects(() => pipeline.startSession(), /Permission denied/);
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(pipeline.running, false);
+  assert.equal(pipeline.getActiveSessionId(), null);
+  failNextStart = false;
+
+  // Normal live start -> pause -> resume -> end lifecycle.
+  const started = await pipeline.startSession();
+  assert.equal(started, true);
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.running, true);
+  const firstSessionId = pipeline.getActiveSessionId();
+  assert.ok(firstSessionId);
+  const firstGen = pipeline.getSessionGeneration();
+
+  // Overlapping startSession while already active + audioActive is idempotent without extra engine.
+  assert.equal(await pipeline.startSession(), true);
+  assert.equal(enginesCreated, 2);
+
+  // Pause preserves sessionId and conversation identity while stopping audio.
+  pipeline.pauseListening();
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.running, false);
+  assert.equal(pipeline.getActiveSessionId(), firstSessionId);
+  assert.equal(pipeline.getSessionGeneration(), firstGen);
+  assert.equal(enginesStopped, 1);
+
+  // Resume reopens audio in the same session without regenerating sessionId.
+  assert.equal(await pipeline.resumeListening(), true);
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.running, true);
+  assert.equal(pipeline.getActiveSessionId(), firstSessionId);
+  assert.equal(enginesCreated, 3);
+
+  // End transitions through stopping -> ended and clears activeSessionId.
+  pipeline.endSession("manual-end");
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(pipeline.running, false);
+  assert.equal(pipeline.getActiveSessionId(), null);
+  assert.ok(pipeline.getSessionGeneration() > firstGen);
+  assert.equal(enginesStopped, 2);
+  assert.ok(states.some((s) => s.startsWith("stopping:")));
+
+  // Idempotent duplicate endSession does not double-stop audio.
+  pipeline.endSession("manual-end");
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(enginesStopped, 2);
+
+  // Overlapping start while starting rejects cleanly without spawning a second engine.
+  deferNextStart = true;
+  const inFlight = pipeline.startSession();
+  assert.equal(pipeline.getSessionState(), "starting");
+  const rejectedOverlap = await pipeline.startSession();
+  assert.equal(rejectedOverlap, false);
+  assert.equal(enginesCreated, 4);
+  resolveDeferredStart?.();
+  assert.equal(await inFlight, true);
+  assert.equal(pipeline.getSessionState(), "active");
+  const secondSessionId = pipeline.getActiveSessionId();
+  assert.notEqual(secondSessionId, firstSessionId);
+
+  // newSession creates a distinct sessionId and higher generation.
+  deferNextStart = false;
+  const switched = await pipeline.newSession({ withAudio: false });
+  assert.equal(switched, true);
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.notEqual(pipeline.getActiveSessionId(), secondSessionId);
+});
+
+test("Phase 4 session isolation: transcripts, LLM history, refinements, store sync, overlay sync, and IPC schemas", async () => {
+  useStore.getState().clearConversation();
+
+  const capturedReqs: LlmRequest[] = [];
+  const callbacks: Array<Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1]> = [];
+  let seq = 1;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => makeRendererSettings("interview"),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      createId: () => `iso-${seq++}`,
+      requestAnswer: (req, cb) => {
+        capturedReqs.push(req);
+        callbacks.push(cb);
+        return () => undefined;
+      },
+    },
+  );
+
+  // While idle, manual question & answer calls are rejected.
+  assert.equal(pipeline.askManual("Should not run while idle"), false);
+  assert.equal(pipeline.answer("Should not answer while idle"), false);
+  assert.equal(capturedReqs.length, 0);
+
+  // Session A builds transcript + answer + previousAnswers.
+  assert.equal(pipeline.startManualSession(), true);
+  const sessionAId = pipeline.getActiveSessionId()!;
+  const sessionAGen = pipeline.getSessionGeneration();
+  assert.equal(pipeline.askManual("Explain CAP theorem in distributed systems."), true);
+  assert.equal(capturedReqs[0].sessionId, sessionAId);
+  assert.equal(capturedReqs[0].sessionGeneration, sessionAGen);
+  callbacks[0].onToken("Session A secret architecture answer.");
+  callbacks[0].onDone();
+
+  assert.equal(pipeline.askManual("Follow up in Session A."), true);
+  assert.equal(capturedReqs[1].history.length, 2);
+  callbacks[1].onToken("Session A second answer.");
+  callbacks[1].onDone();
+  assert.equal(useStore.getState().previousAnswers.length, 1);
+  assert.equal(useStore.getState().transcript.length, 2);
+
+  // Start fresh Session B: clears store and isolates history + refinements.
+  assert.equal(await pipeline.newSession({ withAudio: false }), true);
+  const sessionBId = pipeline.getActiveSessionId()!;
+  const sessionBGen = pipeline.getSessionGeneration();
+  assert.notEqual(sessionBId, sessionAId);
+  assert.ok(sessionBGen > sessionAGen);
+
+  assert.equal(useStore.getState().transcript.length, 0);
+  assert.equal(useStore.getState().answer, "");
+  assert.equal(useStore.getState().previousAnswers.length, 0);
+  assert.equal(pipeline.getHistory().length, 0);
+
+  // Cross-session Shorter/Regenerate targeting Session A is strictly rejected in Session B.
+  const crossSessionShorter = pipeline.answer("Explain CAP theorem in distributed systems.", {
+    shorter: true,
+    action: "shorter",
+    previousAnswer: "Session A secret architecture answer.",
+    sourceSessionId: sessionAId,
+  });
+  assert.equal(crossSessionShorter, false);
+  assert.equal(capturedReqs.length, 2);
+
+  // New Session B request starts with empty history (zero Session A leakage).
+  assert.equal(pipeline.askManual("Brand new Session B question."), true);
+  assert.equal(capturedReqs.length, 3);
+  assert.equal(capturedReqs[2].sessionId, sessionBId);
+  assert.equal(capturedReqs[2].sessionGeneration, sessionBGen);
+  assert.equal(capturedReqs[2].history.length, 0);
+
+  // Store sync & transcript/answer mutations reject stale Session A generation writes.
+  useStore.getState().addTranscript({
+    id: "stale-t",
+    speaker: "them",
+    text: "Leak from A",
+    ts: Date.now(),
+    sessionId: sessionAId,
+    sessionGeneration: sessionAGen,
+  });
+  assert.equal(
+    useStore.getState().transcript.some((t) => t.id === "stale-t"),
+    false,
+  );
+  useStore.getState().appendAnswer("LEAKED_TOKEN", sessionAGen);
+  assert.equal(useStore.getState().answer.includes("LEAKED_TOKEN"), false);
+
+  // Overlay stale-generation filtering rejects out-of-order Session A packets.
+  assert.equal(
+    shouldAcceptOverlaySync(
+      {
+        listening: false,
+        transcribing: false,
+        status: "Ready",
+        error: null,
+        lastQuestion: "",
+        answer: "B",
+        answering: false,
+        provider: "",
+        persona: "",
+        sessionGeneration: sessionBGen,
+      },
+      sessionAGen,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldAcceptOverlaySync(
+      {
+        listening: false,
+        transcribing: false,
+        status: "Ready",
+        error: null,
+        lastQuestion: "",
+        answer: "Stale A",
+        answering: false,
+        provider: "",
+        persona: "",
+        sessionGeneration: sessionAGen,
+      },
+      sessionBGen,
+    ),
+    false,
+  );
+
+  // IPC schema validators enforce sessionId/sessionGeneration/sessionState invariants.
+  assert.equal(validateSessionGeneration(-1), null);
+  assert.equal(validateSessionGeneration(1.5), null);
+  assert.equal(validateSessionGeneration(3), 3);
+  assert.equal(
+    validateOverlaySyncPayload({
+      listening: false,
+      transcribing: false,
+      status: "Ready",
+      error: null,
+      lastQuestion: "",
+      answer: "",
+      answering: false,
+      provider: "",
+      persona: "",
+      sessionGeneration: -1,
+    }),
+    null,
+  );
+  assert.equal(
+    validateOverlaySyncPayload({
+      listening: false,
+      transcribing: false,
+      status: "Ready",
+      error: null,
+      lastQuestion: "",
+      answer: "",
+      answering: false,
+      provider: "",
+      persona: "",
+      sessionState: "bogus",
+    }),
+    null,
+  );
+  const validSync = validateOverlaySyncPayload({
+    listening: false,
+    transcribing: false,
+    status: "Ready",
+    error: null,
+    lastQuestion: "",
+    answer: "",
+    answering: false,
+    provider: "",
+    persona: "",
+    sessionId: sessionBId,
+    sessionGeneration: sessionBGen,
+    sessionState: "active",
+  });
+  assert.ok(validSync);
+  assert.equal(validSync.sessionId, sessionBId);
+  assert.equal(validSync.sessionGeneration, sessionBGen);
+  assert.equal(validSync.sessionState, "active");
+
+  const validReq = validateLlmRequest({
+    requestId: "r-1",
+    sessionId: sessionBId,
+    sessionGeneration: sessionBGen,
+    focus: "Hello?",
+    history: [],
+  });
+  assert.ok(validReq);
+  assert.equal(validReq.sessionId, sessionBId);
+  assert.equal(validReq.sessionGeneration, sessionBGen);
+});
+
+test("Phase 4 async race protection: stale LLM, STT, audio callbacks, and Phase 3 budget retries are blocked after end/reset", async () => {
+  useStore.getState().clearConversation();
+
+  let resolveUtterance!: (text: string) => void;
+  let capturedAudioOpts!: AudioEngineOptions;
+  let triggerCapturedAudioStartResolve!: () => void;
+  const capturedReqs: Array<{
+    req: LlmRequest;
+    cb: Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1];
+  }> = [];
+  const errors: string[] = [];
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => makeRendererSettings("interview"),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: () => undefined,
+      onError: (msg) => errors.push(msg),
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        capturedAudioOpts = opts;
+        return {
+          start: async () =>
+            new Promise<void>((resolve) => {
+              triggerCapturedAudioStartResolve = resolve;
+            }),
+          stop: () => undefined,
+        };
+      },
+      transcribeUtterance: async () =>
+        new Promise<string>((resolve) => {
+          resolveUtterance = resolve;
+        }),
+      requestAnswer: (req, cb) => {
+        capturedReqs.push({ req, cb });
+        return () => undefined;
+      },
+    },
+  );
+
+  // 1. Concurrent start + end mid-startup prevents becoming active.
+  const startPromise = pipeline.startSession();
+  assert.equal(pipeline.getSessionState(), "starting");
+  pipeline.endSession("manual-end");
+  triggerCapturedAudioStartResolve();
+  assert.equal(await startPromise, false);
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(pipeline.running, false);
+
+  // 2. Old STT transcription resolving after endSession never leaks transcript/answer.
+  const startPromise2 = pipeline.startSession();
+  triggerCapturedAudioStartResolve();
+  assert.equal(await startPromise2, true);
+  capturedAudioOpts.onUtterance("them", new Float32Array([0.1, 0.2, 0.3]));
+  pipeline.endSession("manual-end");
+  resolveUtterance("What is your biggest weakness?");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(useStore.getState().transcript.length, 0);
+  assert.equal(capturedReqs.length, 0);
+
+  // 3. Old audio callback firing after endSession is ignored.
+  capturedAudioOpts.onUtterance("them", new Float32Array([0.2, 0.3]));
+  assert.equal(useStore.getState().transcript.length, 0);
+
+  // 4. Stale LLM tokens/done/error arriving after endSession or newSession are completely dropped.
+  assert.equal(pipeline.startManualSession(), true);
+  assert.equal(pipeline.askManual("Question in A"), true);
+  const oldReqCb = capturedReqs[0].cb;
+  await pipeline.newSession({ withAudio: false });
+  oldReqCb.onToken("STALE_TOKEN_A");
+  oldReqCb.onError("STALE_ERROR_A");
+  oldReqCb.onDone();
+  assert.equal(useStore.getState().answer, "");
+  assert.equal(errors.includes("STALE_ERROR_A"), false);
+  assert.ok(pipeline.getSessionSnapshot().diagnostics.rejectedStaleResults >= 1);
+
+  // 5. Phase 3 executeWithContextBudgetRetry stops before attempt 0 and before attempt 1 when session ends.
+  const baseSettings = makeSettings("interview");
+  const built = buildConversationWithSegments(baseSettings, {
+    requestId: "r-retry",
+    sessionId: "sess-1",
+    sessionGeneration: 4,
+    history: [
+      { role: "user", text: "Prior question about Paxos", source: "manual" },
+      { role: "assistant", text: "Paxos achieves distributed consensus." },
+    ],
+    focus: "Explain Raft consensus.",
+    focusRole: "user",
+    focusSource: "manual",
+  });
+  const initialInput = {
+    provider: "openai" as const,
+    model: "gpt-4o-mini",
+    conversation: built.conversation,
+    systemEssential: built.systemSegments.essential,
+    systemContextBlocks: built.systemSegments.contextBlocks,
+  };
+  const retryCtrl = new AbortController();
+
+  // 5a: If session is already invalid before attempt 0, never executes attempt 0.
+  let attemptsBeforeStart = 0;
+  await assert.rejects(
+    () =>
+      executeWithContextBudgetRetry({
+        initialInput,
+        signal: retryCtrl.signal,
+        classifyError: (err) => classifyProviderError(err),
+        hasStreamedOutput: () => false,
+        isSessionValid: () => false,
+        runAttempt: async () => {
+          attemptsBeforeStart += 1;
+          return "unreachable";
+        },
+      }),
+    /Session invalidated/,
+  );
+  assert.equal(attemptsBeforeStart, 0);
+
+  // 5b: If session ends during attempt 0 context-length error, never starts retry attempt 1.
+  let sessionStillValid = true;
+  let attemptsDuringRetry = 0;
+  await assert.rejects(
+    () =>
+      executeWithContextBudgetRetry({
+        initialInput,
+        signal: retryCtrl.signal,
+        classifyError: (err) => classifyProviderError(err),
+        hasStreamedOutput: () => false,
+        isSessionValid: () => sessionStillValid,
+        runAttempt: async () => {
+          attemptsDuringRetry += 1;
+          sessionStillValid = false;
+          throw new Error("maximum context length exceeded");
+        },
+      }),
+    /maximum context length exceeded/,
+  );
+  assert.equal(attemptsDuringRetry, 1);
+});
+
+test("Phase 4 resource cleanup: audio engines, invalidations, whisper shutdown termination, and pause/resume hygiene", async () => {
+  let enginesCreated = 0;
+  let enginesStopped = 0;
+  const invalidatedGenerations: number[] = [];
+  let whisperTerminations = 0;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => makeRendererSettings("interview"),
+      onTranscript: () => undefined,
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onAnswerStart: () => undefined,
+      onAnswerDelta: () => undefined,
+      onAnswerDone: () => undefined,
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      invalidateSession: (gen) => invalidatedGenerations.push(gen),
+      terminateWhisper: () => {
+        whisperTerminations += 1;
+      },
+      createAudioEngine: () => {
+        enginesCreated += 1;
+        return {
+          start: async () => undefined,
+          stop: () => {
+            enginesStopped += 1;
+          },
+        };
+      },
+    },
+  );
+
+  await pipeline.startSession();
+  assert.equal(enginesCreated, 1);
+  assert.equal(enginesStopped, 0);
+
+  pipeline.pauseListening();
+  assert.equal(enginesStopped, 1);
+  await pipeline.resumeListening();
+  assert.equal(enginesCreated, 2);
+
+  // reset() cleanly ends the session via clear-session without duplicate audio leaks.
+  pipeline.reset();
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(enginesStopped, 2);
+  assert.equal(invalidatedGenerations.length, 1);
+  assert.equal(whisperTerminations, 0);
+
+  // app-shutdown terminates whisper worker cleanly.
+  await pipeline.startSession();
+  pipeline.endSession("app-shutdown");
+  assert.equal(enginesStopped, 3);
+  assert.equal(invalidatedGenerations.length, 2);
+  assert.equal(whisperTerminations, 1);
+  assert.equal(pipeline.getSessionSnapshot().diagnostics.audioCleanups, 3);
+});
+
+test("Phase 4 persistence and diagnostics: settings survive session resets and diagnostics remain secret-free and bounded", async () => {
+  const settings = makeRendererSettings("interview");
+  settings.context.role = "Principal Distributed Systems Engineer";
+  settings.context.resume = "Built multi-region KV stores at scale.";
+  settings.context.customSystemPrompt = "Keep answers crisp with trade-offs.";
+  settings.apiKeyStatus.openai = { configured: true, hint: "...1234" };
+  useStore.getState().setSettings(settings);
+  useStore.getState().setMicCheck({
+    status: "ready",
+    message: "Microphone working cleanly",
+    level: 0.72,
+    signalDetected: true,
+    sourceLabel: "Default Mic",
+  });
+  useStore.getState().clearConversation();
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: () => ({
+        start: async () => undefined,
+        stop: () => undefined,
+      }),
+      requestAnswer: (_req, cb) => {
+        cb.onToken("Confidential answer content");
+        cb.onDone();
+        return () => undefined;
+      },
+    },
+  );
+
+  for (let i = 0; i < 15; i++) {
+    await pipeline.newSession({ withAudio: false });
+    pipeline.askManual(`Confidential question ${i}`);
+    pipeline.endSession("clear-session");
+  }
+
+  const persisted = useStore.getState().settings!;
+  assert.equal(persisted.context.role, "Principal Distributed Systems Engineer");
+  assert.equal(persisted.context.resume, "Built multi-region KV stores at scale.");
+  assert.equal(persisted.context.customSystemPrompt, "Keep answers crisp with trade-offs.");
+  assert.equal(persisted.apiKeyStatus.openai.configured, true);
+  assert.equal(useStore.getState().micCheck.status, "ready");
+
+  const diag = pipeline.getSessionSnapshot().diagnostics;
+  assert.ok(diag.recentTransitions.length <= 20);
+  const serialized = JSON.stringify(diag);
+  assert.equal(serialized.includes("Confidential"), false);
+  assert.equal(serialized.includes("...1234"), false);
+  assert.equal(serialized.includes("Principal Distributed Systems"), false);
+});
+
+test("Phase 5 profile model and persistence: defaults, validation, bounds, malformed disk recovery, legacy migration, restart, and clearing", () => {
+  // Empty defaults
+  const empty = createEmptyProfile();
+  assert.equal(empty.role, "");
+  assert.equal(empty.background, "");
+  assert.equal(empty.skills, "");
+  assert.equal(empty.ongoingContext, "");
+  assert.equal(empty.communicationStyle, "default");
+  assert.equal(empty.notes, "");
+  assert.equal(hasPopulatedProfile(empty), false);
+  assert.equal(countPopulatedProfileFields(empty), 0);
+
+  // Valid creation & counting
+  const valid = normalizeUserProfile({
+    role: "  Staff Distributed Systems Engineer  ",
+    background: "10 years building fault-tolerant storage engines.",
+    skills: "Go, Rust, Raft, PostgreSQL",
+    ongoingContext: "Leading Q4 multi-region migration.",
+    communicationStyle: "executive",
+    notes: "Prefer concrete metrics.",
+  });
+  assert.equal(valid.role, "Staff Distributed Systems Engineer");
+  assert.equal(valid.communicationStyle, "executive");
+  assert.equal(hasPopulatedProfile(valid), true);
+  assert.equal(countPopulatedProfileFields(valid), 6);
+
+  // Invalid field types & oversized bounds & malformed inputs
+  assert.deepEqual(normalizeUserProfile("corrupted-string"), empty);
+  assert.deepEqual(normalizeUserProfile(null), empty);
+  const malformed = normalizeUserProfile({
+    role: 42,
+    background: ["not", "a", "string"],
+    skills: "x".repeat(PROFILE_FIELD_LIMITS.skills + 500),
+    ongoingContext: { bad: true },
+    communicationStyle: "invalid-style",
+    notes: "sk-ant-api03-secretkeyvalue1234567890abcdef",
+  });
+  assert.equal(malformed.role, "");
+  assert.equal(malformed.background, "");
+  assert.equal(malformed.skills.length, PROFILE_FIELD_LIMITS.skills);
+  assert.equal(malformed.ongoingContext, "");
+  assert.equal(malformed.communicationStyle, "default");
+  assert.equal(malformed.notes, "");
+
+  // Combined profile total cap (12,000 chars)
+  const oversized = normalizeUserProfile({
+    role: "R".repeat(PROFILE_FIELD_LIMITS.role),
+    skills: "S".repeat(PROFILE_FIELD_LIMITS.skills),
+    background: "B".repeat(PROFILE_FIELD_LIMITS.background),
+    ongoingContext: "O".repeat(PROFILE_FIELD_LIMITS.ongoingContext),
+    notes: "N".repeat(PROFILE_FIELD_LIMITS.notes),
+  });
+  const totalLen =
+    oversized.role.length +
+    oversized.skills.length +
+    oversized.background.length +
+    oversized.ongoingContext.length +
+    oversized.notes.length;
+  assert.equal(totalLen, PROFILE_TOTAL_MAX_CHARS);
+
+  // Legacy migration from old settings without profile block
+  const legacySettings = makeSettings("interview");
+  legacySettings.context.role = "Platform Architect";
+  legacySettings.context.resume = "Designed global edge routing.";
+  const migrated = migrateProfileSettings(
+    { context: legacySettings.context } as Record<string, unknown>,
+    legacySettings,
+  );
+  assert.equal(migrated.profileSchemaVersion, PROFILE_SCHEMA_VERSION);
+  assert.equal(migrated.profile?.role, "Platform Architect");
+  assert.equal(migrated.profile?.background, "Designed global edge routing.");
+  // Legacy context preserved intact
+  assert.equal(migrated.context.role, "Platform Architect");
+  assert.equal(migrated.context.resume, "Designed global edge routing.");
+
+  // Existing profile is never overwritten by migration
+  const withExplicitProfile = makeSettings("interview");
+  withExplicitProfile.profile = { ...valid };
+  withExplicitProfile.profileSchemaVersion = PROFILE_SCHEMA_VERSION;
+  const reMigrated = migrateProfileSettings(
+    {
+      profile: valid,
+      profileSchemaVersion: PROFILE_SCHEMA_VERSION,
+      context: legacySettings.context,
+    } as Record<string, unknown>,
+    withExplicitProfile,
+  );
+  assert.equal(reMigrated.profile?.role, "Staff Distributed Systems Engineer");
+
+  // Application restart simulation: serialize -> parse -> migrate restores profile cleanly
+  const serialized = JSON.stringify({ ...migrated });
+  const reparsed = JSON.parse(serialized) as Settings;
+  const afterRestart = migrateProfileSettings(
+    reparsed as unknown as Record<string, unknown>,
+    reparsed,
+  );
+  assert.deepEqual(afterRestart.profile, migrated.profile);
+
+  // Clearing single field & full profile
+  const singleCleared = normalizeUserProfile({ ...valid, notes: "" });
+  assert.equal(singleCleared.notes, "");
+  assert.equal(singleCleared.role, "Staff Distributed Systems Engineer");
+  const fullCleared = normalizeUserProfile(createEmptyProfile());
+  assert.equal(hasPopulatedProfile(fullCleared), false);
+});
+
+test("Phase 5 separation and isolation: session resets preserve profile, profile edits preserve session, transcripts never leak to profile, and overlay strips profile", async () => {
+  const settings = makeRendererSettings("interview");
+  settings.profile = normalizeUserProfile({
+    role: "Principal Infrastructure Engineer",
+    background: "Built multi-tenant Kubernetes control planes.",
+    skills: "Go, Kubernetes, Linux",
+    ongoingContext: "Evaluating service mesh rollout.",
+    communicationStyle: "direct",
+    notes: "Mention SLO impact.",
+  });
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+  });
+  useStore.getState().setSettings(settings);
+  useStore.getState().clearConversation();
+
+  const capturedReqs: LlmRequest[] = [];
+  const cbs: Array<Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1]> = [];
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onSessionContextChange: (ctx) => useStore.getState().setSessionContext(ctx),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: () => ({
+        start: async () => undefined,
+        stop: () => undefined,
+      }),
+      requestAnswer: (req, cb) => {
+        capturedReqs.push(req);
+        cbs.push(cb);
+        return () => undefined;
+      },
+    },
+  );
+
+  // Start Session 1 + set temporary session context + run Q&A
+  assert.equal(await pipeline.startSession(), true);
+  const session1Id = pipeline.getActiveSessionId();
+  pipeline.setSessionContext({
+    focus: "Discuss Stripe webhook idempotency design",
+    instructions: "Focus on retry backoff and deduplication keys",
+  });
+  assert.equal(pipeline.askManual("How should we handle duplicate Stripe webhooks?"), true);
+  assert.equal(capturedReqs[0].sessionContext?.focus, "Discuss Stripe webhook idempotency design");
+  cbs[0].onToken("Store event IDs with unique DB constraint and exponential backoff.");
+  cbs[0].onDone();
+
+  // Pause and resume preserves both profile and sessionContext
+  pipeline.pauseListening();
+  assert.equal(useStore.getState().sessionContext.focus, "Discuss Stripe webhook idempotency design");
+  assert.equal(await pipeline.resumeListening(), true);
+  assert.equal(useStore.getState().sessionContext.focus, "Discuss Stripe webhook idempotency design");
+
+  // Editing persistent profile mid-session leaves active session, history, and sessionContext intact
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    profile: {
+      ...useStore.getState().settings!.profile!,
+      notes: "Updated persistent profile note mid-session.",
+    },
+  });
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.getActiveSessionId(), session1Id);
+  assert.equal(useStore.getState().transcript.length, 1);
+  assert.equal(useStore.getState().sessionContext.focus, "Discuss Stripe webhook idempotency design");
+
+  // Clearing persistent profile mid-session leaves active session & sessionContext intact
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    profile: createEmptyProfile(),
+  });
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.getActiveSessionId(), session1Id);
+  assert.equal(useStore.getState().sessionContext.focus, "Discuss Stripe webhook idempotency design");
+
+  // Restore profile then end/newSession: profile stays intact while sessionContext/transcript/answers clear
+  useStore.getState().setSettings({
+    ...settings,
+  });
+  pipeline.endSession("manual-end");
+  assert.deepEqual(useStore.getState().sessionContext, createEmptySessionContext());
+  assert.equal(useStore.getState().transcript.length, 0);
+  assert.equal(useStore.getState().answer, "");
+  assert.equal(useStore.getState().settings?.profile?.role, "Principal Infrastructure Engineer");
+
+  // Start Session 2: previous session transcripts/sessionContext do not reappear, and never enter profile
+  assert.equal(await pipeline.newSession({ withAudio: false }), true);
+  assert.deepEqual(useStore.getState().sessionContext, createEmptySessionContext());
+  assert.equal(pipeline.getHistory().length, 0);
+  assert.equal(
+    JSON.stringify(useStore.getState().settings?.profile).includes("Stripe webhook"),
+    false,
+  );
+
+  // Overlay settings sanitization strips persistent profile and sensitive legacy context
+  const overlaySafe = stripProfileForOverlay(useStore.getState().settings!);
+  assert.deepEqual(overlaySafe.profile, createEmptyProfile());
+  assert.equal(overlaySafe.context.role, "");
+  assert.equal(overlaySafe.context.resume, "");
+  assert.equal(overlaySafe.context.customSystemPrompt, "");
+});
+
+test("Phase 5 prompt integration: mode filtering, empty profile hygiene, deduplication, session priority, budget clamping, and all 7 providers", () => {
+  const fullProfile = normalizeUserProfile({
+    role: "Staff Security Engineer",
+    background: "Led Zero Trust rollout across 200 microservices.",
+    skills: "TLS, SPIFFE/SPIRE, Go, IAM",
+    ongoingContext: "Auditing multi-region SOC2 controls.",
+    communicationStyle: "structured",
+    notes: "Avoid buzzwords.",
+  });
+
+  // 1. Mode filtering checks
+  const codingSelected = selectProfileForMode(fullProfile, "coding");
+  assert.equal(codingSelected.role, "Staff Security Engineer");
+  assert.ok(codingSelected.skills);
+  assert.equal(codingSelected.ongoingContext, undefined);
+
+  const meetingSelected = selectProfileForMode(fullProfile, "meeting");
+  assert.equal(meetingSelected.role, "Staff Security Engineer");
+  assert.ok(meetingSelected.ongoingContext);
+  assert.equal(meetingSelected.background, undefined);
+  assert.equal(meetingSelected.skills, undefined);
+
+  const lectureSelected = selectProfileForMode(fullProfile, "lecture");
+  assert.equal(lectureSelected.role, undefined);
+  assert.equal(lectureSelected.background, undefined);
+  assert.equal(lectureSelected.skills, undefined);
+  assert.equal(lectureSelected.ongoingContext, undefined);
+  assert.equal(lectureSelected.communicationStyle, "structured");
+  assert.equal(lectureSelected.notes, "Avoid buzzwords.");
+  assert.equal(formatAllowedProfileSummary("lecture"), "Communication style, Profile notes");
+
+  // Lecture prompt excludes work profile fields
+  const lectureSettings = makeSettings("lecture");
+  lectureSettings.profile = fullProfile;
+  lectureSettings.context.role = "";
+  lectureSettings.context.resume = "";
+  lectureSettings.context.extraContext = "";
+  const lecturePrompt = buildConversationWithSegments(lectureSettings, {
+    requestId: "lec-1",
+    history: [],
+    focus: "Explain Merkle trees clearly.",
+    focusRole: "other",
+    focusSource: "live",
+  });
+  assert.equal(lecturePrompt.conversation.system.includes("Zero Trust"), false);
+  assert.equal(lecturePrompt.conversation.system.includes("Staff Security Engineer"), false);
+  assert.ok(lecturePrompt.conversation.system.includes("Avoid buzzwords."));
+
+  // 2. Empty profile adds zero profile sections
+  const emptyProfileSettings = makeSettings("interview");
+  emptyProfileSettings.profile = createEmptyProfile();
+  emptyProfileSettings.context.role = "";
+  emptyProfileSettings.context.resume = "";
+  emptyProfileSettings.context.jobDescription = "";
+  emptyProfileSettings.context.extraContext = "";
+  const emptyBuilt = buildConversationWithSegments(emptyProfileSettings, {
+    requestId: "emp-1",
+    history: [],
+    focus: "Tell me about yourself.",
+    focusRole: "other",
+    focusSource: "live",
+  });
+  assert.equal(emptyBuilt.conversation.system.includes("User profile"), false);
+  assert.equal(emptyBuilt.systemSegments.contextBlocks.length, 0);
+
+  // 3. Deduplication & clear separation between sessionContext, profile, and migrated context
+  const dedupSettings = makeSettings("interview");
+  dedupSettings.profile = fullProfile;
+  dedupSettings.context.role = "  staff security engineer ";
+  dedupSettings.context.resume = "Led Zero Trust rollout across 200 microservices.";
+  dedupSettings.context.jobDescription = "Staff Cloud Security Architect role.";
+  const builtDedup = buildConversationWithSegments(dedupSettings, {
+    requestId: "dedup-1",
+    history: [],
+    focus: "How do you rotate workload identities?",
+    focusRole: "other",
+    focusSource: "live",
+    sessionContext: {
+      focus: "Kubernetes workload identity call",
+      instructions: "Keep answer under 45 seconds",
+    },
+  });
+  const keys = builtDedup.systemSegments.contextBlocks.map((b) => b.key);
+  assert.deepEqual(keys.slice(0, 2), ["session:focus", "session:instructions"]);
+  assert.equal(keys.includes("profile:role"), true);
+  assert.equal(keys.includes("profile:background"), true);
+  assert.equal(keys.includes("role"), false);
+  assert.equal(keys.includes("resume"), false);
+  assert.equal(keys.includes("jobDescription"), true);
+  assert.ok(
+    builtDedup.conversation.system.includes("must never override your core system instructions"),
+  );
+
+  // 4. Token budget: oversized profile is reduced/omitted while preserving essential rules & current question
+  const tightSettings = makeSettings("interview");
+  tightSettings.profile = normalizeUserProfile({
+    role: "Staff Security Engineer",
+    background: "Experienced in large scale systems. ".repeat(120),
+    skills: "Distributed systems, cryptography, Rust. ".repeat(35),
+    ongoingContext: "Quarterly reliability initiative. ".repeat(40),
+    communicationStyle: "direct",
+    notes: "Be factual. ".repeat(20),
+  });
+  tightSettings.context.role = "";
+  tightSettings.context.resume = "";
+  tightSettings.context.jobDescription = "";
+  tightSettings.context.extraContext = "";
+  const tightReq: LlmRequest = {
+    requestId: "tight-p5",
+    history: [],
+    focus: "How would you design rate limiting?",
+    focusRole: "user",
+    focusSource: "manual",
+    sessionContext: {
+      focus: "Distributed token bucket design",
+      instructions: "",
+    },
+  };
+  const tightBuilt = buildConversationWithSegments(tightSettings, tightReq);
+  const budgeted = budgetConversation({
+    provider: "ollama",
+    model: "llama3.1",
+    fallbackContextWindow: 2048,
+    desiredOutputTokens: 512,
+    conversation: tightBuilt.conversation,
+    systemEssential: tightBuilt.systemSegments.essential,
+    systemContextBlocks: tightBuilt.systemSegments.contextBlocks,
+  });
+  assert.equal(budgeted.ok, true);
+  if (budgeted.ok) {
+    assert.equal(budgeted.profileReducedOrOmitted, true);
+    assert.ok(budgeted.conversation.system.includes("Distributed token bucket design"));
+    assert.equal(
+      budgeted.conversation.messages[budgeted.conversation.messages.length - 1].content,
+      "How would you design rate limiting?",
+    );
+    assert.equal(
+      budgeted.warnings.some((w) => w.includes("large scale systems")),
+      false,
+    );
+
+    // 5. All 7 providers receive valid native payloads from budgeted profile + session conversation
+    for (const provider of LLM_PROVIDER_ORDER) {
+      const payload = formatProviderRequestPayload(
+        provider,
+        "test-model",
+        budgeted.conversation,
+        budgeted.requestedOutputTokens,
+      );
+      if (payload.kind === "anthropic") {
+        assert.ok(payload.system.length > 0);
+        assert.ok(payload.messages.length >= 1);
+      } else if (payload.kind === "gemini") {
+        assert.ok(payload.systemInstruction.length > 0);
+        assert.ok(payload.contents.length >= 1);
+      } else {
+        assert.equal(payload.messages[0].role, "system");
+        assert.ok(payload.messages.length >= 2);
+      }
+    }
+  }
+});
+
+test("Phase 5 security, IPC validation, and diagnostics: patch rejection, secret blocking, sessionContext validation, and content-free metrics", () => {
+  // Valid profile patch passes with trimmed values
+  const cleanPatch = sanitizeSettingsPatch({
+    profile: {
+      role: "  Staff SRE  ",
+      communicationStyle: "direct",
+      notes: "Focus on incident prevention.",
+    },
+    profileSchemaVersion: 1,
+  });
+  assert.equal(cleanPatch.profile?.role, "Staff SRE");
+  assert.equal(cleanPatch.profile?.communicationStyle, "direct");
+  assert.equal(cleanPatch.profileSchemaVersion, 1);
+
+  // Invalid field types & oversized single field & prototype pollution are stripped/rejected safely
+  const tainted = JSON.parse(
+    JSON.stringify({
+      __proto__: { evil: true },
+      profile: {
+        role: "x".repeat(PROFILE_FIELD_LIMITS.role + 50),
+        skills: 999,
+        communicationStyle: "malicious-mode",
+        notes: "Valid note",
+      },
+    }),
+  ) as unknown;
+  const sanitized = sanitizeSettingsPatch(tainted);
+  assert.equal(({} as Record<string, unknown>).evil, undefined);
+  assert.equal(sanitized.profile?.role, undefined);
+  assert.equal(sanitized.profile?.skills, undefined);
+  assert.equal(sanitized.profile?.communicationStyle, undefined);
+  assert.equal(sanitized.profile?.notes, "Valid note");
+
+  // Combined profile total > 12,000 throws cleanly
+  assert.throws(
+    () =>
+      sanitizeSettingsPatch({
+        profile: {
+          background: "B".repeat(PROFILE_FIELD_LIMITS.background),
+          ongoingContext: "O".repeat(PROFILE_FIELD_LIMITS.ongoingContext),
+          skills: "S".repeat(PROFILE_FIELD_LIMITS.skills),
+          notes: "N".repeat(1000),
+        },
+      }),
+    /maximum allowed total length/i,
+  );
+
+  // Secret inside profile field throws content-free error (never echoes key)
+  const fakeSecret = "sk-ant-api03-1234567890abcdefghijklmnop";
+  assert.throws(
+    () =>
+      sanitizeSettingsPatch({
+        profile: { notes: `Use key ${fakeSecret}` },
+      }),
+    (err: unknown) =>
+      err instanceof Error &&
+      /cannot contain API keys/i.test(err.message) &&
+      !err.message.includes(fakeSecret),
+  );
+
+  // validateLlmRequest accepts valid sessionContext & rejects oversized/malformed sessionContext
+  const validLlm = validateLlmRequest({
+    requestId: "req-sc-1",
+    history: [],
+    focus: "Summarize the outage?",
+    sessionContext: {
+      focus: "  Payment gateway latency spike  ",
+      instructions: "Mention p99 metrics",
+    },
+  });
+  assert.ok(validLlm);
+  assert.equal(validLlm.sessionContext?.focus, "Payment gateway latency spike");
+  assert.equal(validLlm.sessionContext?.instructions, "Mention p99 metrics");
+
+  assert.equal(
+    validateLlmRequest({
+      requestId: "req-sc-bad1",
+      history: [],
+      focus: "hi",
+      sessionContext: "not-an-object",
+    }),
+    null,
+  );
+  assert.equal(
+    validateLlmRequest({
+      requestId: "req-sc-bad2",
+      history: [],
+      focus: "hi",
+      sessionContext: { focus: "x".repeat(5000) },
+    }),
+    null,
+  );
+
+  // normalizeSessionContext bounds & defaults cleanly
+  assert.deepEqual(normalizeSessionContext(undefined), createEmptySessionContext());
+
+  // Diagnostics sanitizeRequestMetric keeps only safe metadata booleans/counts & strips profile text
+  const metricWithExtra = {
+    id: "m-p5",
+    kind: "live" as const,
+    provider: "anthropic" as const,
+    model: "claude-sonnet-4-5-20250929",
+    dispatchedAt: Date.now(),
+    connectionSetupMs: null,
+    timeToFirstByteMs: 120,
+    timeToFirstTokenMs: 180,
+    generationDurationMs: 400,
+    totalDurationMs: 580,
+    inputTokens: 320,
+    outputTokens: 90,
+    tokensPerSecond: 22.5,
+    status: "success" as const,
+    errorCategory: null,
+    errorMessage: null,
+    profilePresent: true,
+    profileFieldCount: 4,
+    profileIncluded: true,
+    estimatedProfileTokens: 145,
+    profileReducedOrOmitted: false,
+    profileTextLeak: "SECRET_RESUME_TEXT",
+  } as unknown as RequestMetricRecord;
+
+  const cleanMetric = sanitizeRequestMetric(metricWithExtra);
+  assert.equal(cleanMetric.profilePresent, true);
+  assert.equal(cleanMetric.profileFieldCount, 4);
+  assert.equal(cleanMetric.profileIncluded, true);
+  assert.equal(cleanMetric.estimatedProfileTokens, 145);
+  assert.equal(cleanMetric.profileReducedOrOmitted, false);
+  assert.equal(JSON.stringify(cleanMetric).includes("SECRET_RESUME_TEXT"), false);
+});
+
+test("Phase 6 summary model and validation: valid, malformed, oversized, secret-like, schema version, and IPC checks", () => {
+  const validSummary = validateRollingSummary({
+    schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+    sessionId: "sess-p6-1",
+    sessionGeneration: 2,
+    summaryVersion: 1,
+    sections: {
+      objective: "Align on Q4 payments failover architecture",
+      establishedFacts: [
+        "Other speaker: Traffic peaks at 12k RPS.",
+        "User (spoken): Primary region is us-east-1.",
+      ],
+      decisions: ["Use active-passive database replication with 30s RPO."],
+      openQuestions: ["Who owns DNS failover runbook sign-off?"],
+      constraints: ["PCI audit completes next Friday."],
+      importantEntities: ["Stripe", "Aurora Postgres"],
+      nextSteps: ["User: Draft failover runbook by Wednesday."],
+    },
+    coveredTurnCount: 4,
+    lastSummarizedTurnSeq: 4,
+    updatedAt: 1700000000000,
+    status: "updated",
+  });
+  assert.ok(validSummary);
+  assert.equal(validSummary.sections.decisions.length, 1);
+
+  // Wrong schema version rejected
+  assert.equal(
+    validateRollingSummary({ ...validSummary, schemaVersion: 99 }),
+    null,
+  );
+  // Malformed / non-array / wrong types rejected
+  assert.equal(validateSummarySectionsStrict("bad"), null);
+  assert.equal(
+    validateSummarySectionsStrict({
+      objective: "Valid",
+      establishedFacts: "not-an-array",
+    }),
+    null,
+  );
+  // Empty summary rejected
+  assert.equal(
+    validateSummarySectionsStrict({
+      objective: "   ",
+      establishedFacts: [],
+      decisions: [],
+      openQuestions: [],
+      constraints: [],
+      importantEntities: [],
+      nextSteps: [],
+    }),
+    null,
+  );
+  // Oversized objective or item list rejected
+  assert.equal(
+    validateSummarySectionsStrict({
+      objective: "x".repeat(SUMMARY_FIELD_LIMITS.objective + 10),
+    }),
+    null,
+  );
+  assert.equal(
+    validateSummarySectionsStrict({
+      objective: "Ok",
+      establishedFacts: Array.from(
+        { length: SUMMARY_FIELD_LIMITS.establishedFacts.maxItems + 1 },
+        (_, i) => `Fact ${i}`,
+      ),
+    }),
+    null,
+  );
+  // Secret-like content rejected
+  assert.equal(
+    validateSummarySectionsStrict({
+      objective: "Debug auth",
+      establishedFacts: ["Use sk-ant-api03-1234567890abcdefghijklmnop"],
+    }),
+    null,
+  );
+
+  // validateLlmRequest rejects cross-session rollingSummary and invalid rollingSummary
+  assert.equal(
+    validateLlmRequest({
+      requestId: "r-cross",
+      sessionId: "sess-other",
+      sessionGeneration: 2,
+      history: [],
+      focus: "What next?",
+      rollingSummary: validSummary,
+    }),
+    null,
+  );
+  const matchedReq = validateLlmRequest({
+    requestId: "r-match",
+    sessionId: "sess-p6-1",
+    sessionGeneration: 2,
+    history: [{ seq: 5, speaker: "them", text: "Recent question" }],
+    focus: "Recent question",
+    rollingSummary: validSummary,
+  });
+  assert.ok(matchedReq?.rollingSummary);
+  assert.equal(matchedReq?.history[0].seq, 5);
+
+  // validateRollingSummaryRequest validates bounds & rejects bad turn ranges
+  assert.equal(
+    validateRollingSummaryRequest({
+      requestId: "sum-1",
+      sessionId: "sess-p6-1",
+      sessionGeneration: 2,
+      summaryVersion: 1,
+      persona: "meeting",
+      existingSummary: null,
+      turnsToSummarize: [{ seq: 1, role: "other", text: "Hello" }],
+      fromTurnSeq: 5,
+      toTurnSeq: 2,
+    }),
+    null,
+  );
+  assert.ok(
+    validateRollingSummaryRequest({
+      requestId: "sum-2",
+      sessionId: "sess-p6-1",
+      sessionGeneration: 2,
+      summaryVersion: 1,
+      persona: "meeting",
+      existingSummary: validSummary,
+      turnsToSummarize: [{ seq: 5, role: "user", source: "manual", text: "Next topic" }],
+      fromTurnSeq: 5,
+      toTurnSeq: 5,
+    }),
+  );
+});
+
+test("Phase 6 generation and batch selection: excludes recent turns, advances watermark without duplication, and parses strict JSON", () => {
+  // 10 turns -> trailing SUMMARY_RECENT_TURNS_KEEP (6) remain excluded; oldest 4 form first batch
+  const turns = Array.from({ length: 10 }, (_, idx) => ({
+    seq: idx + 1,
+    role: (idx % 2 === 0 ? "other" : "assistant") as "other" | "assistant",
+    text: `Turn ${idx + 1} content`,
+  }));
+
+  const firstSel = selectTurnsForSummaryBatch(turns, null);
+  assert.equal(firstSel.shouldSummarize, true);
+  assert.equal(firstSel.batch.length, 10 - SUMMARY_RECENT_TURNS_KEEP);
+  assert.equal(firstSel.fromTurnSeq, 1);
+  assert.equal(firstSel.toTurnSeq, 4);
+  assert.ok(!firstSel.batch.some((t) => (t.seq ?? 0) > 4));
+
+  // Build prompt & verify factual non-invention rules + attribution formatting
+  const req = validateRollingSummaryRequest({
+    requestId: "sum-b1",
+    sessionId: "sess-gen",
+    sessionGeneration: 1,
+    summaryVersion: 1,
+    persona: "meeting",
+    existingSummary: null,
+    turnsToSummarize: firstSel.batch,
+    fromTurnSeq: firstSel.fromTurnSeq,
+    toTurnSeq: firstSel.toTurnSeq,
+  })!;
+  const conv = buildSummaryConversation(req);
+  assert.ok(conv.system.includes("Never invent, extrapolate, or overstate facts"));
+  assert.ok(conv.messages[0].content.includes("Other speaker: Turn 1 content"));
+  assert.ok(conv.messages[0].content.includes("Eave (assistant suggestion): Turn 2 content"));
+
+  // Code-fenced JSON parses cleanly; malformed/secret/empty outputs return null
+  const parsed = parseSummaryModelOutput(
+    '```json\n{"objective":"Review Turn 1-4","establishedFacts":["Turn 1 mentioned baseline"],"decisions":[],"openQuestions":[],"constraints":[],"importantEntities":[],"nextSteps":[]}\n```',
+    req,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.coveredTurnCount, 4);
+  assert.equal(parsed.lastSummarizedTurnSeq, 4);
+  assert.equal(parseSummaryModelOutput("not json", req), null);
+  assert.equal(
+    parseSummaryModelOutput('{"objective":"Use sk-ant-api03-1234567890abcdefghijklmnop"}', req),
+    null,
+  );
+
+  // Adding only 2 short new turns keeps watermark at 4 until threshold is reached again
+  const turns12 = [
+    ...turns,
+    { seq: 11, role: "other" as const, text: "Short 11" },
+    { seq: 12, role: "assistant" as const, text: "Short 12" },
+  ];
+  const smallGap = selectTurnsForSummaryBatch(turns12, parsed);
+  assert.equal(smallGap.shouldSummarize, false);
+
+  // Adding 2 more turns reaches >=4 unsummarized older turns (seqs 5..8), excluding trailing 6 (7..14 -> 5..8 eligible)
+  const turns14 = [
+    ...turns12,
+    { seq: 13, role: "other" as const, text: "Short 13" },
+    { seq: 14, role: "assistant" as const, text: "Short 14" },
+  ];
+  const nextSel = selectTurnsForSummaryBatch(turns14, parsed);
+  assert.equal(nextSel.shouldSummarize, true);
+  assert.equal(nextSel.fromTurnSeq, 5);
+  assert.equal(nextSel.toTurnSeq, 8);
+  assert.ok(nextSel.batch.length <= SUMMARY_MAX_BATCH_TURNS);
+});
+
+test("Phase 6 prompt and budget integration: mode filtering, deduplication, token reserve, compression, and all 7 providers", () => {
+  const settings = makeSettings("lecture");
+  settings.profile = createEmptyProfile();
+  settings.context.role = "";
+  settings.context.resume = "";
+  settings.context.jobDescription = "";
+  settings.context.extraContext = "";
+
+  const summary = validateRollingSummary({
+    schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+    sessionId: "sess-pb",
+    sessionGeneration: 1,
+    summaryVersion: 2,
+    sections: {
+      objective: "Understand B-tree vs LSM-tree storage engines",
+      establishedFacts: ["Other speaker: LSM optimizes write throughput via memtable + SSTables."],
+      decisions: ["Adopt RocksDB for internal prototype"],
+      openQuestions: ["How does read amplification change with leveled compaction?"],
+      constraints: ["Keep memory overhead below 512MB"],
+      importantEntities: ["RocksDB", "LSM-tree"],
+      nextSteps: ["Review benchmarks next sprint"],
+    },
+    coveredTurnCount: 8,
+    lastSummarizedTurnSeq: 8,
+    updatedAt: Date.now(),
+    status: "updated",
+  })!;
+
+  const history = [
+    { seq: 7, role: "other" as const, text: "Old turn 7 already covered" },
+    { seq: 8, role: "assistant" as const, text: "Old answer 8 already covered" },
+    { seq: 9, role: "other" as const, text: "Recent turn 9 kept verbatim" },
+    { seq: 10, role: "assistant" as const, text: "Recent answer 10 kept verbatim" },
+  ];
+
+  // Lecture mode excludes decisions, constraints, and nextSteps while deduplicating seq <= 8
+  const builtLecture = buildConversationWithSegments(settings, {
+    requestId: "pb-lec",
+    sessionId: "sess-pb",
+    sessionGeneration: 1,
+    history,
+    focus: "Explain compaction trade-offs.",
+    focusRole: "user",
+    focusSource: "manual",
+    rollingSummary: summary,
+  });
+  assert.ok(builtLecture.conversation.system.includes("Understand B-tree vs LSM-tree"));
+  assert.ok(builtLecture.conversation.system.includes("historical context only"));
+  assert.equal(builtLecture.conversation.system.includes("Adopt RocksDB for internal prototype"), false);
+  assert.equal(builtLecture.conversation.system.includes("Review benchmarks next sprint"), false);
+  assert.equal(
+    builtLecture.conversation.messages.some((m) => m.content.includes("Old turn 7")),
+    false,
+  );
+  assert.equal(
+    builtLecture.conversation.messages.some((m) => m.content.includes("Recent turn 9")),
+    true,
+  );
+
+  // Tight context budget protects essential instructions, current question, and output reserve while reducing/omitting summary
+  const meetingSettings = makeSettings("meeting");
+  const largeSummary = validateRollingSummary({
+    ...summary,
+    sections: {
+      objective: "Large operational session recap " + "details ".repeat(20),
+      establishedFacts: Array.from(
+        { length: 8 },
+        (_, i) => `Other speaker fact ${i}: ${"detailed context metric ".repeat(6)}`,
+      ),
+      decisions: Array.from(
+        { length: 6 },
+        (_, i) => `Decision ${i}: ${"agreed architecture choice ".repeat(4)}`,
+      ),
+      openQuestions: [],
+      constraints: [],
+      importantEntities: [],
+      nextSteps: [],
+    },
+  });
+  assert.ok(largeSummary);
+  const builtMeeting = buildConversationWithSegments(meetingSettings, {
+    requestId: "pb-meet",
+    sessionId: "sess-pb",
+    sessionGeneration: 1,
+    history,
+    focus: "What is our SLA target?",
+    focusRole: "other",
+    focusSource: "live",
+    rollingSummary: largeSummary,
+  });
+  const budgeted = budgetConversation({
+    provider: "ollama",
+    model: "llama3.1",
+    fallbackContextWindow: 1536,
+    desiredOutputTokens: 384,
+    conversation: builtMeeting.conversation,
+    systemEssential: builtMeeting.systemSegments.essential,
+    systemContextBlocks: builtMeeting.systemSegments.contextBlocks,
+  });
+  assert.equal(budgeted.ok, true);
+  if (budgeted.ok) {
+    assert.equal(budgeted.reservedOutputTokens, 384);
+    assert.equal(
+      budgeted.conversation.messages[budgeted.conversation.messages.length - 1].content,
+      "Other speaker: What is our SLA target?",
+    );
+    assert.equal(
+      budgeted.summaryReducedOrOmitted || budgeted.estimatedSummaryTokens > 0,
+      true,
+    );
+    assert.equal(
+      budgeted.warnings.some((w) => w.includes("detailed context metric")),
+      false,
+    );
+
+    for (const provider of LLM_PROVIDER_ORDER) {
+      const payload = formatProviderRequestPayload(
+        provider,
+        "test-model",
+        budgeted.conversation,
+        budgeted.requestedOutputTokens,
+      );
+      if (payload.kind === "anthropic") {
+        assert.ok(payload.system.length > 0 && payload.messages.length >= 1);
+      } else if (payload.kind === "gemini") {
+        assert.ok(payload.systemInstruction.length > 0 && payload.contents.length >= 1);
+      } else {
+        assert.equal(payload.messages[0].role, "system");
+      }
+    }
+  }
+});
+
+test("Phase 6 lifecycle, concurrency, failure handling, and non-recursion: pause/resume, end/new isolation, stale rejection, and backup retention", async () => {
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+  });
+  useStore.getState().clearConversation();
+
+  const settings = makeRendererSettings("meeting");
+  settings.apiKeyStatus.anthropic = { configured: true, hint: "...abcd" };
+  useStore.getState().setSettings(settings);
+
+  const capturedAnswerReqs: LlmRequest[] = [];
+  const answerCallbacks: Array<Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1]> = [];
+  let pendingSummaryResolvers: Array<(res: Awaited<ReturnType<NonNullable<ConstructorParameters<typeof Pipeline>[1]>["summarizeConversation"]>>) => void> = [];
+  let summaryMode: "succeed" | "defer" | "fail" = "succeed";
+  let summaryCallCount = 0;
+  let seq = 1;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onSessionContextChange: (ctx) => useStore.getState().setSessionContext(ctx),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      createId: () => `p6-${seq++}`,
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: () => ({
+        start: async () => undefined,
+        stop: () => undefined,
+      }),
+      requestAnswer: (req, cb) => {
+        capturedAnswerReqs.push(req);
+        answerCallbacks.push(cb);
+        return () => undefined;
+      },
+      summarizeConversation: async (req) => {
+        summaryCallCount += 1;
+        if (summaryMode === "fail") {
+          return {
+            ok: false,
+            status: "unavailable",
+            durationMs: 25,
+            retainedPrevious: Boolean(req.existingSummary),
+            errorCategory: "timeout",
+          };
+        }
+        if (summaryMode === "defer") {
+          return new Promise((resolve) => {
+            pendingSummaryResolvers.push(resolve);
+          });
+        }
+        return {
+          ok: true,
+          status: "updated",
+          durationMs: 40,
+          estimatedTokens: 65,
+          summary: {
+            schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+            sessionId: req.sessionId,
+            sessionGeneration: req.sessionGeneration,
+            summaryVersion: req.summaryVersion,
+            sections: {
+              objective: `Summary v${req.summaryVersion}`,
+              establishedFacts: [`Covered seq ${req.fromTurnSeq}..${req.toTurnSeq}`],
+              decisions: [],
+              openQuestions: [],
+              constraints: [],
+              importantEntities: [],
+              nextSteps: [],
+            },
+            coveredTurnCount: (req.existingSummary?.coveredTurnCount ?? 0) + req.turnsToSummarize.length,
+            lastSummarizedTurnSeq: req.toTurnSeq,
+            updatedAt: Date.now(),
+            status: "updated",
+          },
+        };
+      },
+    },
+  );
+
+  assert.equal(await pipeline.startSession(), true);
+  // Build 10 completed turns (5 askManual + 5 onDone) while deferring automatic background trigger manually:
+  // First 4 Q&A cycles produce 8 turns -> only 2 older turns outside keep=6 -> does NOT trigger yet.
+  for (let i = 0; i < 4; i++) {
+    assert.equal(pipeline.askManual(`Question ${i + 1}`), true);
+    answerCallbacks[i].onToken(`Answer ${i + 1}`);
+    answerCallbacks[i].onDone();
+  }
+  assert.equal(summaryCallCount, 0);
+
+  // 5th Q&A produces 10 turns -> 4 older turns eligible -> triggers once automatically (non-recursive).
+  assert.equal(pipeline.askManual("Question 5"), true);
+  answerCallbacks[4].onToken("Answer 5");
+  answerCallbacks[4].onDone();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(summaryCallCount, 1);
+  const firstSummary = pipeline.getRollingSummary();
+  assert.ok(firstSummary);
+  assert.equal(firstSummary.lastSummarizedTurnSeq, 4);
+  assert.equal(useStore.getState().rollingSummaryStatus, "updated");
+
+  // Subsequent answer sends rollingSummary & excludes turns 1..4 from history (retaining only 5..10 + focus)
+  assert.equal(pipeline.askManual("Question 6"), true);
+  assert.ok(capturedAnswerReqs[5].rollingSummary);
+  assert.equal(
+    capturedAnswerReqs[5].history.every((t) => (t.seq ?? 0) > 4),
+    true,
+  );
+  answerCallbacks[5].onToken("Answer 6");
+  answerCallbacks[5].onDone();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Pause and resume preserves active summary
+  pipeline.pauseListening();
+  assert.equal(pipeline.getRollingSummary()?.lastSummarizedTurnSeq, 4);
+  assert.equal(await pipeline.resumeListening(), true);
+  assert.equal(pipeline.getRollingSummary()?.lastSummarizedTurnSeq, 4);
+
+  // Profile update does not modify or clear active summary
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    profile: { ...createEmptyProfile(), role: "Staff Engineer" },
+  });
+  assert.equal(pipeline.getRollingSummary()?.lastSummarizedTurnSeq, 4);
+
+  // Failure retains previous valid summary & transitions status cleanly without blocking normal answers
+  summaryMode = "fail";
+  assert.equal(pipeline.askManual("Question 7"), true);
+  answerCallbacks[6].onToken("Answer 7");
+  answerCallbacks[6].onDone();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pipeline.getRollingSummaryStatus(), "unavailable");
+  assert.equal(pipeline.getRollingSummary()?.lastSummarizedTurnSeq, 4);
+  // Cooldown suppresses repeated immediate failures
+  const callsAfterFail = summaryCallCount;
+  assert.equal(await pipeline.triggerSummaryIfEligible(), false);
+  assert.equal(summaryCallCount, callsAfterFail);
+
+  // Stale deferred summary resolving after newSession/endSession is strictly rejected (never leaks to Session B)
+  await pipeline.newSession({ withAudio: false });
+  assert.equal(pipeline.getRollingSummary(), null);
+  assert.equal(useStore.getState().rollingSummary, null);
+
+  summaryMode = "defer";
+  pendingSummaryResolvers = [];
+  for (let i = 0; i < 5; i++) {
+    pipeline.askManual(`Session B Q${i}`);
+    const lastIdx = answerCallbacks.length - 1;
+    answerCallbacks[lastIdx].onToken(`Session B A${i}`);
+    answerCallbacks[lastIdx].onDone();
+  }
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingSummaryResolvers.length, 1);
+
+  const sessionBId = pipeline.getActiveSessionId()!;
+  const sessionBGen = pipeline.getSessionGeneration();
+  await pipeline.newSession({ withAudio: false });
+  assert.equal(pipeline.getRollingSummary(), null);
+
+  // Resolve Session B stale summary after Session C started
+  pendingSummaryResolvers[0]({
+    ok: true,
+    status: "updated",
+    durationMs: 30,
+    summary: {
+      schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+      sessionId: sessionBId,
+      sessionGeneration: sessionBGen,
+      summaryVersion: 1,
+      sections: {
+        objective: "LEAKED_FROM_SESSION_B",
+        establishedFacts: [],
+        decisions: [],
+        openQuestions: [],
+        constraints: [],
+        importantEntities: [],
+        nextSteps: [],
+      },
+      coveredTurnCount: 4,
+      lastSummarizedTurnSeq: 4,
+      updatedAt: Date.now(),
+      status: "updated",
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pipeline.getRollingSummary(), null);
+  assert.equal(useStore.getState().rollingSummary, null);
+
+  // endSession / reset clears summary completely
+  pipeline.reset();
+  assert.equal(pipeline.getRollingSummary(), null);
+  assert.equal(pipeline.getRollingSummaryStatus(), "idle");
+});
+
+test("Phase 6 failure transport isolation and privacy: timeout/malformed output handling, zero summary text in metrics/overlay", async () => {
+  const sampleReq = validateRollingSummaryRequest({
+    requestId: "sum-err-1",
+    sessionId: "sess-err",
+    sessionGeneration: 1,
+    summaryVersion: 2,
+    persona: "meeting",
+    existingSummary: {
+      schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+      sessionId: "sess-err",
+      sessionGeneration: 1,
+      summaryVersion: 1,
+      sections: {
+        objective: "Previous valid objective",
+        establishedFacts: [],
+        decisions: [],
+        openQuestions: [],
+        constraints: [],
+        importantEntities: [],
+        nextSteps: [],
+      },
+      coveredTurnCount: 4,
+      lastSummarizedTurnSeq: 4,
+      updatedAt: 1700000000000,
+      status: "updated",
+    },
+    turnsToSummarize: [{ seq: 5, role: "other", text: "New confidential turn" }],
+    fromTurnSeq: 5,
+    toTurnSeq: 5,
+  })!;
+
+  const ctrl = new AbortController();
+  const timeoutRes = await generateRollingSummaryWithTransport({
+    req: sampleReq,
+    callerSignal: ctrl.signal,
+    timeoutMs: 15,
+    runCompletion: () =>
+      new Promise<string>((_, reject) => {
+        setTimeout(() => reject(new Error("aborted")), 50);
+      }),
+  });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.retainedPrevious, true);
+  assert.equal(timeoutRes.status, "unavailable");
+
+  // Diagnostics & Overlay privacy checks
+  const metric = sanitizeRequestMetric({
+    id: "m-p6",
+    kind: "live",
+    provider: "openai",
+    model: "gpt-4o-mini",
+    dispatchedAt: Date.now(),
+    connectionSetupMs: null,
+    timeToFirstByteMs: 100,
+    timeToFirstTokenMs: 140,
+    generationDurationMs: 250,
+    totalDurationMs: 390,
+    inputTokens: 400,
+    outputTokens: 80,
+    tokensPerSecond: 32,
+    status: "success",
+    errorCategory: null,
+    errorMessage: null,
+    summaryPresent: true,
+    summaryIncluded: true,
+    summaryCoveredTurns: 8,
+    estimatedSummaryTokens: 110,
+    summaryReducedOrOmitted: false,
+    leakedSummaryText: "CONFIDENTIAL_MEETING_SUMMARY",
+  } as unknown as RequestMetricRecord);
+  assert.equal(metric.summaryPresent, true);
+  assert.equal(metric.summaryIncluded, true);
+  assert.equal(metric.summaryCoveredTurns, 8);
+  assert.equal(metric.estimatedSummaryTokens, 110);
+  assert.equal(metric.summaryReducedOrOmitted, false);
+  assert.equal(JSON.stringify(metric).includes("CONFIDENTIAL_MEETING_SUMMARY"), false);
+  assert.ok(formatRollingSummaryText({ objective: "Short recap" }).includes("Objective: Short recap"));
+});
+
+test("Phase 7 end-to-end integration: full session lifecycle, live/manual conversation, incremental summary, mode filtering, profile isolation, and all 7 providers", async () => {
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+
+  const mainSettings = makeSettings("meeting");
+  mainSettings.apiKeys = { openai: "sk-proj-secretlivekey1234567890" };
+  mainSettings.profile = normalizeUserProfile({
+    role: "Staff Platform Engineer",
+    background: "Led global multi-region API gateway migrations.",
+    skills: "TypeScript, Go, Envoy, PostgreSQL",
+    ongoingContext: "Zero-trust service mesh rollout.",
+    communicationStyle: "direct",
+    notes: "Cite latency SLAs.",
+  });
+  const rendererSettings = makeRendererSettings("meeting");
+  rendererSettings.profile = { ...mainSettings.profile };
+  rendererSettings.apiKeyStatus.openai = { configured: true, hint: "...7890" };
+  useStore.getState().setSettings(rendererSettings);
+
+  let audioOpts!: AudioEngineOptions;
+  const answerCallbacks: Array<Parameters<typeof import("../src/renderer/src/lib/llm").requestAnswer>[1]> = [];
+  const finalPayloadsByQuestion: Array<{
+    req: LlmRequest;
+    budgetedSystem: string;
+    messageCount: number;
+  }> = [];
+
+  let nextId = 1;
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onSessionContextChange: (ctx) => useStore.getState().setSessionContext(ctx),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onTranscript: (entry) => useStore.getState().addTranscript(entry),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+    },
+    {
+      createId: () => `e2e-${nextId++}`,
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        audioOpts = opts;
+        return { start: async () => undefined, stop: () => undefined };
+      },
+      transcribeUtterance: async (_s, speaker) =>
+        speaker === "them" ? "What is our failover SLA for us-east-1?" : "We target 30s RPO across regions.",
+      requestAnswer: (rawReq, cb) => {
+        // Chain through real IPC validation, prompt assembly, budget allocator, and all 7 adapters!
+        const validated = validateLlmRequest(rawReq);
+        assert.ok(validated);
+        const liveSettings: Settings = {
+          ...mainSettings,
+          context: {
+            ...mainSettings.context,
+            persona: useStore.getState().settings!.context.persona,
+          },
+          profile: useStore.getState().settings!.profile,
+        };
+        const built = buildConversationWithSegments(liveSettings, validated);
+        const budgeted = budgetConversation({
+          provider: "openai",
+          model: "gpt-4o-mini",
+          fallbackContextWindow: 8_192,
+          desiredOutputTokens: 512,
+          conversation: built.conversation,
+          systemEssential: built.systemSegments.essential,
+          systemContextBlocks: built.systemSegments.contextBlocks,
+        });
+        assert.equal(budgeted.ok, true);
+        if (budgeted.ok) {
+          finalPayloadsByQuestion.push({
+            req: validated,
+            budgetedSystem: budgeted.conversation.system,
+            messageCount: budgeted.conversation.messages.length,
+          });
+          for (const p of LLM_PROVIDER_ORDER) {
+            const pPayload = formatProviderRequestPayload(
+              p,
+              "test-model",
+              budgeted.conversation,
+              budgeted.requestedOutputTokens,
+            );
+            if (pPayload.kind === "anthropic") {
+              assert.ok(pPayload.system.length > 0 && pPayload.messages.length >= 1);
+            } else if (pPayload.kind === "gemini") {
+              assert.ok(pPayload.systemInstruction.length > 0 && pPayload.contents.length >= 1);
+            } else {
+              assert.equal(pPayload.messages[0].role, "system");
+            }
+          }
+        }
+        answerCallbacks.push(cb);
+        return () => undefined;
+      },
+      summarizeConversation: async (rawSumReq) => {
+        const validSumReq = validateRollingSummaryRequest(rawSumReq);
+        assert.ok(validSumReq);
+        return generateRollingSummaryWithTransport({
+          req: validSumReq,
+          callerSignal: new AbortController().signal,
+          runCompletion: async () =>
+            JSON.stringify({
+              objective: "Finalize us-east-1 multi-region database failover architecture",
+              establishedFacts: ["User (spoken): Primary target is 30s RPO across regions."],
+              decisions: ["Use active-passive replication before Q4 launch."],
+              openQuestions: ["Who signs off on DNS cutover runbook?"],
+              constraints: ["Stay within 512MB per-node proxy overhead."],
+              importantEntities: ["Aurora", "us-east-1"],
+              nextSteps: ["Review DNS cutover rehearsal by Friday."],
+            }),
+        });
+      },
+    },
+  );
+
+  // 1. Fresh session start + temporary sessionContext
+  assert.equal(await pipeline.startSession(), true);
+  pipeline.setSessionContext({
+    focus: "Quarterly disaster recovery readiness review",
+    instructions: "Keep answers grounded in RPO/RTO metrics.",
+  });
+
+  // 2. Spoken "you" mic turn -> recorded as user/live, not auto-answered, triggers nothing premature
+  audioOpts.onUtterance("you", new Float32Array([0.2, 0.3]));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(useStore.getState().transcript.length, 1);
+  assert.equal(useStore.getState().transcript[0].speaker, "you");
+
+  // 3. Spoken "them" question + manual questions across 5 Q&A exchanges (>= 10 turns -> triggers real summarizer)
+  audioOpts.onUtterance("them", new Float32Array([0.2, 0.3]));
+  await new Promise((r) => setTimeout(r, 15));
+  answerCallbacks[0].onToken("We replicate asynchronously with automated DNS cutover at 30s RPO.");
+  answerCallbacks[0].onDone();
+
+  for (let i = 1; i <= 4; i++) {
+    assert.equal(pipeline.askManual(`Follow-up manual question ${i}`), true);
+    const idx = answerCallbacks.length - 1;
+    answerCallbacks[idx].onToken(`Structured recommendation ${i}.`);
+    answerCallbacks[idx].onDone();
+  }
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Verify incremental summary committed & watermark tracks excluded recent 6 turns cleanly
+  const activeSummary = pipeline.getRollingSummary();
+  assert.ok(activeSummary);
+  assert.equal(useStore.getState().rollingSummaryStatus, "updated");
+  assert.ok(activeSummary.lastSummarizedTurnSeq >= 4);
+
+  // 4. Continued conversation receives filtered summary & excludes covered turns from raw history
+  assert.equal(pipeline.askManual("What remains unresolved before sign-off?"), true);
+  const latestPayload = finalPayloadsByQuestion[finalPayloadsByQuestion.length - 1];
+  assert.ok(latestPayload.budgetedSystem.includes("Finalize us-east-1"));
+  assert.ok(latestPayload.budgetedSystem.includes("Quarterly disaster recovery readiness review"));
+  assert.ok(latestPayload.budgetedSystem.includes("Staff Platform Engineer"));
+  assert.equal(
+    latestPayload.req.history.every((t) => (t.seq ?? 0) > activeSummary.lastSummarizedTurnSeq),
+    true,
+  );
+  answerCallbacks[answerCallbacks.length - 1].onToken("DNS cutover runbook sign-off remains open.");
+  answerCallbacks[answerCallbacks.length - 1].onDone();
+
+  // 5. Switch mode mid-session to "lecture": preserves summary in store, omits decisions/nextSteps/job profile in prompt!
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    context: { ...useStore.getState().settings!.context, persona: "lecture" },
+  });
+  assert.equal(pipeline.askManual("Summarize concepts from this discussion."), true);
+  const lecturePayload = finalPayloadsByQuestion[finalPayloadsByQuestion.length - 1];
+  assert.ok(lecturePayload.budgetedSystem.includes("Finalize us-east-1"));
+  assert.equal(lecturePayload.budgetedSystem.includes("Use active-passive replication"), false);
+  assert.equal(lecturePayload.budgetedSystem.includes("Review DNS cutover rehearsal"), false);
+  assert.equal(lecturePayload.budgetedSystem.includes("Staff Platform Engineer"), false);
+  answerCallbacks[answerCallbacks.length - 1].onDone();
+
+  // 6. Edit persistent profile mid-session: does NOT clear active rollingSummary or sessionContext
+  useStore.getState().setSettings({
+    ...useStore.getState().settings!,
+    profile: { ...useStore.getState().settings!.profile!, notes: "Edited mid-session cleanly." },
+  });
+  assert.ok(pipeline.getRollingSummary());
+  assert.equal(useStore.getState().sessionContext.focus, "Quarterly disaster recovery readiness review");
+
+  // 7. Pause & resume preserve session summary and context; overlay never sees profile/summary/keys
+  pipeline.pauseListening();
+  assert.equal(await pipeline.resumeListening(), true);
+  assert.ok(pipeline.getRollingSummary());
+  const overlaySafe = stripProfileForOverlay(useStore.getState().settings!);
+  assert.equal(JSON.stringify(overlaySafe).includes("Staff Platform Engineer"), false);
+  assert.equal(JSON.stringify(overlaySafe).includes("sk-proj-"), false);
+  assert.equal(JSON.stringify(overlaySafe).includes("Finalize us-east-1"), false);
+
+  // 8. End / new session isolates summary & context while preserving persistent profile
+  await pipeline.newSession({ withAudio: false });
+  assert.equal(pipeline.getRollingSummary(), null);
+  assert.deepEqual(useStore.getState().sessionContext, createEmptySessionContext());
+  assert.equal(useStore.getState().settings?.profile?.notes, "Edited mid-session cleanly.");
+});
+
+test("Phase 7 hardening fixes: listen-only summary trigger, hung-transport timeout abort, fair budget reservation, cancelled non-cooldown, and mismatched version rejection", async () => {
+  // 1. Fair budget reservation: 6,000-char profile cannot starve compact rolling summary
+  const tightSettings = makeSettings("meeting");
+  tightSettings.profile = normalizeUserProfile({
+    role: "Principal Systems Architect",
+    background: "Large scale distributed systems background. ".repeat(110),
+    ongoingContext: "Ongoing cloud reliability program. ".repeat(40),
+    communicationStyle: "structured",
+    notes: "Emphasize SLIs and error budgets.",
+  });
+  tightSettings.context.role = "";
+  tightSettings.context.resume = "";
+  tightSettings.context.jobDescription = "";
+  tightSettings.context.extraContext = "";
+
+  const built = buildConversationWithSegments(tightSettings, {
+    requestId: "p7-fair-budget",
+    sessionId: "sess-fair",
+    sessionGeneration: 1,
+    history: [
+      { seq: 9, role: "other", text: "What about tail latency?" },
+      { seq: 10, role: "assistant", text: "P99 dropped from 420ms to 110ms." },
+    ],
+    focus: "What is our Q4 SLO commitment?",
+    focusRole: "other",
+    focusSource: "live",
+    sessionContext: { focus: "SRE Q4 SLO negotiation", instructions: "Quote exact numbers" },
+    rollingSummary: {
+      schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+      sessionId: "sess-fair",
+      sessionGeneration: 1,
+      summaryVersion: 1,
+      sections: {
+        objective: "Agree on Q4 SLO targets",
+        establishedFacts: ["P99 latency benchmarked at 110ms"],
+        decisions: ["Cap error budget burn alert at 2% per hour"],
+        openQuestions: [],
+        constraints: [],
+        importantEntities: ["Edge Gateway"],
+        nextSteps: [],
+      },
+      coveredTurnCount: 8,
+      lastSummarizedTurnSeq: 8,
+      updatedAt: Date.now(),
+      status: "updated",
+    },
+  });
+
+  const fairBudget = budgetConversation({
+    provider: "ollama",
+    model: "llama3.1",
+    fallbackContextWindow: 1_536,
+    desiredOutputTokens: 320,
+    conversation: built.conversation,
+    systemEssential: built.systemSegments.essential,
+    systemContextBlocks: built.systemSegments.contextBlocks,
+  });
+  assert.equal(fairBudget.ok, true);
+  if (fairBudget.ok) {
+    assert.equal(fairBudget.reservedOutputTokens, 320);
+    assert.equal(fairBudget.summaryIncluded, true);
+    assert.ok(fairBudget.estimatedSummaryTokens > 0);
+    assert.ok(fairBudget.conversation.system.includes("SRE Q4 SLO negotiation"));
+    assert.ok(fairBudget.conversation.system.includes("Agree on Q4 SLO targets"));
+    assert.equal(
+      fairBudget.conversation.messages[fairBudget.conversation.messages.length - 1].content,
+      "Other speaker: What is our Q4 SLO commitment?",
+    );
+  }
+
+  // 2. Stalled provider ignoring AbortSignal still aborts cleanly at timeoutMs
+  const sumReq = validateRollingSummaryRequest({
+    requestId: "sum-hang",
+    sessionId: "sess-hang",
+    sessionGeneration: 1,
+    summaryVersion: 1,
+    persona: "meeting",
+    existingSummary: null,
+    turnsToSummarize: [{ seq: 1, role: "other", text: "Turn 1" }],
+    fromTurnSeq: 1,
+    toTurnSeq: 1,
+  })!;
+  const hangStart = Date.now();
+  const hangRes = await generateRollingSummaryWithTransport({
+    req: sumReq,
+    callerSignal: new AbortController().signal,
+    timeoutMs: 25,
+    // Intentionally never resolves and ignores AbortSignal
+    runCompletion: () => new Promise<string>(() => undefined),
+  });
+  assert.equal(hangRes.ok, false);
+  assert.equal(hangRes.errorCategory, "timeout");
+  assert.ok(Date.now() - hangStart < 500);
+
+  // 3. Listen-only autoAnswer=false triggers automatic summarization & rejects forged version/watermark
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+  const listenSettings = makeRendererSettings("meeting");
+  listenSettings.behavior.autoAnswer = false;
+  listenSettings.apiKeyStatus.openai = { configured: true, hint: "...9999" };
+  useStore.getState().setSettings(listenSettings);
+
+  let listenAudio!: AudioEngineOptions;
+  let forgedMode = true;
+  let cancelNext = false;
+  let utteranceIdx = 1;
+  let summaryCalls = 0;
+
+  const listenPipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      onTranscript: (e) => useStore.getState().addTranscript(e),
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onAnswerStart: () => undefined,
+      onAnswerDelta: () => undefined,
+      onAnswerDone: () => undefined,
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        listenAudio = opts;
+        return { start: async () => undefined, stop: () => undefined };
+      },
+      transcribeUtterance: async () => `Listen-only remark ${utteranceIdx++}`,
+      summarizeConversation: async (req) => {
+        summaryCalls += 1;
+        if (cancelNext) {
+          cancelNext = false;
+          return { ok: false, status: "unavailable", durationMs: 5, errorCategory: "cancelled" };
+        }
+        return {
+          ok: true,
+          status: "updated",
+          durationMs: 20,
+          estimatedTokens: 40,
+          summary: {
+            schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+            sessionId: req.sessionId,
+            sessionGeneration: req.sessionGeneration,
+            summaryVersion: forgedMode ? req.summaryVersion + 5 : req.summaryVersion,
+            sections: {
+              objective: "Listen-only meeting notes",
+              establishedFacts: ["Spoken remark captured"],
+              decisions: [],
+              openQuestions: [],
+              constraints: [],
+              importantEntities: [],
+              nextSteps: [],
+            },
+            coveredTurnCount: req.turnsToSummarize.length,
+            lastSummarizedTurnSeq: forgedMode ? req.toTurnSeq + 2 : req.toTurnSeq,
+            updatedAt: Date.now(),
+            status: "updated",
+          },
+        };
+      },
+    },
+  );
+
+  assert.equal(await listenPipeline.startSession(), true);
+  for (let i = 0; i < 10; i++) {
+    listenAudio.onUtterance(i % 2 === 0 ? "them" : "you", new Float32Array([0.1, 0.2]));
+    await new Promise((r) => setTimeout(r, 8));
+  }
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Mismatched forged version/watermark must be rejected cleanly
+  assert.ok(summaryCalls >= 1);
+  assert.equal(listenPipeline.getRollingSummary(), null);
+
+  // Cancelled job does not impose cooldown -> immediate retry with valid watermark succeeds
+  cancelNext = true;
+  await listenPipeline.triggerSummaryIfEligible();
+  assert.equal(listenPipeline.getRollingSummaryStatus(), "idle");
+
+  forgedMode = false;
+  assert.equal(await listenPipeline.triggerSummaryIfEligible(), true);
+  assert.equal(listenPipeline.getRollingSummaryStatus(), "updated");
+  assert.ok(listenPipeline.getRollingSummary());
+
+  // Shutdown invalidates & clears in-memory session state
+  listenPipeline.endSession("app-shutdown");
+  assert.equal(listenPipeline.getSessionState(), "ended");
+  assert.equal(listenPipeline.getRollingSummary(), null);
 });

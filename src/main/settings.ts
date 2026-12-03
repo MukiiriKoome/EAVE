@@ -20,6 +20,13 @@ import {
 import { IPC } from "@shared/ipc";
 import { isPlainObject, safeDeepMerge } from "@shared/ipcValidation";
 import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
+import {
+  createEmptyProfile,
+  migrateProfileSettings,
+  normalizeUserProfile,
+  PROFILE_SCHEMA_VERSION,
+  stripProfileForOverlay,
+} from "@shared/profile";
 import { getPlatformInfo } from "./platform";
 
 const API_KEY_PROVIDERS: ApiKeyProvider[] = [
@@ -60,6 +67,8 @@ export const DEFAULT_SETTINGS: Settings = {
     persona: "interview",
     customSystemPrompt: "",
   },
+  profile: createEmptyProfile(),
+  profileSchemaVersion: PROFILE_SCHEMA_VERSION,
   behavior: {
     autoAnswer: true,
     autoAnswerQuestionsOnly: true,
@@ -100,6 +109,11 @@ interface PersistedSettings extends Omit<Settings, "apiKeys"> {
 }
 
 let cache: Settings | null = null;
+let resolveOverlayWindow: (() => BrowserWindow | null) | null = null;
+
+export function registerOverlayWindowResolver(fn: () => BrowserWindow | null): void {
+  resolveOverlayWindow = fn;
+}
 
 function settingsPath(): string {
   const dir = app.getPath("userData");
@@ -215,11 +229,20 @@ export function toRendererSettings(settings: Settings): RendererSettings {
   return { ...rest, apiKeyStatus, keyStorageEncrypted: canEncrypt() };
 }
 
+export function toOverlayRendererSettings(settings: Settings): RendererSettings {
+  return stripProfileForOverlay(toRendererSettings(settings));
+}
+
 function broadcast(settings: Settings): void {
   const safe = toRendererSettings(settings);
+  const safeOverlay = toOverlayRendererSettings(settings);
+  const overlayWin = resolveOverlayWindow?.();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
-      win.webContents.send(IPC.settingsChanged, safe);
+      win.webContents.send(
+        IPC.settingsChanged,
+        overlayWin && win === overlayWin ? safeOverlay : safe,
+      );
     }
   }
 }
@@ -254,9 +277,15 @@ export function getSettings(): Settings {
       merged.stt.model = STT_DEFAULT_MODELS["local-whisper"];
     }
 
-    cache = migratePrivacySettings(raw, merged, platformInfo);
+    const privacyMigrated = migratePrivacySettings(raw, merged, platformInfo);
+    cache = migrateProfileSettings(raw as unknown as Record<string, unknown>, privacyMigrated);
   } else {
-    cache = migratePrivacySettings(null, structuredClone(DEFAULT_SETTINGS), platformInfo);
+    const privacyMigrated = migratePrivacySettings(
+      null,
+      structuredClone(DEFAULT_SETTINGS),
+      platformInfo,
+    );
+    cache = migrateProfileSettings(null, privacyMigrated);
   }
   return cache;
 }
@@ -265,12 +294,18 @@ export function getRendererSettings(): RendererSettings {
   return toRendererSettings(getSettings());
 }
 
+export function getOverlayRendererSettings(): RendererSettings {
+  return toOverlayRendererSettings(getSettings());
+}
+
 export function saveSettings(partial: SettingsPatch): RendererSettings {
   const current = getSettings();
   const next = safeDeepMerge(current, partial);
   if (partial.overlay && typeof partial.overlay.protectMainWindow === "boolean") {
     next.overlay.protectMainWindowUserSet = true;
   }
+  next.profile = normalizeUserProfile(next.profile);
+  next.profileSchemaVersion = PROFILE_SCHEMA_VERSION;
   // Preserve existing main-process API keys untouched.
   next.apiKeys = current.apiKeys;
   persist(next);
@@ -294,11 +329,12 @@ export function setApiKey(provider: ApiKeyProvider, value: string): RendererSett
 }
 
 export function resetSettings(): RendererSettings {
-  const fresh = migratePrivacySettings(
+  const freshPrivacy = migratePrivacySettings(
     null,
     structuredClone(DEFAULT_SETTINGS),
     getPlatformInfo(),
   );
+  const fresh = migrateProfileSettings(null, freshPrivacy);
   persist(fresh);
   cache = fresh;
   broadcast(fresh);

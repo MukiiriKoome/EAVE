@@ -16,6 +16,7 @@ import {
   getProviderSelectedModel,
   PROVIDER_CATALOG,
 } from "@shared/providers";
+import { countPopulatedProfileFields } from "@shared/profile";
 import type {
   BenchmarkProviderResult,
   BenchmarkRequest,
@@ -27,6 +28,8 @@ import type {
   LlmRequest,
   ModelDiscoveryResult,
   RequestMetricStatus,
+  RollingSummaryRequest,
+  RollingSummaryResult,
   Settings,
   TestConnectionResult,
 } from "@shared/types";
@@ -44,6 +47,7 @@ import {
   executeWithContextBudgetRetry,
 } from "./budget";
 import { buildConversationWithSegments, formatProviderRequestPayload } from "./prompt";
+import { generateRollingSummaryWithTransport } from "./summarizer";
 import {
   collectKnownSecrets,
   createProviderTestCoordinator,
@@ -286,6 +290,16 @@ interface StreamBudgetMeta {
   omittedMessageCount?: number | null;
   historyReduced?: boolean;
   budgetRetries?: number;
+  profilePresent?: boolean;
+  profileFieldCount?: number;
+  profileIncluded?: boolean;
+  estimatedProfileTokens?: number | null;
+  profileReducedOrOmitted?: boolean;
+  summaryPresent?: boolean;
+  summaryIncluded?: boolean;
+  summaryCoveredTurns?: number;
+  estimatedSummaryTokens?: number | null;
+  summaryReducedOrOmitted?: boolean;
 }
 
 async function executeTimedStream(opts: {
@@ -525,11 +539,16 @@ export async function streamAnswer(
   req: LlmRequest,
   onDelta: (t: string) => void,
   callerSignal: AbortSignal,
+  isSessionValid?: () => boolean,
 ): Promise<void> {
   const provider = settings.llm.provider;
   const model = getProviderSelectedModel(settings.llm, provider);
   const built = buildConversationWithSegments(settings, req);
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
+  const profileFieldCount = countPopulatedProfileFields(settings.profile);
+  const profilePresent = profileFieldCount > 0;
+  const summaryPresent = Boolean(req.rollingSummary);
+  const summaryCoveredTurns = req.rollingSummary?.coveredTurnCount ?? 0;
   let streamedAnyDelta = false;
 
   try {
@@ -566,6 +585,16 @@ export async function streamAnswer(
             omittedMessageCount: budget.omittedMessageCount,
             historyReduced: budget.historyReduced,
             budgetRetries: retryIndex,
+            profilePresent,
+            profileFieldCount,
+            profileIncluded: budget.profileIncluded,
+            estimatedProfileTokens: budget.estimatedProfileTokens,
+            profileReducedOrOmitted: budget.profileReducedOrOmitted,
+            summaryPresent,
+            summaryIncluded: budget.summaryIncluded,
+            summaryCoveredTurns,
+            estimatedSummaryTokens: budget.estimatedSummaryTokens,
+            summaryReducedOrOmitted: budget.summaryReducedOrOmitted,
           },
           idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
           totalTimeoutMs: STREAM_TOTAL_TIMEOUT_MS,
@@ -581,6 +610,7 @@ export async function streamAnswer(
           ? err.category
           : classifyProviderError(err),
       hasStreamedOutput: () => streamedAnyDelta,
+      isSessionValid,
       signal: callerSignal,
     });
   } catch (err) {
@@ -730,4 +760,42 @@ export async function runProviderBenchmark(
 
   recordBenchmarkRun(run, settings);
   return run;
+}
+
+/**
+ * Generates an incremental session rolling summary using the user's currently configured
+ * provider and model without interfering with live answer streaming or logging content.
+ */
+export async function generateRollingSummary(
+  settings: Settings,
+  req: RollingSummaryRequest,
+  callerSignal: AbortSignal,
+): Promise<RollingSummaryResult> {
+  const provider = settings.llm.provider;
+  const model = getProviderSelectedModel(settings.llm, provider);
+
+  return generateRollingSummaryWithTransport({
+    req,
+    callerSignal,
+    runCompletion: async (conversation, maxTokens, signal) => {
+      let out = "";
+      const cb: AdapterCallbacks = {
+        onFirstByte: () => undefined,
+        onDelta: (delta) => {
+          if (out.length < 8_192) {
+            out += delta;
+          }
+        },
+        onUsage: () => undefined,
+      };
+      if (provider === "anthropic") {
+        await streamAnthropic(settings, model, conversation, maxTokens, cb, signal);
+      } else if (provider === "gemini") {
+        await streamGemini(settings, model, conversation, maxTokens, cb, signal);
+      } else {
+        await streamOpenAiCompatible(settings, provider, model, conversation, maxTokens, cb, signal);
+      }
+      return out;
+    },
+  });
 }

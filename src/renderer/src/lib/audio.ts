@@ -295,6 +295,7 @@ export class AudioEngine {
     const maxSamples = Math.min(MAX_BUFFER_SAMPLES, Math.ceil(rate * MAX_UTTERANCE_SEC));
 
     processor.onaudioprocess = (e): void => {
+      if (this.stopping) return;
       const input = e.inputBuffer.getChannelData(0);
       const level = rms(input);
       this.opts.onLevel?.(speaker, level);
@@ -327,9 +328,11 @@ export class AudioEngine {
     ch.buffer = [];
     ch.bufferLen = 0;
     ch.collecting = false;
+    if (this.stopping) return;
     if (bufferLen / rate < MIN_UTTERANCE_SEC) return;
     const merged = concatFloat32(buffer);
     const samples16k = resampleTo16k(merged, rate);
+    if (this.stopping) return;
     this.opts.onUtterance(speaker, samples16k);
   }
 
@@ -346,6 +349,9 @@ export class AudioEngine {
 
     for (const ch of this.channels) {
       try {
+        ch.buffer = [];
+        ch.bufferLen = 0;
+        ch.collecting = false;
         ch.processor.onaudioprocess = null;
         ch.source.disconnect();
         ch.processor.disconnect();

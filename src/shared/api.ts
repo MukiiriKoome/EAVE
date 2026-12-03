@@ -15,6 +15,8 @@ import type {
   DiagnosticsSnapshot,
   BenchmarkRequest,
   BenchmarkRunRecord,
+  RollingSummaryRequest,
+  RollingSummaryResult,
 } from "./types";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
@@ -33,6 +35,8 @@ export interface KeetApi {
   llm: {
     start: (req: LlmRequest) => void;
     cancel: (requestId: string) => void;
+    invalidateSession: (sessionGeneration: number) => void;
+    summarize: (req: RollingSummaryRequest) => Promise<RollingSummaryResult>;
     test: (provider?: LlmProviderId, model?: string) => Promise<TestConnectionResult>;
     listModels: (provider: LlmProviderId, forceRefresh?: boolean) => Promise<ModelDiscoveryResult>;
     onToken: (cb: (t: LlmStreamToken) => void) => () => void;

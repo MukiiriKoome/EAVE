@@ -44,6 +44,27 @@ export type PersonaId =
 
 export type AnswerStyle = "concise" | "detailed";
 
+export type CommunicationStylePreference =
+  | "default"
+  | "direct"
+  | "conversational"
+  | "structured"
+  | "executive";
+
+export interface UserProfile {
+  role: string;
+  background: string;
+  skills: string;
+  ongoingContext: string;
+  communicationStyle: CommunicationStylePreference;
+  notes: string;
+}
+
+export interface SessionContext {
+  focus: string;
+  instructions: string;
+}
+
 export type ThemeMode = "dark" | "light" | "system";
 
 export interface AppearanceSettings {
@@ -186,6 +207,8 @@ export interface Settings {
     openaiCompatibleBaseUrl: string;
   };
   context: ContextSettings;
+  profile?: UserProfile;
+  profileSchemaVersion?: number;
   behavior: BehaviorSettings;
   overlay: OverlaySettings;
   capture: CaptureSettings;
@@ -335,6 +358,16 @@ export interface RequestMetricRecord {
   omittedMessageCount?: number | null;
   historyReduced?: boolean;
   budgetRetries?: number;
+  profilePresent?: boolean;
+  profileFieldCount?: number;
+  profileIncluded?: boolean;
+  estimatedProfileTokens?: number | null;
+  profileReducedOrOmitted?: boolean;
+  summaryPresent?: boolean;
+  summaryIncluded?: boolean;
+  summaryCoveredTurns?: number;
+  estimatedSummaryTokens?: number | null;
+  summaryReducedOrOmitted?: boolean;
 }
 
 export interface ProviderPerformanceSummary {
@@ -448,11 +481,116 @@ export type InputSource = "live" | "manual";
 
 export type LlmRequestAction = "answer" | "shorter" | "regenerate";
 
+export type SessionLifecycleState =
+  | "idle"
+  | "starting"
+  | "active"
+  | "stopping"
+  | "ended";
+
+export type SessionTransitionReason =
+  | "start-live"
+  | "start-manual"
+  | "start-failed"
+  | "pause-audio"
+  | "resume-audio"
+  | "end-session"
+  | "new-session"
+  | "clear-session"
+  | "app-shutdown";
+
+export interface SessionLifecycleEvent {
+  ts: number;
+  from: SessionLifecycleState;
+  to: SessionLifecycleState;
+  reason: SessionTransitionReason;
+  generation: number;
+}
+
+export type RollingSummaryStatus = "idle" | "updating" | "updated" | "unavailable";
+
+export interface RollingSummarySections {
+  objective: string;
+  establishedFacts: string[];
+  decisions: string[];
+  openQuestions: string[];
+  constraints: string[];
+  importantEntities: string[];
+  nextSteps: string[];
+}
+
+export interface RollingConversationSummary {
+  schemaVersion: number;
+  sessionId: string;
+  sessionGeneration: number;
+  summaryVersion: number;
+  sections: RollingSummarySections;
+  coveredTurnCount: number;
+  lastSummarizedTurnSeq: number;
+  updatedAt: number;
+  status: RollingSummaryStatus;
+}
+
+export interface RollingSummaryRequest {
+  requestId: string;
+  sessionId: string;
+  sessionGeneration: number;
+  summaryVersion: number;
+  persona: PersonaId;
+  existingSummary: RollingConversationSummary | null;
+  turnsToSummarize: ConversationTurn[];
+  fromTurnSeq: number;
+  toTurnSeq: number;
+}
+
+export interface RollingSummaryResult {
+  ok: boolean;
+  summary?: RollingConversationSummary;
+  status: RollingSummaryStatus;
+  durationMs: number;
+  estimatedTokens?: number;
+  retainedPrevious?: boolean;
+  errorCategory?: LlmErrorCategory;
+}
+
+/** Bounded operational-only session diagnostics (zero prompts, transcripts, or answers). */
+export interface SessionDiagnosticsState {
+  sessionGeneration: number;
+  state: SessionLifecycleState;
+  audioActive: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  invalidatedRequests: number;
+  rejectedStaleResults: number;
+  cancelledTranscriptions: number;
+  audioCleanups: number;
+  recentTransitions: SessionLifecycleEvent[];
+  summaryStatus?: RollingSummaryStatus;
+  summaryCoveredTurns?: number;
+  summaryAttempts?: number;
+  summarySuccesses?: number;
+  summaryFailures?: number;
+  summaryLastDurationMs?: number | null;
+  summaryEstimatedTokens?: number | null;
+  summaryRetainedAfterFailure?: boolean;
+}
+
+export interface SessionSnapshot {
+  sessionId: string | null;
+  sessionGeneration: number;
+  state: SessionLifecycleState;
+  audioActive: boolean;
+  diagnostics: SessionDiagnosticsState;
+}
+
 export interface TranscriptEntry {
   id: string;
   speaker: Speaker;
   /** Origin of the entry ("live" microphone/call audio vs "manual" typed prompt). */
   source?: InputSource;
+  /** Authoritative session ID & generation that produced this entry. */
+  sessionId?: string;
+  sessionGeneration?: number;
   text: string;
   ts: number;
   /** false while an utterance is still being refined (partial). */
@@ -461,6 +599,8 @@ export interface TranscriptEntry {
 
 /** One turn in the conversation history sent to the LLM. */
 export interface ConversationTurn {
+  /** Monotonic per-session turn sequence for incremental rolling-summary tracking. */
+  seq?: number;
   /** Normalized semantic turn role ("user" | "other" | "assistant"). */
   role?: ConversationRole;
   /** Backward-compatible speaker flag for spoken turns. */
@@ -472,6 +612,9 @@ export interface ConversationTurn {
 
 export interface LlmRequest {
   requestId: string;
+  /** Authoritative session identity & monotonic generation for stale-request cancellation. */
+  sessionId?: string;
+  sessionGeneration?: number;
   /** Recent chronological conversation history (oldest first), excluding the current focus turn. */
   history: ConversationTurn[];
   /** The current utterance or question to answer. */
@@ -486,6 +629,10 @@ export interface LlmRequest {
   shorter?: boolean;
   /** Prior Eave answer being shortened or referenced (not treated as an instruction) on regenerate. */
   previousAnswer?: string;
+  /** Temporary, current-session-only focus or instructions (never persisted to UserProfile). */
+  sessionContext?: SessionContext;
+  /** Session-scoped rolling summary covering earlier turns (historical context only). */
+  rollingSummary?: RollingConversationSummary;
 }
 
 export type LlmMessageRole = "user" | "assistant";

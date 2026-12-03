@@ -1,6 +1,7 @@
 import type { OverlaySyncPayload } from "./ipc";
 import type {
   BenchmarkRequest,
+  CommunicationStylePreference,
   ConversationRole,
   InputSource,
   LlmConversation,
@@ -8,9 +9,22 @@ import type {
   LlmProviderId,
   LlmRequest,
   LlmRequestAction,
+  PersonaId,
+  RollingConversationSummary,
+  RollingSummaryRequest,
+  SessionContext,
+  SessionLifecycleState,
   SettingsPatch,
   SttTranscribeRequest,
 } from "./types";
+import {
+  looksLikeSecretValue,
+  PROFILE_FIELD_LIMITS,
+  PROFILE_TOTAL_MAX_CHARS,
+  SESSION_CONTEXT_LIMITS,
+  VALID_COMMUNICATION_STYLES,
+} from "./profile";
+import { SUMMARY_MAX_BATCH_TURNS, validateRollingSummary } from "./summary";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -24,6 +38,8 @@ const ALLOWED_SETTINGS_TOP_KEYS = new Set([
   "llm",
   "endpoints",
   "context",
+  "profile",
+  "profileSchemaVersion",
   "behavior",
   "overlay",
   "capture",
@@ -136,6 +152,12 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
     else out.privacySchemaVersion = Math.trunc(v);
   }
 
+  if (out.profileSchemaVersion !== undefined) {
+    const v = clampFinite(out.profileSchemaVersion, 0, 1000);
+    if (v === undefined) delete out.profileSchemaVersion;
+    else out.profileSchemaVersion = Math.trunc(v);
+  }
+
   if (out.stt !== undefined) {
     if (!isPlainObject(out.stt)) {
       delete out.stt;
@@ -215,6 +237,49 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
         next.persona = out.context.persona;
       }
       out.context = next;
+    }
+  }
+
+  if (out.profile !== undefined) {
+    if (!isPlainObject(out.profile)) {
+      delete out.profile;
+    } else {
+      const next: Record<string, unknown> = {};
+      let combinedChars = 0;
+      const textFields = [
+        "role",
+        "background",
+        "skills",
+        "ongoingContext",
+        "notes",
+      ] as const;
+      for (const field of textFields) {
+        const rawVal = out.profile[field];
+        if (typeof rawVal === "string" && looksLikeSecretValue(rawVal)) {
+          throw new Error("Profile fields cannot contain API keys or credentials.");
+        }
+        const bounded = asBoundedString(rawVal, PROFILE_FIELD_LIMITS[field]);
+        if (bounded !== undefined) {
+          const trimmed = bounded.trim();
+          next[field] = trimmed;
+          combinedChars += trimmed.length;
+        }
+      }
+      if (combinedChars > PROFILE_TOTAL_MAX_CHARS) {
+        throw new Error("Profile exceeds maximum allowed total length.");
+      }
+      const styleVal = out.profile.communicationStyle;
+      if (
+        typeof styleVal === "string" &&
+        VALID_COMMUNICATION_STYLES.has(styleVal as CommunicationStylePreference)
+      ) {
+        next.communicationStyle = styleVal;
+      }
+      if (Object.keys(next).length > 0) {
+        out.profile = next;
+      } else {
+        delete out.profile;
+      }
     }
   }
 
@@ -377,11 +442,47 @@ export function validateBenchmarkRequest(input: unknown): BenchmarkRequest | nul
   return models ? { providers, models } : { providers };
 }
 
+export function validateSessionGeneration(input: unknown): number | null {
+  if (
+    typeof input !== "number" ||
+    !Number.isFinite(input) ||
+    !Number.isInteger(input) ||
+    input < 0 ||
+    input > 1_000_000_000
+  ) {
+    return null;
+  }
+  return input;
+}
+
+const VALID_SESSION_STATES = new Set<SessionLifecycleState>([
+  "idle",
+  "starting",
+  "active",
+  "stopping",
+  "ended",
+]);
+
 export function validateLlmRequest(input: unknown): LlmRequest | null {
   if (!isPlainObject(input)) return null;
   if (typeof input.requestId !== "string") return null;
   const requestId = input.requestId.trim();
   if (!requestId || requestId.length > 128) return null;
+
+  let sessionId: string | undefined;
+  if (input.sessionId !== undefined) {
+    if (typeof input.sessionId !== "string") return null;
+    const trimmedSessionId = input.sessionId.trim();
+    if (!trimmedSessionId || trimmedSessionId.length > 128) return null;
+    sessionId = trimmedSessionId;
+  }
+
+  let sessionGeneration: number | undefined;
+  if (input.sessionGeneration !== undefined) {
+    const validGen = validateSessionGeneration(input.sessionGeneration);
+    if (validGen === null) return null;
+    sessionGeneration = validGen;
+  }
 
   if (typeof input.focus !== "string") return null;
   const focus = input.focus;
@@ -417,10 +518,24 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
       validatedSource = item.source;
     }
 
+    let validatedSeq: number | undefined;
+    if (item.seq !== undefined) {
+      if (
+        typeof item.seq !== "number" ||
+        !Number.isInteger(item.seq) ||
+        item.seq < 1 ||
+        item.seq > 100_000
+      ) {
+        return null;
+      }
+      validatedSeq = item.seq;
+    }
+
     const role: ConversationRole =
       validatedRole ?? (validatedSpeaker === "you" ? "user" : "other");
 
     history.push({
+      ...(validatedSeq !== undefined ? { seq: validatedSeq } : {}),
       role,
       ...(validatedSpeaker !== undefined ? { speaker: validatedSpeaker } : {}),
       ...(validatedSource !== undefined ? { source: validatedSource } : {}),
@@ -458,7 +573,43 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     previousAnswer = input.previousAnswer;
   }
 
-  let totalConversationChars = focus.length + (previousAnswer?.length ?? 0);
+  let sessionContext: SessionContext | undefined;
+  if (input.sessionContext !== undefined) {
+    if (!isPlainObject(input.sessionContext)) return null;
+    const rawFocus = input.sessionContext.focus;
+    const rawInstructions = input.sessionContext.instructions;
+    if (
+      rawFocus !== undefined &&
+      (typeof rawFocus !== "string" || rawFocus.length > SESSION_CONTEXT_LIMITS.focus)
+    ) {
+      return null;
+    }
+    if (
+      rawInstructions !== undefined &&
+      (typeof rawInstructions !== "string" ||
+        rawInstructions.length > SESSION_CONTEXT_LIMITS.instructions)
+    ) {
+      return null;
+    }
+    const focusText = typeof rawFocus === "string" ? rawFocus.trim() : "";
+    const instructionsText = typeof rawInstructions === "string" ? rawInstructions.trim() : "";
+    if (focusText || instructionsText) {
+      sessionContext = { focus: focusText, instructions: instructionsText };
+    }
+  }
+
+  let rollingSummary: RollingConversationSummary | undefined;
+  if (input.rollingSummary !== undefined) {
+    const validSummary = validateRollingSummary(input.rollingSummary);
+    if (!validSummary) return null;
+    if (sessionId && validSummary.sessionId !== sessionId) return null;
+    rollingSummary = validSummary;
+  }
+
+  let totalConversationChars =
+    focus.length +
+    (previousAnswer?.length ?? 0) +
+    (sessionContext ? sessionContext.focus.length + sessionContext.instructions.length : 0);
   for (const item of history) {
     totalConversationChars += item.text.length;
     if (totalConversationChars > MAX_LLM_TOTAL_CONVERSATION_CHARS) {
@@ -468,6 +619,8 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
 
   return {
     requestId,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
     history,
     focus,
     ...(focusRole !== undefined ? { focusRole } : {}),
@@ -475,6 +628,117 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     ...(action !== undefined ? { action } : {}),
     ...(input.shorter !== undefined ? { shorter: input.shorter } : {}),
     ...(previousAnswer !== undefined ? { previousAnswer } : {}),
+    ...(sessionContext !== undefined ? { sessionContext } : {}),
+    ...(rollingSummary !== undefined ? { rollingSummary } : {}),
+  };
+}
+
+export function validateRollingSummaryRequest(input: unknown): RollingSummaryRequest | null {
+  if (!isPlainObject(input)) return null;
+  if (typeof input.requestId !== "string") return null;
+  const requestId = input.requestId.trim();
+  if (!requestId || requestId.length > 128) return null;
+
+  if (typeof input.sessionId !== "string") return null;
+  const sessionId = input.sessionId.trim();
+  if (!sessionId || sessionId.length > 128) return null;
+
+  const sessionGeneration = validateSessionGeneration(input.sessionGeneration);
+  if (sessionGeneration === null) return null;
+
+  if (
+    typeof input.summaryVersion !== "number" ||
+    !Number.isInteger(input.summaryVersion) ||
+    input.summaryVersion < 1 ||
+    input.summaryVersion > 1_000_000
+  ) {
+    return null;
+  }
+
+  const VALID_PERSONAS = new Set<PersonaId>([
+    "interview",
+    "meeting",
+    "sales",
+    "coding",
+    "lecture",
+    "custom",
+  ]);
+  if (typeof input.persona !== "string" || !VALID_PERSONAS.has(input.persona as PersonaId)) {
+    return null;
+  }
+  const persona = input.persona as PersonaId;
+
+  let existingSummary: RollingConversationSummary | null = null;
+  if (input.existingSummary !== null && input.existingSummary !== undefined) {
+    const validExisting = validateRollingSummary(input.existingSummary);
+    if (!validExisting || validExisting.sessionId !== sessionId) return null;
+    existingSummary = validExisting;
+  }
+
+  if (
+    typeof input.fromTurnSeq !== "number" ||
+    !Number.isInteger(input.fromTurnSeq) ||
+    input.fromTurnSeq < 1 ||
+    typeof input.toTurnSeq !== "number" ||
+    !Number.isInteger(input.toTurnSeq) ||
+    input.toTurnSeq < input.fromTurnSeq ||
+    input.toTurnSeq > 100_000
+  ) {
+    return null;
+  }
+
+  if (
+    !Array.isArray(input.turnsToSummarize) ||
+    input.turnsToSummarize.length === 0 ||
+    input.turnsToSummarize.length > SUMMARY_MAX_BATCH_TURNS
+  ) {
+    return null;
+  }
+
+  let totalChars = 0;
+  const turns: RollingSummaryRequest["turnsToSummarize"] = [];
+  for (const item of input.turnsToSummarize) {
+    if (!isPlainObject(item) || typeof item.text !== "string") return null;
+    const text = item.text.trim();
+    if (!text || text.length > 16_000) return null;
+    totalChars += text.length;
+    if (totalChars > 32_000) return null;
+
+    let role: ConversationRole | undefined;
+    if (item.role === "user" || item.role === "other" || item.role === "assistant") {
+      role = item.role;
+    } else if (item.speaker === "you") {
+      role = "user";
+    } else if (item.speaker === "them") {
+      role = "other";
+    } else {
+      return null;
+    }
+
+    const seq =
+      typeof item.seq === "number" && Number.isInteger(item.seq) && item.seq >= 1
+        ? item.seq
+        : undefined;
+
+    turns.push({
+      ...(seq !== undefined ? { seq } : {}),
+      role,
+      ...(item.speaker === "you" || item.speaker === "them" ? { speaker: item.speaker } : {}),
+      ...(item.source === "live" || item.source === "manual" ? { source: item.source } : {}),
+      text,
+    });
+  }
+
+  return {
+    requestId,
+    sessionId,
+    sessionGeneration,
+    summaryVersion: input.summaryVersion,
+    persona,
+    existingSummary,
+    turnsToSummarize: turns,
+    fromTurnSeq: input.fromTurnSeq,
+    toTurnSeq: input.toTurnSeq,
   };
 }
 
@@ -567,6 +831,35 @@ export function validateOverlaySyncPayload(input: unknown): OverlaySyncPayload |
     }
   }
 
+  let sessionId: string | null | undefined;
+  if (input.sessionId !== undefined) {
+    if (input.sessionId === null) {
+      sessionId = null;
+    } else if (typeof input.sessionId === "string" && input.sessionId.length <= 128) {
+      sessionId = input.sessionId;
+    } else {
+      return null;
+    }
+  }
+
+  let sessionGeneration: number | undefined;
+  if (input.sessionGeneration !== undefined) {
+    const validGen = validateSessionGeneration(input.sessionGeneration);
+    if (validGen === null) return null;
+    sessionGeneration = validGen;
+  }
+
+  let sessionState: SessionLifecycleState | undefined;
+  if (input.sessionState !== undefined) {
+    if (
+      typeof input.sessionState !== "string" ||
+      !VALID_SESSION_STATES.has(input.sessionState as SessionLifecycleState)
+    ) {
+      return null;
+    }
+    sessionState = input.sessionState as SessionLifecycleState;
+  }
+
   return {
     listening: input.listening,
     transcribing: input.transcribing,
@@ -578,6 +871,9 @@ export function validateOverlaySyncPayload(input: unknown): OverlaySyncPayload |
     provider: input.provider.slice(0, 200),
     persona: input.persona.slice(0, 200),
     ...(previousAnswers !== undefined ? { previousAnswers } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
+    ...(sessionState !== undefined ? { sessionState } : {}),
   };
 }
 

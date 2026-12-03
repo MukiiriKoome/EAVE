@@ -6,7 +6,7 @@ import {
   globalShortcut,
   powerMonitor,
 } from "electron";
-import { registerIpc } from "./ipc";
+import { abortAllActiveLlmStreams, registerIpc } from "./ipc";
 import {
   createControlWindow,
   createOverlayWindow,
@@ -197,6 +197,7 @@ if (!gotLock) {
   });
 
   app.on("will-quit", () => {
+    abortAllActiveLlmStreams();
     powerMonitor.removeListener("resume", onPowerResumeOrUnlock);
     powerMonitor.removeListener("unlock-screen", onPowerResumeOrUnlock);
     globalShortcut.unregisterAll();

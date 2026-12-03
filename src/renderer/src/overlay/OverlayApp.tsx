@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { APP_NAME } from "@shared/branding";
 import type { OverlaySyncPayload } from "@shared/ipc";
+import { shouldAcceptOverlaySync } from "@shared/sessionSync";
 import type { RendererSettings } from "@shared/types";
 import { sanitizeErrorText } from "@shared/feedback";
 import { copyTextToClipboard } from "../lib/clipboard";
@@ -62,11 +63,25 @@ export function OverlayApp(): JSX.Element {
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const dragPointerId = useRef<number | null>(null);
+  const lastGenerationRef = useRef(0);
 
   useApplyTheme(settings?.appearance?.theme);
 
   useEffect(() => {
-    const off = window.keet.overlay.onSync(setState);
+    const off = window.keet.overlay.onSync((incoming) => {
+      if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current)) {
+        return;
+      }
+      const nextGen = incoming.sessionGeneration ?? lastGenerationRef.current;
+      const sessionChanged = nextGen > lastGenerationRef.current;
+      lastGenerationRef.current = nextGen;
+      if (sessionChanged || incoming.sessionState === "ended") {
+        setHistoryOpen(false);
+        setExpandedPrevId(null);
+        setShowJumpLatest(false);
+      }
+      setState(incoming);
+    });
     window.keet.overlay.requestSync();
     return off;
   }, []);

@@ -63,6 +63,18 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
   const omittedMessageCount = nonNegativeIntOrUndefined(raw.omittedMessageCount);
   const historyReduced = typeof raw.historyReduced === "boolean" ? raw.historyReduced : undefined;
   const budgetRetries = nonNegativeIntOrUndefined(raw.budgetRetries);
+  const profilePresent = typeof raw.profilePresent === "boolean" ? raw.profilePresent : undefined;
+  const profileFieldCount = nonNegativeIntOrUndefined(raw.profileFieldCount);
+  const profileIncluded = typeof raw.profileIncluded === "boolean" ? raw.profileIncluded : undefined;
+  const estimatedProfileTokens = finiteOrNull(raw.estimatedProfileTokens);
+  const profileReducedOrOmitted =
+    typeof raw.profileReducedOrOmitted === "boolean" ? raw.profileReducedOrOmitted : undefined;
+  const summaryPresent = typeof raw.summaryPresent === "boolean" ? raw.summaryPresent : undefined;
+  const summaryIncluded = typeof raw.summaryIncluded === "boolean" ? raw.summaryIncluded : undefined;
+  const summaryCoveredTurns = nonNegativeIntOrUndefined(raw.summaryCoveredTurns);
+  const estimatedSummaryTokens = finiteOrNull(raw.estimatedSummaryTokens);
+  const summaryReducedOrOmitted =
+    typeof raw.summaryReducedOrOmitted === "boolean" ? raw.summaryReducedOrOmitted : undefined;
 
   return {
     id: String(raw.id).slice(0, 128),
@@ -90,6 +102,16 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
     ...(omittedMessageCount !== undefined ? { omittedMessageCount } : {}),
     ...(historyReduced !== undefined ? { historyReduced } : {}),
     ...(budgetRetries !== undefined ? { budgetRetries } : {}),
+    ...(profilePresent !== undefined ? { profilePresent } : {}),
+    ...(profileFieldCount !== undefined ? { profileFieldCount } : {}),
+    ...(profileIncluded !== undefined ? { profileIncluded } : {}),
+    ...(estimatedProfileTokens !== null ? { estimatedProfileTokens } : {}),
+    ...(profileReducedOrOmitted !== undefined ? { profileReducedOrOmitted } : {}),
+    ...(summaryPresent !== undefined ? { summaryPresent } : {}),
+    ...(summaryIncluded !== undefined ? { summaryIncluded } : {}),
+    ...(summaryCoveredTurns !== undefined ? { summaryCoveredTurns } : {}),
+    ...(estimatedSummaryTokens !== null ? { estimatedSummaryTokens } : {}),
+    ...(summaryReducedOrOmitted !== undefined ? { summaryReducedOrOmitted } : {}),
   };
 }
 

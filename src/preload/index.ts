@@ -12,6 +12,8 @@ import type {
   PrivacyRuntimeStatus,
   DiagnosticsSnapshot,
   BenchmarkRequest,
+  RollingSummaryRequest,
+  RollingSummaryResult,
 } from "@shared/types";
 import type { KeetApi } from "@shared/api";
 
@@ -36,6 +38,10 @@ const api: KeetApi = {
   llm: {
     start: (req: LlmRequest) => ipcRenderer.send(IPC.llmStart, req),
     cancel: (requestId: string) => ipcRenderer.send(IPC.llmCancel, requestId),
+    invalidateSession: (sessionGeneration: number) =>
+      ipcRenderer.send(IPC.llmInvalidateSession, sessionGeneration),
+    summarize: (req: RollingSummaryRequest): Promise<RollingSummaryResult> =>
+      ipcRenderer.invoke(IPC.llmSummarize, req),
     test: (provider?: LlmProviderId, model?: string) =>
       ipcRenderer.invoke(IPC.llmTest, provider, model),
     listModels: (provider: LlmProviderId, forceRefresh?: boolean) =>

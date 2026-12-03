@@ -1,5 +1,18 @@
 import { create } from "zustand";
-import type { InputSource, RendererSettings, Speaker, TranscriptEntry } from "@shared/types";
+import type {
+  InputSource,
+  RendererSettings,
+  RollingConversationSummary,
+  RollingSummaryStatus,
+  SessionContext,
+  SessionDiagnosticsState,
+  SessionLifecycleState,
+  SessionSnapshot,
+  Speaker,
+  TranscriptEntry,
+} from "@shared/types";
+import { createEmptySessionContext, normalizeSessionContext } from "../../shared/profile";
+import { createInitialSessionDiagnostics } from "./lib/pipeline";
 
 export type CheckStatus = "not-configured" | "checking" | "ready" | "needs-attention";
 
@@ -13,6 +26,7 @@ export interface SourceCheckState {
 
 export interface AnswerEntry {
   id: string;
+  sessionId?: string | null;
   question: string;
   text: string;
   providerLabel: string;
@@ -24,6 +38,8 @@ export interface AnswerEntry {
 }
 
 export interface AnswerStartMeta {
+  sessionId?: string | null;
+  sessionGeneration?: number;
   question?: string;
   providerLabel?: string;
   shorter?: boolean;
@@ -50,6 +66,13 @@ const INITIAL_SYSTEM_CHECK: SourceCheckState = {
 
 interface KeetState {
   settings: RendererSettings | null;
+  sessionId: string | null;
+  sessionGeneration: number;
+  sessionState: SessionLifecycleState;
+  sessionDiagnostics: SessionDiagnosticsState;
+  sessionContext: SessionContext;
+  rollingSummary: RollingConversationSummary | null;
+  rollingSummaryStatus: RollingSummaryStatus;
   listening: boolean;
   transcribing: boolean;
   status: string;
@@ -62,6 +85,7 @@ interface KeetState {
   /** Latest (active or most recent completed) answer text. */
   answer: string;
   answering: boolean;
+  activeAnswerSessionId: string | null;
   activeQuestion: string;
   activeProviderLabel: string;
   activeShorter: boolean;
@@ -73,6 +97,13 @@ interface KeetState {
   previousAnswers: AnswerEntry[];
 
   setSettings: (s: RendererSettings) => void;
+  syncSession: (snap: SessionSnapshot) => void;
+  setSessionContext: (patch: Partial<SessionContext>) => void;
+  clearSessionContext: () => void;
+  setRollingSummary: (
+    summary: RollingConversationSummary | null,
+    status: RollingSummaryStatus,
+  ) => void;
   setListening: (v: boolean) => void;
   setTranscribing: (v: boolean) => void;
   setStatus: (s: string) => void;
@@ -83,13 +114,20 @@ interface KeetState {
   addTranscript: (e: TranscriptEntry) => void;
   clearConversation: () => void;
   startAnswer: (meta?: AnswerStartMeta) => void;
-  appendAnswer: (delta: string) => void;
-  endAnswer: () => void;
+  appendAnswer: (delta: string, sessionGeneration?: number) => void;
+  endAnswer: (sessionGeneration?: number) => void;
   setAnswer: (text: string) => void;
 }
 
 export const useStore = create<KeetState>()((set) => ({
   settings: null,
+  sessionId: null,
+  sessionGeneration: 0,
+  sessionState: "idle",
+  sessionDiagnostics: createInitialSessionDiagnostics(),
+  sessionContext: createEmptySessionContext(),
+  rollingSummary: null,
+  rollingSummaryStatus: "idle",
   listening: false,
   transcribing: false,
   status: "Ready when you are.",
@@ -101,6 +139,7 @@ export const useStore = create<KeetState>()((set) => ({
   transcript: [],
   answer: "",
   answering: false,
+  activeAnswerSessionId: null,
   activeQuestion: "",
   activeProviderLabel: "",
   activeShorter: false,
@@ -111,6 +150,56 @@ export const useStore = create<KeetState>()((set) => ({
   previousAnswers: [],
 
   setSettings: (s) => set({ settings: s }),
+  syncSession: (snap) =>
+    set((st) => {
+      if (snap.sessionGeneration < st.sessionGeneration) return st;
+      const shouldResetTransient =
+        snap.state === "ended" ||
+        (snap.sessionId !== null && st.sessionId !== null && snap.sessionId !== st.sessionId) ||
+        (snap.state === "starting" && st.sessionState !== "starting");
+
+      return {
+        sessionId: snap.sessionId,
+        sessionGeneration: snap.sessionGeneration,
+        sessionState: snap.state,
+        sessionDiagnostics: snap.diagnostics,
+        listening: snap.audioActive,
+        ...(shouldResetTransient
+          ? {
+              transcript: [],
+              answer: "",
+              answering: false,
+              activeAnswerSessionId: snap.sessionId,
+              activeQuestion: "",
+              activeProviderLabel: "",
+              activeShorter: false,
+              activeFocusRole: "other" as const,
+              activeFocusSource: "live" as const,
+              answerStartedAt: null,
+              answerDurationMs: null,
+              previousAnswers: [],
+              sessionContext: createEmptySessionContext(),
+              rollingSummary: null,
+              rollingSummaryStatus: "idle" as const,
+              transcribing: false,
+              error: null,
+              micLevel: 0,
+              systemLevel: 0,
+            }
+          : {}),
+      };
+    }),
+  setSessionContext: (patch) =>
+    set((st) => ({
+      sessionContext: normalizeSessionContext({ ...st.sessionContext, ...patch }),
+    })),
+  clearSessionContext: () => set({ sessionContext: createEmptySessionContext() }),
+  setRollingSummary: (summary, status) =>
+    set((st) => {
+      if (summary && st.sessionId && summary.sessionId !== st.sessionId) return st;
+      if (summary && summary.sessionGeneration < st.sessionGeneration) return st;
+      return { rollingSummary: summary, rollingSummaryStatus: status };
+    }),
   setListening: (v) => set({ listening: v }),
   setTranscribing: (v) => set({ transcribing: v }),
   setStatus: (s) => set({ status: s }),
@@ -119,12 +208,22 @@ export const useStore = create<KeetState>()((set) => ({
     set(speaker === "you" ? { micLevel: level } : { systemLevel: level }),
   setMicCheck: (patch) => set((st) => ({ micCheck: { ...st.micCheck, ...patch } })),
   setSystemCheck: (patch) => set((st) => ({ systemCheck: { ...st.systemCheck, ...patch } })),
-  addTranscript: (e) => set((st) => ({ transcript: [...st.transcript, e].slice(-200) })),
+  addTranscript: (e) =>
+    set((st) => {
+      if (
+        e.sessionGeneration !== undefined &&
+        e.sessionGeneration < st.sessionGeneration
+      ) {
+        return st;
+      }
+      return { transcript: [...st.transcript, e].slice(-200) };
+    }),
   clearConversation: () =>
     set({
       transcript: [],
       answer: "",
       answering: false,
+      activeAnswerSessionId: null,
       activeQuestion: "",
       activeProviderLabel: "",
       activeShorter: false,
@@ -133,11 +232,20 @@ export const useStore = create<KeetState>()((set) => ({
       answerStartedAt: null,
       answerDurationMs: null,
       previousAnswers: [],
+      sessionContext: createEmptySessionContext(),
+      rollingSummary: null,
+      rollingSummaryStatus: "idle",
       transcribing: false,
       error: null,
     }),
   startAnswer: (meta) =>
     set((st) => {
+      if (
+        meta?.sessionGeneration !== undefined &&
+        meta.sessionGeneration < st.sessionGeneration
+      ) {
+        return st;
+      }
       const nextQuestion = meta?.question ?? st.activeQuestion;
       // Do not archive the current draft as an ordinary completed turn when
       // regenerating or shortening the currently active question.
@@ -150,6 +258,7 @@ export const useStore = create<KeetState>()((set) => ({
           ? [
               {
                 id: crypto.randomUUID(),
+                sessionId: st.activeAnswerSessionId ?? st.sessionId,
                 question: st.activeQuestion,
                 text: st.answer,
                 providerLabel: st.activeProviderLabel,
@@ -171,6 +280,7 @@ export const useStore = create<KeetState>()((set) => ({
         previousAnswers: archived,
         answer: "",
         answering: true,
+        activeAnswerSessionId: meta?.sessionId ?? st.sessionId,
         activeQuestion: nextQuestion,
         activeProviderLabel: meta?.providerLabel ?? st.activeProviderLabel,
         activeShorter: Boolean(meta?.shorter),
@@ -181,14 +291,25 @@ export const useStore = create<KeetState>()((set) => ({
         error: null,
       };
     }),
-  appendAnswer: (delta) => set((st) => ({ answer: st.answer + delta })),
-  endAnswer: () =>
-    set((st) => ({
-      answering: false,
-      answerDurationMs:
-        st.answerStartedAt && st.answer.length > 0
-          ? Math.max(100, Date.now() - st.answerStartedAt)
-          : null,
-    })),
+  appendAnswer: (delta, sessionGeneration) =>
+    set((st) => {
+      if (sessionGeneration !== undefined && sessionGeneration !== st.sessionGeneration) {
+        return st;
+      }
+      return { answer: st.answer + delta };
+    }),
+  endAnswer: (sessionGeneration) =>
+    set((st) => {
+      if (sessionGeneration !== undefined && sessionGeneration !== st.sessionGeneration) {
+        return st;
+      }
+      return {
+        answering: false,
+        answerDurationMs:
+          st.answerStartedAt && st.answer.length > 0
+            ? Math.max(100, Date.now() - st.answerStartedAt)
+            : null,
+      };
+    }),
   setAnswer: (text) => set({ answer: text }),
 }));

@@ -1,4 +1,4 @@
-import type { LlmRequest } from "@shared/types";
+import type { LlmRequest, RollingSummaryRequest, RollingSummaryResult } from "@shared/types";
 
 export interface AnswerHandlers {
   onToken: (delta: string) => void;
@@ -27,4 +27,9 @@ export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
     offToken();
     offEnd();
   };
+}
+
+/** Requests a bounded, incremental session rolling summary from main-process LLM service. */
+export function requestSummary(req: RollingSummaryRequest): Promise<RollingSummaryResult> {
+  return window.keet.llm.summarize(req);
 }

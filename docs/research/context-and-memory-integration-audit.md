@@ -602,5 +602,40 @@ Phase 3 introduced pre-flight context budgeting and intelligent history reductio
 - **Live runtime verification pending:** Real token usage calibration and provider error responses across live API endpoints / Ollama require manual end-to-end tests with credentials (`CTX-014`).
 - **Deferred to Phases 4–6:** Session lifecycle isolation (Phase 4), profile vs ephemeral session context separation (Phase 5), and optional rolling session summarization (Phase 6).
 
+---
+
+## 17. Phase 4 Status Summary (Session Lifecycle & Conversation Isolation)
+
+Phase 4 has been implemented on top of Phases 1–3; detailed architecture and verification notes are documented in [phase4-session-lifecycle-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-implementation.md).
+
+- **Explicit lifecycle state machine (`idle -> starting -> active -> stopping -> ended`):** Enforced in `Pipeline` (`src/renderer/src/lib/pipeline.ts`) with UUID `sessionId`, monotonic `sessionGeneration`, idempotent start/stop handling, failed-start cleanup to `ended`, and explicit pause/resume vs end/new-session separation.
+- **Cross-layer isolation & race protection:** Added `sessionId`/`sessionGeneration` checks across `Pipeline`, `useStore`, `IPC.llmInvalidateSession`, `main/ipc.ts` (`senderSessionGeneration`, `latestOverlayGeneration`), `executeWithContextBudgetRetry` (`isSessionValid`), `shouldAcceptOverlaySync` (`src/shared/sessionSync.ts`), and `OverlayApp` (plus `sourceSessionId` matching on `Shorter`/`Regenerate`).
+- **Resource & shutdown hygiene:** Added `stopping` guards and buffer clearing to `AudioEngine`, worker termination on `app-shutdown`, `abortAllActiveLlmStreams()` on Electron `will-quit`, and bounded secret-free `SessionDiagnosticsState` (max 20 transitions).
+- **Automated verification:** 46 / 46 tests in `tests/core.test.ts` passed (mocked transport/audio harnesses); live Electron + audio hardware + real API end-to-end verification remains manual; Phases 5 and 6 remain deferred.
+
+---
+
+## 18. Phase 5 Status Summary (Persistent Profile vs Session Context)
+
+Phase 5 has been implemented on top of Phases 1–4; detailed schema, security, prompt, and UI notes are documented in [phase5-persistent-profile-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase5-persistent-profile-implementation.md).
+
+- **Persistent profile model & migration (`src/shared/profile.ts`, `src/main/settings.ts`):** Added validated local `UserProfile` (`role`, `background`, `skills`, `ongoingContext`, `communicationStyle`, `notes`) with bounded field/total limits (`12,000` chars), secret detection, malformed-input recovery, and idempotent v1 migration from legacy `context.role`/`context.resume`.
+- **Ephemeral session context (`SessionContext`, `Pipeline`, `useStore`):** Added in-memory `focus` + `instructions` per active session that clear on session end/new-session/restart while surviving pause/resume and never mutating persistent profile fields.
+- **Mode filtering, deduplication, budget & overlay isolation:** Mode-filtered profile blocks via `selectProfileForMode` (`src/shared/contextModes.ts`), prioritized session context before optional profile in `buildConversationWithSegments()`, deduplicated migrated legacy fields, enforced Phase 3 budget clamping with content-free telemetry (`profilePresent`, `profileFieldCount`, `profileIncluded`, `estimatedProfileTokens`, `profileReducedOrOmitted`), blocked secret leaks in `sanitizeSettingsPatch()`, and stripped persistent profile/context from overlay `IPC.settingsGet`/`settingsChanged` payloads (`stripProfileForOverlay`).
+- **Settings UI (`src/renderer/src/control/SettingsPanel.tsx`):** Added explicit **Persistent profile** save/discard/clear controls alongside **Current session context (Temporary)** controls without promoting transcripts or answers into persistent storage.
+- **Deferred:** Phase 6 (optional lightweight rolling session summarization) remains intentionally unstarted.
+
+---
+
+## 19. Phase 6 Status Summary (Rolling Conversation Summaries)
+
+Phase 6 has been implemented on top of Phases 1–5; detailed architecture, safeguards, and verification notes are documented in [phase6-rolling-summary-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase6-rolling-summary-implementation.md).
+
+- **Session-scoped summary model (`src/shared/summary.ts`, `src/shared/types.ts`):** Added validated `RollingConversationSummary` (`schemaVersion: 1`) with structured attributed sections (`objective`, `establishedFacts`, `decisions`, `openQuestions`, `constraints`, `importantEntities`, `nextSteps`), strict bounds, and secret filtering (`looksLikeSecretValue`), paired with monotonic `ConversationTurn.seq` tracking.
+- **Incremental non-recursive generation (`src/main/llm/summarizer.ts`, `src/main/llm/index.ts`, `src/main/ipc.ts`):** Runs asynchronously after completed answers via `IPC.llmSummarize` (`activeSummaries` map isolated from `activeLlm`) whenever `>= 4` unsummarized turns (or `>= 2` turns totaling `>= 2,400` chars) sit older than the verbatim trailing `6`-turn recent window, reusing all 7 provider adapters with configured active credentials.
+- **Prompt, mode & token-budget integration (`src/main/llm/prompt.ts`, `src/main/llm/budget.ts`, `src/shared/contextModes.ts`):** Mode-filters summary sections via `selectSummaryForMode`, frames summary content strictly as non-overriding historical context, deduplicates covered turns by `seq`, and protects essential rules, current question, recent turns, and output reserve under budget constraints.
+- **Lifecycle, failure safety & privacy (`Pipeline`, `useStore`, `LivePanel.tsx`, `src/shared/diagnostics.ts`):** Preserves summaries across pause/resume and profile edits; clears on end/new/clear session; rejects stale/overlapping jobs; retains last valid summary with cooldown on errors/timeouts; exposes subtle progressive disclosure in `LivePanel`; never leaks summary text into `OverlaySyncPayload` or `diagnostics.json` (`summaryPresent`, `summaryIncluded`, `summaryCoveredTurns`, `estimatedSummaryTokens`, `summaryReducedOrOmitted`).
+- **Scope boundary:** Phase 7 has not been started; no cross-session memory, vector store, or cloud persistence exists.
+
 
 

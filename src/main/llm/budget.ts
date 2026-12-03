@@ -26,6 +26,7 @@ export interface TokenEstimate {
 export interface SystemContextBlock {
   key: string;
   content: string;
+  category?: "session" | "profile" | "summary" | "context";
 }
 
 export interface ContextBudgetInput {
@@ -59,6 +60,12 @@ export interface ContextBudgetSuccess {
   historyReduced: boolean;
   truncatedSections: string[];
   warnings: string[];
+  profileIncluded: boolean;
+  estimatedProfileTokens: number;
+  profileReducedOrOmitted: boolean;
+  summaryIncluded: boolean;
+  estimatedSummaryTokens: number;
+  summaryReducedOrOmitted: boolean;
 }
 
 export interface ContextBudgetFailure {
@@ -401,8 +408,8 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     .filter((m) => m.content.length > 0);
 
   const essentialText = (systemEssential ?? conversation.system).trim();
-  const contextBlocks = (systemContextBlocks ?? [])
-    .map((b) => ({ key: b.key, content: b.content.trim() }))
+  const contextBlocks: SystemContextBlock[] = (systemContextBlocks ?? [])
+    .map((b) => ({ key: b.key, content: b.content.trim(), category: b.category }))
     .filter((b) => b.content.length > 0);
 
   // Separate pinned trailing turns (current question, plus optional refinement pair) from reducible history
@@ -508,43 +515,91 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       : 0;
 
   let contextAllocationBudget = Math.max(0, remainingTokens - reservedForHistory);
+  const summaryBlockNeed = contextBlocks
+    .filter((b) => b.category === "summary")
+    .reduce((sum, b) => sum + estimateTextTokens(b.content).tokens + 2, 0);
+  const hasProfileAndSummary =
+    summaryBlockNeed > 0 && contextBlocks.some((b) => b.category === "profile");
+  let pendingSummaryReserve = hasProfileAndSummary
+    ? Math.min(summaryBlockNeed, Math.floor(contextAllocationBudget * 0.35))
+    : 0;
+
   const retainedContextStrings: string[] = [];
   let currentSysText = essentialText;
   let currentSysTokens = currentSysText ? estimateTextTokens(currentSysText).tokens : 0;
+  let profileIncluded = false;
+  let estimatedProfileTokens = 0;
+  let profileReducedOrOmitted = false;
+  let summaryIncluded = false;
+  let estimatedSummaryTokens = 0;
+  let summaryReducedOrOmitted = false;
 
   for (const block of contextBlocks) {
-    if (contextAllocationBudget <= 0) {
+    const isProfile = block.category === "profile";
+    const isSummary = block.category === "summary";
+    if (isSummary) {
+      pendingSummaryReserve = 0;
+    }
+    const availableForBlock = isProfile
+      ? Math.max(0, contextAllocationBudget - pendingSummaryReserve)
+      : contextAllocationBudget;
+    const blockLabel = isSummary
+      ? "conversation summary"
+      : block.key.replace(/^profile:|^session:|^summary:/, "");
+    if (availableForBlock <= 0) {
       truncatedSections.push(`context:${block.key}`);
-      warnings.push(`Omitted saved ${block.key} context to fit within model limits.`);
+      warnings.push(`Omitted saved ${blockLabel} context to fit within model limits.`);
+      if (isProfile) profileReducedOrOmitted = true;
+      if (isSummary) summaryReducedOrOmitted = true;
       continue;
     }
     const withFull = assembleSystemText(essentialText, [...retainedContextStrings, block.content]);
     const fullDelta = estimateTextTokens(withFull).tokens - currentSysTokens;
-    if (fullDelta <= contextAllocationBudget) {
+    if (fullDelta <= availableForBlock) {
       retainedContextStrings.push(block.content);
       currentSysText = withFull;
       currentSysTokens += fullDelta;
       contextAllocationBudget -= fullDelta;
       remainingTokens -= fullDelta;
-    } else if (contextAllocationBudget >= 48) {
+      if (isProfile) {
+        profileIncluded = true;
+        estimatedProfileTokens += Math.max(0, fullDelta);
+      }
+      if (isSummary) {
+        summaryIncluded = true;
+        estimatedSummaryTokens += Math.max(0, fullDelta);
+      }
+    } else if (availableForBlock >= 48) {
       // Leave small 2-token margin for "\n\n" join variance
-      const fitted = fitTextWithinTokens(block.content, Math.max(8, contextAllocationBudget - 2));
+      const fitted = fitTextWithinTokens(block.content, Math.max(8, availableForBlock - 2));
       if (fitted.text) {
         const withFitted = assembleSystemText(essentialText, [...retainedContextStrings, fitted.text]);
         const fittedDelta = estimateTextTokens(withFitted).tokens - currentSysTokens;
-        if (fittedDelta <= contextAllocationBudget) {
+        if (fittedDelta <= availableForBlock) {
           retainedContextStrings.push(fitted.text);
           currentSysText = withFitted;
           currentSysTokens += fittedDelta;
           contextAllocationBudget -= fittedDelta;
           remainingTokens -= fittedDelta;
+          if (isProfile) {
+            profileIncluded = true;
+            estimatedProfileTokens += Math.max(0, fittedDelta);
+          }
+          if (isSummary) {
+            summaryIncluded = true;
+            estimatedSummaryTokens += Math.max(0, fittedDelta);
+          }
         }
       }
       truncatedSections.push(`context:${block.key}`);
-      warnings.push(`Shortened saved ${block.key} context to stay within model limits.`);
+      warnings.push(`Shortened saved ${blockLabel} context to stay within model limits.`);
+      if (isProfile) profileReducedOrOmitted = true;
+      if (isSummary) summaryReducedOrOmitted = true;
     } else {
       truncatedSections.push(`context:${block.key}`);
-      warnings.push(`Omitted saved ${block.key} context to stay within model limits.`);
+      warnings.push(`Omitted saved ${blockLabel} context to stay within model limits.`);
+      if (isProfile) profileReducedOrOmitted = true;
+      if (isSummary) summaryReducedOrOmitted = true;
     }
   }
 
@@ -657,6 +712,12 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     historyReduced,
     truncatedSections,
     warnings,
+    profileIncluded,
+    estimatedProfileTokens,
+    profileReducedOrOmitted,
+    summaryIncluded,
+    estimatedSummaryTokens,
+    summaryReducedOrOmitted,
   };
 }
 
@@ -670,8 +731,13 @@ export async function executeWithContextBudgetRetry<T>(opts: {
   runAttempt: (budget: ContextBudgetSuccess, retryIndex: number) => Promise<T>;
   classifyError: (err: unknown) => LlmErrorCategory;
   hasStreamedOutput: () => boolean;
+  isSessionValid?: () => boolean;
   signal: AbortSignal;
 }): Promise<{ result: T; finalBudget: ContextBudgetSuccess; budgetRetries: number }> {
+  if (opts.signal.aborted || (opts.isSessionValid && !opts.isSessionValid())) {
+    throw new DOMException("Session invalidated", "AbortError");
+  }
+
   const firstBudget = budgetConversation(opts.initialInput);
   if (!firstBudget.ok) {
     throw new ContextBudgetError(firstBudget);
@@ -683,6 +749,7 @@ export async function executeWithContextBudgetRetry<T>(opts: {
   } catch (err) {
     if (
       opts.signal.aborted ||
+      (opts.isSessionValid && !opts.isSessionValid()) ||
       opts.hasStreamedOutput() ||
       opts.classifyError(err) !== "context-length"
     ) {
@@ -703,6 +770,10 @@ export async function executeWithContextBudgetRetry<T>(opts: {
       fallbackContextWindow: nextFallbackWindow,
       historyBudgetScale: retryScale,
     });
+
+    if (opts.signal.aborted || (opts.isSessionValid && !opts.isSessionValid())) {
+      throw err;
+    }
 
     if (!retryBudget.ok || retryBudget.estimatedInputTokens >= firstBudget.estimatedInputTokens) {
       // Try one final zero-history reduction if retry still didn't shrink enough

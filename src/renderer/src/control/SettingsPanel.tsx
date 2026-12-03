@@ -1,7 +1,20 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { APP_NAME, APP_TAGLINE } from "@shared/branding";
-import { formatAllowedContextSummary } from "@shared/contextModes";
+import {
+  formatAllowedContextSummary,
+  formatAllowedProfileSummary,
+} from "@shared/contextModes";
+import {
+  COMMUNICATION_STYLE_LABELS,
+  countPopulatedProfileFields,
+  createEmptyProfile,
+  looksLikeSecretValue,
+  normalizeUserProfile,
+  PROFILE_FIELD_LIMITS,
+  PROFILE_TOTAL_MAX_CHARS,
+  SESSION_CONTEXT_LIMITS,
+} from "@shared/profile";
 import {
   sanitizeErrorText,
   validateCustomPrompt,
@@ -11,6 +24,7 @@ import {
   STT_DEFAULT_MODELS,
   STT_MODEL_SUGGESTIONS,
   type ApiKeyProvider,
+  type CommunicationStylePreference,
   type PersonaId,
   type PlatformInfo,
   type PrivacyRuntimeStatus,
@@ -20,6 +34,7 @@ import {
   type SttProviderId,
   type TestConnectionResult,
   type ThemeMode,
+  type UserProfile,
 } from "@shared/types";
 import { shouldOverlaySpanAllWorkspaces } from "@shared/privacyStatus";
 import { useStore } from "../store";
@@ -168,11 +183,17 @@ export function SettingsPanel({
 }): JSX.Element {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
+  const sessionContext = useStore((s) => s.sessionContext);
+  const setSessionContext = useStore((s) => s.setSessionContext);
+  const clearSessionContext = useStore((s) => s.clearSessionContext);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
+  const [clearProfileDialogOpen, setClearProfileDialogOpen] = useState(false);
+  const [profileDraft, setProfileDraft] = useState<UserProfile | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [privacyStatus, setPrivacyStatus] = useState<PrivacyRuntimeStatus | null>(null);
@@ -287,6 +308,78 @@ export function SettingsPanel({
     );
     if (ok) setClearContextDialogOpen(false);
   };
+
+  const savedProfile = normalizeUserProfile(settings.profile);
+  const activeProfileDraft = profileDraft ?? savedProfile;
+  const profileDirty =
+    profileDraft !== null &&
+    (profileDraft.role !== savedProfile.role ||
+      profileDraft.background !== savedProfile.background ||
+      profileDraft.skills !== savedProfile.skills ||
+      profileDraft.ongoingContext !== savedProfile.ongoingContext ||
+      profileDraft.communicationStyle !== savedProfile.communicationStyle ||
+      profileDraft.notes !== savedProfile.notes);
+
+  const profileSecretDetected = [
+    activeProfileDraft.role,
+    activeProfileDraft.background,
+    activeProfileDraft.skills,
+    activeProfileDraft.ongoingContext,
+    activeProfileDraft.notes,
+  ].some((val) => looksLikeSecretValue(val));
+  const profileTotalChars =
+    activeProfileDraft.role.trim().length +
+    activeProfileDraft.background.trim().length +
+    activeProfileDraft.skills.trim().length +
+    activeProfileDraft.ongoingContext.trim().length +
+    activeProfileDraft.notes.trim().length;
+  const profileValidationError = profileSecretDetected
+    ? "API keys and credentials cannot be stored in profile fields. Use API keys settings instead."
+    : profileTotalChars > PROFILE_TOTAL_MAX_CHARS
+      ? `Combined profile text exceeds ${PROFILE_TOTAL_MAX_CHARS.toLocaleString()} characters (${profileTotalChars.toLocaleString()} used).`
+      : null;
+
+  const updateProfileField = <K extends keyof UserProfile>(
+    field: K,
+    value: UserProfile[K],
+  ): void => {
+    setProfileDraft({ ...activeProfileDraft, [field]: value });
+  };
+
+  const handleSaveProfile = async (): Promise<void> => {
+    if (profileValidationError || !profileDirty) return;
+    setSavingProfile(true);
+    try {
+      const normalized = normalizeUserProfile(activeProfileDraft);
+      const ok = await savePatch(
+        { profile: normalized },
+        { toast: "Persistent profile saved", dedupeKey: "profile:saved", tone: "success" },
+      );
+      if (ok) setProfileDraft(null);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleClearProfile = async (): Promise<void> => {
+    setSavingProfile(true);
+    try {
+      const ok = await savePatch(
+        { profile: createEmptyProfile() },
+        { toast: "Persistent profile cleared", dedupeKey: "profile:cleared", tone: "info" },
+      );
+      if (ok) {
+        setProfileDraft(null);
+        setClearProfileDialogOpen(false);
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const savedProfileFieldCount = countPopulatedProfileFields(savedProfile);
+  const hasSessionContext =
+    sessionContext.focus.trim().length > 0 || sessionContext.instructions.trim().length > 0;
 
   const readiness = isAiReady(settings);
   const theme: ThemeMode = settings.appearance?.theme ?? "dark";
@@ -899,6 +992,7 @@ export function SettingsPanel({
                       },
                     };
                     const m = meta[id];
+                    const profileUsed = formatAllowedProfileSummary(id);
                     const contextUsed = formatAllowedContextSummary(id);
                     return (
                       <button
@@ -929,7 +1023,10 @@ export function SettingsPanel({
                             <span className="font-medium text-ink-secondary">Example:</span> {m.example}
                           </div>
                           <div>
-                            <span className="font-medium text-ink-secondary">Uses:</span> {contextUsed}
+                            <span className="font-medium text-ink-secondary">Profile:</span> {profileUsed}
+                          </div>
+                          <div>
+                            <span className="font-medium text-ink-secondary">Saved context:</span> {contextUsed}
                           </div>
                         </div>
                       </button>
@@ -982,14 +1079,316 @@ export function SettingsPanel({
             {section === "context" && (
               <SectionShell
                 title="Context and profile"
-                description="Your active mode and personal background are included in Eave's instructions so answers sound grounded in your real experience."
+                description="Separate what Eave remembers permanently about you from temporary details for only your current conversation."
               >
-                <Notice
-                  tone="info"
-                  compact
-                  title="How your context is used"
-                  message="Only the fields you fill in here are sent to your selected AI provider when generating answers. Leave any field blank if you prefer not to share it."
-                />
+                <SettingGroup
+                  title={`Persistent profile · Saved across sessions${savedProfileFieldCount > 0 ? ` · ${savedProfileFieldCount} saved` : ""}`}
+                  action={
+                    savedProfileFieldCount > 0 || profileDirty ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                        onClick={() => setClearProfileDialogOpen(true)}
+                      >
+                        <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                        <span>Clear profile</span>
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  <div className="space-y-4 py-3.5">
+                    <Notice
+                      tone="info"
+                      compact
+                      title="Long-term background (local & mode-filtered)"
+                      message="Saved locally on disk and reused across sessions until you edit or clear it. Only fields relevant to your active mode reach the AI provider. Transcripts and generated answers are never auto-saved here, and profile details are withheld from the floating overlay."
+                    />
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Role or occupation
+                        </span>
+                        {activeProfileDraft.role.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateProfileField("role", "")}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Input
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={PROFILE_FIELD_LIMITS.role}
+                        value={activeProfileDraft.role}
+                        onChange={(e) => updateProfileField("role", e.target.value)}
+                        placeholder="e.g. Senior Backend Engineer"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field
+                        label="Preferred communication style"
+                        hint="Shapes phrasing alongside your mode."
+                      >
+                        <Select
+                          value={activeProfileDraft.communicationStyle}
+                          onChange={(e) =>
+                            updateProfileField(
+                              "communicationStyle",
+                              e.target.value as CommunicationStylePreference,
+                            )
+                          }
+                          options={Object.entries(COMMUNICATION_STYLE_LABELS) as [
+                            CommunicationStylePreference,
+                            string,
+                          ][]}
+                        />
+                      </Field>
+                      <Field
+                        label="Preferred answer length"
+                        hint="Applies to new answers across modes."
+                      >
+                        <Select
+                          value={settings.behavior.answerStyle}
+                          onChange={(e) =>
+                            void savePatch({
+                              behavior: {
+                                answerStyle: e.target
+                                  .value as RendererSettings["behavior"]["answerStyle"],
+                              },
+                            })
+                          }
+                          options={[
+                            ["concise", "Concise (tight bullets)"],
+                            ["detailed", "Detailed (structured explanation)"],
+                          ]}
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Professional background
+                        </span>
+                        {activeProfileDraft.background.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateProfileField("background", "")}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={PROFILE_FIELD_LIMITS.background}
+                        rows={4}
+                        value={activeProfileDraft.background}
+                        onChange={(e) => updateProfileField("background", e.target.value)}
+                        placeholder="Key experience, achievements, projects, and domains…"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Skills & areas of expertise
+                        </span>
+                        {activeProfileDraft.skills.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateProfileField("skills", "")}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={PROFILE_FIELD_LIMITS.skills}
+                        rows={2}
+                        value={activeProfileDraft.skills}
+                        onChange={(e) => updateProfileField("skills", e.target.value)}
+                        placeholder="Languages, frameworks, architecture strengths, certifications…"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Ongoing professional context
+                        </span>
+                        {activeProfileDraft.ongoingContext.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateProfileField("ongoingContext", "")}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={PROFILE_FIELD_LIMITS.ongoingContext}
+                        rows={2}
+                        value={activeProfileDraft.ongoingContext}
+                        onChange={(e) => updateProfileField("ongoingContext", e.target.value)}
+                        placeholder="Current team focus, recurring stakeholders, or ongoing initiatives…"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Custom profile notes
+                        </span>
+                        {activeProfileDraft.notes.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateProfileField("notes", "")}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={PROFILE_FIELD_LIMITS.notes}
+                        rows={2}
+                        value={activeProfileDraft.notes}
+                        onChange={(e) => updateProfileField("notes", e.target.value)}
+                        placeholder="Preferences or personal constraints Eave should keep in mind…"
+                      />
+                    </div>
+
+                    {profileValidationError && (
+                      <FieldMessage tone="error" message={profileValidationError} />
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3">
+                      <span className="text-[11.5px] text-ink-muted">
+                        {profileTotalChars.toLocaleString()} /{" "}
+                        {PROFILE_TOTAL_MAX_CHARS.toLocaleString()} chars ·{" "}
+                        {profileDirty ? "Unsaved changes" : "Saved locally"}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {profileDirty && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={savingProfile}
+                            onClick={() => setProfileDraft(null)}
+                          >
+                            Discard
+                          </Button>
+                        )}
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={savingProfile}
+                          disabled={!profileDirty || Boolean(profileValidationError)}
+                          onClick={() => void handleSaveProfile()}
+                        >
+                          Save profile
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </SettingGroup>
+
+                <SettingGroup
+                  title="Current session context · Temporary"
+                  action={
+                    <div className="flex items-center gap-2">
+                      <StatusPill tone="neutral">Cleared on new session</StatusPill>
+                      {hasSessionContext && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                          onClick={() => clearSessionContext()}
+                        >
+                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                          <span>Clear session</span>
+                        </Button>
+                      )}
+                    </div>
+                  }
+                >
+                  <div className="space-y-3.5 py-3.5">
+                    <Notice
+                      tone="info"
+                      compact
+                      message="Applies only to your active conversation and clears automatically on End/New session or app restart. Never saved to your persistent profile."
+                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Session focus or agenda
+                        </span>
+                        {sessionContext.focus.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSessionContext({ focus: "" })}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={SESSION_CONTEXT_LIMITS.focus}
+                        rows={2}
+                        value={sessionContext.focus}
+                        onChange={(e) => setSessionContext({ focus: e.target.value })}
+                        placeholder="Temporary job post excerpt, meeting agenda, or problem statement for this call only…"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
+                          Session-specific instructions
+                        </span>
+                        {sessionContext.instructions.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSessionContext({ instructions: "" })}
+                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={SESSION_CONTEXT_LIMITS.instructions}
+                        rows={2}
+                        value={sessionContext.instructions}
+                        onChange={(e) => setSessionContext({ instructions: e.target.value })}
+                        placeholder="One-off constraints or emphasis for this conversation only…"
+                      />
+                    </div>
+                  </div>
+                </SettingGroup>
+
                 <SettingGroup title="Conversation mode">
                   <div className="grid grid-cols-1 gap-2 py-3.5 sm:grid-cols-2 lg:grid-cols-3">
                     {PERSONA_ORDER.map((id) => {
@@ -1064,43 +1463,43 @@ export function SettingsPanel({
                   )}
                 </SettingGroup>
 
-                <SettingGroup
-                  title={`Personal context${filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}`}
-                  action={
-                    filledContextCount > 0 ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
-                        onClick={() => setClearContextDialogOpen(true)}
-                      >
-                        <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                        <span>Clear context</span>
-                      </Button>
-                    ) : undefined
-                  }
+                <details
+                  className="group rounded-xl border border-line-subtle bg-bg-surface"
+                  open={filledContextCount > 0}
                 >
-                  <div className="space-y-3.5 py-3.5">
+                  <summary
+                    className={`flex cursor-pointer list-none items-center justify-between rounded-xl px-4 py-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+                  >
+                    <span>
+                      Saved context notes{filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {filledContextCount > 0 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setClearContextDialogOpen(true);
+                          }}
+                        >
+                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                          <span>Clear context</span>
+                        </Button>
+                      )}
+                      <span className="text-[11.5px] text-ink-muted group-open:hidden">Show</span>
+                      <span className="hidden text-[11.5px] text-ink-muted group-open:inline">
+                        Hide
+                      </span>
+                    </div>
+                  </summary>
+                  <div className="space-y-3.5 border-t border-line-subtle px-4 py-3.5">
                     <Notice
                       tone="info"
                       compact
-                      message="Everything below stays local and is sent only to your chosen AI provider alongside each question."
+                      message="Everything below stays local and is sent only when permitted by your active conversation mode (deduplicated against your Persistent profile)."
                     />
-                    <Field label="Role / target position">
-                      <DebouncedInput
-                        value={settings.context.role}
-                        onCommit={(v) => void savePatch({ context: { role: v } })}
-                        placeholder="e.g. Senior Product Engineer"
-                      />
-                    </Field>
-                    <Field label="Resume / background">
-                      <DebouncedTextArea
-                        value={settings.context.resume}
-                        onCommit={(v) => void savePatch({ context: { resume: v } })}
-                        rows={4}
-                        placeholder="Paste key experience, projects, metrics, and skills…"
-                      />
-                    </Field>
                     <Field label="Job description or meeting agenda">
                       <DebouncedTextArea
                         value={settings.context.jobDescription}
@@ -1117,8 +1516,27 @@ export function SettingsPanel({
                         placeholder="Any extra constraints, talking points, or facts Eave should keep in mind…"
                       />
                     </Field>
+                    {(settings.context.role.trim() || settings.context.resume.trim()) && (
+                      <>
+                        <Field label="Legacy role / target position">
+                          <DebouncedInput
+                            value={settings.context.role}
+                            onCommit={(v) => void savePatch({ context: { role: v } })}
+                            placeholder="e.g. Senior Product Engineer"
+                          />
+                        </Field>
+                        <Field label="Legacy resume / background">
+                          <DebouncedTextArea
+                            value={settings.context.resume}
+                            onCommit={(v) => void savePatch({ context: { resume: v } })}
+                            rows={3}
+                            placeholder="Legacy background notes…"
+                          />
+                        </Field>
+                      </>
+                    )}
                   </div>
-                </SettingGroup>
+                </details>
               </SectionShell>
             )}
 
@@ -1183,6 +1601,34 @@ export function SettingsPanel({
           </div>
         </div>
       </div>
+
+      {/* Confirmation dialog for clearing persistent user profile */}
+      <Dialog
+        open={clearProfileDialogOpen}
+        onClose={() => setClearProfileDialogOpen(false)}
+        title="Clear persistent profile?"
+        description="This deletes your saved role, background, skills, ongoing context, communication style preference, and profile notes. Your active conversation session and API keys stay intact."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setClearProfileDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              loading={savingProfile}
+              onClick={() => void handleClearProfile()}
+            >
+              Clear profile
+            </Button>
+          </>
+        }
+      />
 
       {/* Confirmation dialog for clearing saved personal context */}
       <Dialog

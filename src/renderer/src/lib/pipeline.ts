@@ -6,7 +6,27 @@ import type {
   InputSource,
   LlmRequest,
   LlmRequestAction,
+  RollingConversationSummary,
+  RollingSummaryRequest,
+  RollingSummaryResult,
+  RollingSummaryStatus,
+  SessionContext,
+  SessionDiagnosticsState,
+  SessionLifecycleState,
+  SessionSnapshot,
+  SessionTransitionReason,
 } from "@shared/types";
+import {
+  createEmptySessionContext,
+  hasPopulatedSessionContext,
+  normalizeSessionContext,
+} from "../../../shared/profile";
+import {
+  selectTurnsForSummaryBatch,
+  SUMMARY_FAILURE_COOLDOWN_MS,
+  validateRollingSummary,
+} from "../../../shared/summary";
+import { isAiReady } from "./readiness";
 import {
   formatProviderError,
   formatSttError,
@@ -14,9 +34,9 @@ import {
 } from "../../../shared/feedback";
 import { AudioEngine, type AudioEngineOptions } from "./audio";
 import { transcribeUtterance } from "./stt";
-import { requestAnswer } from "./llm";
+import { requestAnswer, requestSummary } from "./llm";
 import { looksLikeQuestion } from "./questions";
-import { warmupLocalWhisper } from "./localWhisperClient";
+import { terminateLocalWhisper, warmupLocalWhisper } from "./localWhisperClient";
 
 export interface AudioEngineLike {
   start: () => Promise<void>;
@@ -27,7 +47,10 @@ export interface PipelineDeps {
   createAudioEngine?: (opts: AudioEngineOptions) => AudioEngineLike;
   transcribeUtterance?: typeof transcribeUtterance;
   requestAnswer?: typeof requestAnswer;
+  summarizeConversation?: (req: RollingSummaryRequest) => Promise<RollingSummaryResult>;
   warmupLocalWhisper?: typeof warmupLocalWhisper;
+  terminateWhisper?: () => void;
+  invalidateSession?: (generation: number) => void;
   createId?: () => string;
 }
 
@@ -36,12 +59,19 @@ export interface AnswerOptions {
   regenerate?: boolean;
   action?: LlmRequestAction;
   previousAnswer?: string;
+  sourceSessionId?: string | null;
   focusRole?: "user" | "other";
   focusSource?: InputSource;
 }
 
 export interface PipelineCallbacks {
   getSettings: () => RendererSettings;
+  getSessionContext?: () => SessionContext;
+  onSessionContextChange?: (ctx: SessionContext) => void;
+  onSummaryChange?: (
+    summary: RollingConversationSummary | null,
+    status: RollingSummaryStatus,
+  ) => void;
   onTranscript: (e: TranscriptEntry) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
   onTranscribing?: (active: boolean) => void;
@@ -49,15 +79,23 @@ export interface PipelineCallbacks {
   onError: (message: string) => void;
   onFeedback?: (fb: FormattedFeedback) => void;
   onNotice?: (message: string, tone?: "info" | "warning" | "success", dedupeKey?: string) => void;
+  onSessionChange?: (snapshot: SessionSnapshot) => void;
   onAnswerStart: (meta: {
+    sessionId: string;
+    sessionGeneration: number;
     question: string;
     shorter?: boolean;
     regenerate?: boolean;
     focusRole?: "user" | "other";
     focusSource?: InputSource;
   }) => void;
-  onAnswerDelta: (delta: string) => void;
-  onAnswerDone: (meta: { succeeded: boolean; regenerate?: boolean; shorter?: boolean }) => void;
+  onAnswerDelta: (delta: string, sessionGeneration: number) => void;
+  onAnswerDone: (meta: {
+    sessionGeneration: number;
+    succeeded: boolean;
+    regenerate?: boolean;
+    shorter?: boolean;
+  }) => void;
 }
 
 const NOISE_ONLY_RE =
@@ -72,29 +110,68 @@ export function sanitizeTranscriptText(raw: string): string {
 
 const MAX_PIPELINE_HISTORY = 40;
 const MAX_REQUEST_HISTORY_TURNS = 14;
+const MAX_SESSION_TRANSITIONS = 20;
+
+export function createInitialSessionDiagnostics(): SessionDiagnosticsState {
+  return {
+    sessionGeneration: 0,
+    state: "idle",
+    audioActive: false,
+    startedAt: null,
+    endedAt: null,
+    invalidatedRequests: 0,
+    rejectedStaleResults: 0,
+    cancelledTranscriptions: 0,
+    audioCleanups: 0,
+    recentTransitions: [],
+    summaryStatus: "idle",
+    summaryCoveredTurns: 0,
+    summaryAttempts: 0,
+    summarySuccesses: 0,
+    summaryFailures: 0,
+    summaryLastDurationMs: null,
+    summaryEstimatedTokens: null,
+    summaryRetainedAfterFailure: false,
+  };
+}
 
 /**
- * Orchestrates the real-time loop: audio -> VAD/utterance -> STT -> transcript
- * -> (auto or manual) LLM answer. Owns the rolling conversation history.
+ * Authoritative owner of Eave's conversation session lifecycle:
+ * audio -> VAD/utterance -> STT -> transcript -> (auto or manual) LLM answer.
+ * Enforces deterministic state transitions, generation-based race guards, and clean isolation.
  */
 export class Pipeline {
   private engine: AudioEngineLike | null = null;
-  private starting = false;
-  private sessionId = 0;
+  private sessionState: SessionLifecycleState = "idle";
+  private activeSessionId: string | null = null;
+  private sessionGeneration = 0;
+  private audioActive = false;
+  private audioTransitioning = false;
   private answerSeq = 0;
   private activeTranscriptions = 0;
   private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
   private history: ConversationTurn[] = [];
-  private lastCompletedAnswer: { question: string; text: string } | null = null;
+  private turnSeqCounter = 0;
+  private rollingSummary: RollingConversationSummary | null = null;
+  private summaryStatus: RollingSummaryStatus = "idle";
+  private summaryInFlight = false;
+  private summaryJobVersion = 0;
+  private lastSummaryFailureAt = 0;
+  private sessionContext: SessionContext = createEmptySessionContext();
+  private lastCompletedAnswer: { question: string; text: string; sessionId: string } | null = null;
   private cancelAnswer: (() => void) | null = null;
+  private transcriptionControllers: AbortController[] = [];
+
+  private diagnostics: SessionDiagnosticsState = createInitialSessionDiagnostics();
+
   private readonly createEngine: (opts: AudioEngineOptions) => AudioEngineLike;
   private readonly transcribeFn: typeof transcribeUtterance;
   private readonly requestAnswerFn: typeof requestAnswer;
+  private readonly summarizeFn: ((req: RollingSummaryRequest) => Promise<RollingSummaryResult>) | null;
   private readonly warmupFn: typeof warmupLocalWhisper;
+  private readonly terminateWhisperFn: () => void;
+  private readonly invalidateSessionFn: (generation: number) => void;
   private readonly createId: () => string;
-  // Track in-flight transcription promises for clean shutdown
-  private transcriptionControllers: AbortController[] = [];
-  private readonly transcriptionTimeoutMs = 5000;
 
   constructor(
     private cb: PipelineCallbacks,
@@ -103,111 +180,443 @@ export class Pipeline {
     this.createEngine = deps?.createAudioEngine ?? ((opts) => new AudioEngine(opts));
     this.transcribeFn = deps?.transcribeUtterance ?? transcribeUtterance;
     this.requestAnswerFn = deps?.requestAnswer ?? requestAnswer;
+    this.summarizeFn =
+      deps?.summarizeConversation ??
+      (typeof window !== "undefined" && typeof window.keet?.llm?.summarize === "function"
+        ? requestSummary
+        : null);
     this.warmupFn = deps?.warmupLocalWhisper ?? warmupLocalWhisper;
+    this.terminateWhisperFn = deps?.terminateWhisper ?? terminateLocalWhisper;
+    this.invalidateSessionFn =
+      deps?.invalidateSession ??
+      ((gen) => {
+        if (typeof window !== "undefined") {
+          window.keet?.llm?.invalidateSession?.(gen);
+        }
+      });
     this.createId = deps?.createId ?? (() => crypto.randomUUID());
   }
 
   get running(): boolean {
-    return this.engine !== null;
+    return this.audioActive;
   }
 
-  async start(): Promise<void> {
-    if (this.engine || this.starting) return;
-    this.starting = true;
-    const mySession = ++this.sessionId;
+  getSessionState(): SessionLifecycleState {
+    return this.sessionState;
+  }
 
-    try {
-      const s = this.cb.getSettings();
-      const isLocalWhisper = s.stt.provider === "local-whisper";
+  getActiveSessionId(): string | null {
+    return this.activeSessionId;
+  }
 
-      const engine = this.createEngine({
-        micEnabled: s.capture.micEnabled,
-        systemEnabled: s.capture.systemEnabled,
-        micDeviceId: s.capture.micDeviceId,
-        vadThreshold: s.capture.vadThreshold,
-        silenceMs: s.capture.silenceMs,
-        onUtterance: (speaker, samples) => {
-          void this.handleUtterance(speaker, samples, mySession);
-        },
-        onLevel: this.cb.onLevel,
-        onError: this.cb.onError,
-        onFeedback: this.cb.onFeedback,
-      });
+  getSessionGeneration(): number {
+    return this.sessionGeneration;
+  }
 
-      this.cb.onStatus("Requesting audio access…");
-      await engine.start();
+  getSessionSnapshot(): SessionSnapshot {
+    return {
+      sessionId: this.activeSessionId,
+      sessionGeneration: this.sessionGeneration,
+      state: this.sessionState,
+      audioActive: this.audioActive,
+      diagnostics: {
+        ...this.diagnostics,
+        recentTransitions: [...this.diagnostics.recentTransitions],
+      },
+    };
+  }
 
-      // If stop() ran while audio permissions/setup were pending, tear down immediately.
-      if (mySession !== this.sessionId) {
-        engine.stop();
-        return;
-      }
-
-      this.engine = engine;
-
-      if (isLocalWhisper) {
-        this.cb.onStatus("Preparing local speech model…");
-        this.warmupFn(s.stt.model || "Xenova/whisper-base")
-          .then(() => {
-            if (this.sessionId === mySession && this.engine === engine) {
-              this.cb.onStatus("Listening to your conversation.");
-            }
-          })
-          .catch((err) => {
-            if (this.sessionId === mySession && this.engine === engine) {
-              const fb = formatSttError("local-whisper", err);
-              this.cb.onFeedback?.(fb);
-              this.cb.onError(fb.message);
-              this.cb.onStatus("Audio active (speech model error)");
-            }
-          });
-      } else {
-        this.cb.onStatus("Listening to your conversation.");
-      }
-    } finally {
-      if (this.sessionId === mySession) {
-        this.starting = false;
-      }
+  getSessionContext(): SessionContext {
+    if (this.cb.getSessionContext) {
+      return normalizeSessionContext(this.cb.getSessionContext());
     }
+    return { ...this.sessionContext };
   }
 
-  stop(): void {
-    this.sessionId += 1;
-    this.answerSeq += 1;
+  setSessionContext(patch: Partial<SessionContext>): SessionContext {
+    const base = this.getSessionContext();
+    const next = normalizeSessionContext({ ...base, ...patch });
+    this.sessionContext = next;
+    this.cb.onSessionContextChange?.(next);
+    return next;
+  }
 
-    // Abort all in-flight transcriptions
+  clearSessionContext(): void {
+    this.sessionContext = createEmptySessionContext();
+    this.cb.onSessionContextChange?.(createEmptySessionContext());
+  }
+
+  getRollingSummary(): RollingConversationSummary | null {
+    return this.rollingSummary;
+  }
+
+  getRollingSummaryStatus(): RollingSummaryStatus {
+    return this.summaryStatus;
+  }
+
+  private resetRollingSummaryState(): void {
+    this.turnSeqCounter = 0;
+    this.rollingSummary = null;
+    this.summaryStatus = "idle";
+    this.summaryInFlight = false;
+    this.summaryJobVersion += 1;
+    this.lastSummaryFailureAt = 0;
+    this.diagnostics.summaryStatus = "idle";
+    this.diagnostics.summaryCoveredTurns = 0;
+    this.diagnostics.summaryLastDurationMs = null;
+    this.diagnostics.summaryEstimatedTokens = null;
+    this.diagnostics.summaryRetainedAfterFailure = false;
+    this.cb.onSummaryChange?.(null, "idle");
+  }
+
+  private transitionState(to: SessionLifecycleState, reason: SessionTransitionReason): void {
+    const from = this.sessionState;
+    this.sessionState = to;
+    this.diagnostics = {
+      ...this.diagnostics,
+      sessionGeneration: this.sessionGeneration,
+      state: to,
+      audioActive: this.audioActive,
+      recentTransitions: [
+        { ts: Date.now(), from, to, reason, generation: this.sessionGeneration },
+        ...this.diagnostics.recentTransitions,
+      ].slice(0, MAX_SESSION_TRANSITIONS),
+    };
+    this.cb.onSessionChange?.(this.getSessionSnapshot());
+  }
+
+  private emitSessionSync(): void {
+    this.diagnostics = {
+      ...this.diagnostics,
+      sessionGeneration: this.sessionGeneration,
+      state: this.sessionState,
+      audioActive: this.audioActive,
+    };
+    this.cb.onSessionChange?.(this.getSessionSnapshot());
+  }
+
+  private isGenerationActive(generation: number): boolean {
+    return this.sessionState === "active" && generation === this.sessionGeneration;
+  }
+
+  private teardownAudioResources(clearHandlers = true): void {
     for (const controller of this.transcriptionControllers) {
+      this.diagnostics.cancelledTranscriptions += 1;
       controller.abort();
     }
-    // Wait briefly for transcription promises to settle (cleanup, not blocking indefinitely)
-    if (this.transcriptionControllers.length > 0) {
-      const waitForTranscriptions = async (): Promise<void> => {
-        const start = Date.now();
-        while (this.transcriptionControllers.length > 0 && Date.now() - start < this.transcriptionTimeoutMs) {
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      };
-      // Fire-and-forget; stop() is synchronous but we don't want to block the UI thread
-      // The sessionId increment above ensures any late completions are discarded.
-      void waitForTranscriptions();
-    }
-
-    this.engine?.stop();
-    this.engine = null;
-    this.starting = false;
+    this.transcriptionControllers = [];
     this.activeTranscriptions = 0;
     this.cb.onTranscribing?.(false);
+
+    if (this.engine) {
+      this.diagnostics.audioCleanups += 1;
+      try {
+        this.engine.stop();
+      } finally {
+        this.engine = null;
+      }
+    }
+    this.audioActive = false;
+    if (clearHandlers) {
+      this.cb.onLevel?.("you", 0);
+      this.cb.onLevel?.("them", 0);
+    }
+  }
+
+  private async initializeAudioForCurrentSession(myGeneration: number): Promise<void> {
+    const s = this.cb.getSettings();
+    const isLocalWhisper = s.stt.provider === "local-whisper";
+
+    const engine = this.createEngine({
+      micEnabled: s.capture.micEnabled,
+      systemEnabled: s.capture.systemEnabled,
+      micDeviceId: s.capture.micDeviceId,
+      vadThreshold: s.capture.vadThreshold,
+      silenceMs: s.capture.silenceMs,
+      onUtterance: (speaker, samples) => {
+        void this.handleUtterance(speaker, samples, myGeneration);
+      },
+      onLevel: (speaker, level) => {
+        if (this.sessionGeneration === myGeneration && this.audioActive) {
+          this.cb.onLevel?.(speaker, level);
+        }
+      },
+      onError: (msg) => {
+        if (this.sessionGeneration === myGeneration) this.cb.onError(msg);
+      },
+      onFeedback: (fb) => {
+        if (this.sessionGeneration === myGeneration) this.cb.onFeedback?.(fb);
+      },
+    });
+
+    this.cb.onStatus("Requesting audio access…");
+    await engine.start();
+
+    // If pause/end/newSession raced while audio permissions were pending, tear down immediately.
+    if (
+      myGeneration !== this.sessionGeneration ||
+      (this.sessionState !== "starting" && this.sessionState !== "active")
+    ) {
+      this.diagnostics.audioCleanups += 1;
+      engine.stop();
+      return;
+    }
+
+    this.engine = engine;
+    this.audioActive = true;
+
+    if (isLocalWhisper) {
+      this.cb.onStatus("Preparing local speech model…");
+      this.warmupFn(s.stt.model || "Xenova/whisper-base")
+        .then(() => {
+          if (this.isGenerationActive(myGeneration) && this.engine === engine) {
+            this.cb.onStatus("Listening to your conversation.");
+          }
+        })
+        .catch((err) => {
+          if (this.isGenerationActive(myGeneration) && this.engine === engine) {
+            const fb = formatSttError("local-whisper", err);
+            this.cb.onFeedback?.(fb);
+            this.cb.onError(fb.message);
+            this.cb.onStatus("Audio active (speech model error)");
+          }
+        });
+    } else {
+      this.cb.onStatus("Listening to your conversation.");
+    }
+  }
+
+  /**
+   * Starts a fresh isolated conversation session (and audio capture unless `withAudio: false`).
+   * Rejects overlapping calls while `starting` or `stopping` without creating duplicate engines.
+   */
+  async startSession(opts?: { withAudio?: boolean }): Promise<boolean> {
+    const withAudio = opts?.withAudio ?? true;
+
+    if (this.sessionState === "starting" || this.sessionState === "stopping") {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
+    if (this.sessionState === "active") {
+      if (withAudio && !this.audioActive) {
+        return this.resumeListening();
+      }
+      return true;
+    }
+
+    if (!withAudio) {
+      return this.startManualSession();
+    }
+
+    this.teardownAudioResources();
     this.cancelAnswer?.();
     this.cancelAnswer = null;
+    this.history = [];
+    this.resetRollingSummaryState();
+    this.sessionContext = createEmptySessionContext();
+    this.lastUtterance = null;
+    this.lastCompletedAnswer = null;
+
+    this.sessionGeneration += 1;
+    const myGeneration = this.sessionGeneration;
+    this.activeSessionId = this.createId();
+    this.diagnostics = {
+      ...this.diagnostics,
+      startedAt: Date.now(),
+      endedAt: null,
+    };
+    this.transitionState("starting", "start-live");
+
+    try {
+      this.audioTransitioning = true;
+      await this.initializeAudioForCurrentSession(myGeneration);
+
+      if (myGeneration !== this.sessionGeneration || this.getSessionState() !== "starting") {
+        return false;
+      }
+
+      this.transitionState("active", "start-live");
+      return true;
+    } catch (err) {
+      if (myGeneration === this.sessionGeneration) {
+        this.teardownAudioResources();
+        this.sessionGeneration += 1;
+        this.activeSessionId = null;
+        this.diagnostics.endedAt = Date.now();
+        this.transitionState("ended", "start-failed");
+      }
+      throw err;
+    } finally {
+      if (myGeneration === this.sessionGeneration || this.getSessionState() !== "active") {
+        this.audioTransitioning = false;
+      }
+    }
+  }
+
+  /** Starts an isolated text/manual session without opening audio hardware. */
+  startManualSession(): boolean {
+    if (this.sessionState === "starting" || this.sessionState === "stopping") {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
+    if (this.sessionState === "active" && this.activeSessionId) {
+      return true;
+    }
+
+    this.teardownAudioResources();
+    this.cancelAnswer?.();
+    this.cancelAnswer = null;
+    this.history = [];
+    this.resetRollingSummaryState();
+    this.sessionContext = createEmptySessionContext();
+    this.lastUtterance = null;
+    this.lastCompletedAnswer = null;
+
+    this.sessionGeneration += 1;
+    this.activeSessionId = this.createId();
+    this.audioActive = false;
+    this.diagnostics = {
+      ...this.diagnostics,
+      startedAt: Date.now(),
+      endedAt: null,
+    };
+    this.transitionState("starting", "start-manual");
+    this.transitionState("active", "start-manual");
+    return true;
+  }
+
+  /** Pauses live audio capture without ending the session or erasing conversation history. */
+  pauseListening(): void {
+    if (this.sessionState === "idle" || this.sessionState === "ended" || this.sessionState === "stopping") {
+      return;
+    }
+
+    if (this.sessionState === "starting") {
+      this.answerSeq += 1;
+      this.cancelAnswer?.();
+      this.cancelAnswer = null;
+      this.teardownAudioResources();
+      this.sessionGeneration += 1;
+      this.invalidateSessionFn(this.sessionGeneration);
+      this.activeSessionId = null;
+      this.audioTransitioning = false;
+      this.diagnostics.endedAt = Date.now();
+      this.transitionState("ended", "start-failed");
+      this.cb.onStatus("Ready when you are.");
+      return;
+    }
+
+    // Abort in-flight audio & streaming generation while preserving session history/identity.
+    this.answerSeq += 1;
+    if (this.cancelAnswer) {
+      this.diagnostics.invalidatedRequests += 1;
+      this.cancelAnswer();
+      this.cancelAnswer = null;
+    }
+    this.teardownAudioResources();
+    this.audioTransitioning = false;
+    this.transitionState("active", "pause-audio");
     this.cb.onStatus("Ready when you are.");
+  }
+
+  /** Resumes live audio capture inside the currently active session without losing history. */
+  async resumeListening(): Promise<boolean> {
+    if (this.sessionState !== "active") {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
+    if (this.audioActive || this.engine !== null || this.audioTransitioning) {
+      return true;
+    }
+
+    const myGeneration = this.sessionGeneration;
+    this.audioTransitioning = true;
+    try {
+      await this.initializeAudioForCurrentSession(myGeneration);
+      if (!this.isGenerationActive(myGeneration) || !this.engine) {
+        return false;
+      }
+      this.transitionState("active", "resume-audio");
+      return true;
+    } catch (err) {
+      if (this.sessionGeneration === myGeneration) {
+        this.teardownAudioResources();
+        this.emitSessionSync();
+      }
+      throw err;
+    } finally {
+      this.audioTransitioning = false;
+    }
+  }
+
+  /**
+   * Ends the active session, aborts pending async work, invalidates generation counters,
+   * clears transient session data, and transitions deterministically to `ended`. Idempotent.
+   */
+  endSession(reason: SessionTransitionReason = "end-session"): void {
+    if (this.sessionState === "idle" || this.sessionState === "ended" || this.sessionState === "stopping") {
+      return;
+    }
+
+    this.transitionState("stopping", reason);
+
+    // Immediately invalidate every async callback and main-process LLM/retry task
+    this.sessionGeneration += 1;
+    this.answerSeq += 1;
+    this.activeSessionId = null;
+    this.audioTransitioning = false;
+
+    if (this.cancelAnswer) {
+      this.diagnostics.invalidatedRequests += 1;
+      this.cancelAnswer();
+      this.cancelAnswer = null;
+    }
+    this.invalidateSessionFn(this.sessionGeneration);
+    this.teardownAudioResources();
+
+    if (reason === "app-shutdown") {
+      this.terminateWhisperFn();
+    }
+
+    this.history = [];
+    this.resetRollingSummaryState();
+    this.sessionContext = createEmptySessionContext();
+    this.lastUtterance = null;
+    this.lastCompletedAnswer = null;
+    this.diagnostics.endedAt = Date.now();
+    this.transitionState("ended", reason);
+    this.cb.onStatus("Ready when you are.");
+  }
+
+  /** Ends any current session cleanly and starts an isolated replacement session. */
+  async newSession(opts?: { withAudio?: boolean }): Promise<boolean> {
+    this.endSession("new-session");
+    return this.startSession(opts);
+  }
+
+  /** Backward-compatible live listening start (resumes paused session or starts new). */
+  async start(): Promise<void> {
+    if (this.sessionState === "active") {
+      await this.resumeListening();
+      return;
+    }
+    await this.startSession({ withAudio: true });
+  }
+
+  /** Backward-compatible pause/stop listening (stops audio without wiping active session). */
+  stop(): void {
+    this.pauseListening();
   }
 
   private async handleUtterance(
     speaker: Speaker,
     samples: Float32Array,
-    sessionAtStart: number,
+    generationAtStart: number,
   ): Promise<void> {
-    if (sessionAtStart !== this.sessionId) return;
+    if (!this.isGenerationActive(generationAtStart) || !this.audioActive) {
+      this.diagnostics.rejectedStaleResults += 1;
+      return;
+    }
 
     const controller = new AbortController();
     this.transcriptionControllers.push(controller);
@@ -216,7 +625,6 @@ export class Pipeline {
 
     let text = "";
     try {
-      // Wrap transcription in a promise that can be aborted
       const raw = await Promise.race([
         this.transcribeFn(this.cb.getSettings(), speaker, samples),
         new Promise<never>((_, reject) => {
@@ -227,7 +635,7 @@ export class Pipeline {
       text = sanitizeTranscriptText(raw);
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (!aborted && sessionAtStart === this.sessionId) {
+      if (!aborted && this.isGenerationActive(generationAtStart)) {
         const provider = this.cb.getSettings().stt.provider;
         const fb = formatSttError(provider, err);
         this.cb.onFeedback?.(fb);
@@ -235,17 +643,19 @@ export class Pipeline {
       }
       return;
     } finally {
-      // Remove this controller from the tracking array
       const idx = this.transcriptionControllers.indexOf(controller);
       if (idx >= 0) this.transcriptionControllers.splice(idx, 1);
-      if (sessionAtStart === this.sessionId) {
+      if (generationAtStart === this.sessionGeneration && this.sessionState === "active") {
         this.activeTranscriptions = Math.max(0, this.activeTranscriptions - 1);
         this.cb.onTranscribing?.(this.activeTranscriptions > 0);
       }
     }
 
-    // Discard transcriptions completed after stop()/restart.
-    if (sessionAtStart !== this.sessionId || !text) return;
+    // Strict stale-result rejection after async transcription resolves
+    if (!this.isGenerationActive(generationAtStart) || !text) {
+      if (text) this.diagnostics.rejectedStaleResults += 1;
+      return;
+    }
 
     // Prevent repeated identical segments from the same speaker within 3.5 seconds.
     const now = Date.now();
@@ -262,28 +672,36 @@ export class Pipeline {
     this.pushEntry(speaker, text, "live");
 
     const s = this.cb.getSettings();
+    let triggeredAnswer = false;
     if (speaker === "them" && s.behavior.autoAnswer) {
       if (!s.behavior.autoAnswerQuestionsOnly || looksLikeQuestion(text)) {
-        this.answer(text, {
+        triggeredAnswer = this.answer(text, {
           focusRole: "other",
           focusSource: "live",
           action: "answer",
         });
       }
     }
+    if (!triggeredAnswer) {
+      void this.triggerSummaryIfEligible();
+    }
   }
 
   private pushEntry(speaker: Speaker, text: string, source: InputSource = "live"): void {
+    if (this.sessionState !== "active" || !this.activeSessionId) return;
     const entry: TranscriptEntry = {
       id: this.createId(),
       speaker,
       source,
+      sessionId: this.activeSessionId,
+      sessionGeneration: this.sessionGeneration,
       text,
       ts: Date.now(),
       final: true,
     };
     this.cb.onTranscript(entry);
     this.history.push({
+      seq: ++this.turnSeqCounter,
       role: speaker === "you" ? "user" : "other",
       speaker,
       source,
@@ -294,12 +712,19 @@ export class Pipeline {
     }
   }
 
-  /** Lets the user type a question manually (recorded explicitly as user input, not other speaker). */
-  askManual(question: string): void {
+  /**
+   * Submits a manually typed question into the active session.
+   * Rejects cleanly (returns false) when no session is active (`idle` / `stopping` / `ended`).
+   */
+  askManual(question: string): boolean {
+    if (this.sessionState !== "active" || !this.activeSessionId) {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
     const clean = question.trim();
-    if (!clean) return;
+    if (!clean) return false;
     this.pushEntry("you", clean, "manual");
-    this.answer(clean, {
+    return this.answer(clean, {
       focusRole: "user",
       focusSource: "manual",
       action: "answer",
@@ -316,7 +741,10 @@ export class Pipeline {
     action: LlmRequestAction,
     previousAnswer: string | undefined,
   ): ConversationTurn[] {
-    const copy = this.history.map((turn) => ({ ...turn }));
+    const watermark = this.rollingSummary?.lastSummarizedTurnSeq ?? 0;
+    const copy = this.history
+      .filter((turn) => (turn.seq ?? Infinity) > watermark)
+      .map((turn) => ({ ...turn }));
     const prevClean = (previousAnswer ?? "").trim();
 
     if ((action === "shorter" || action === "regenerate") && copy.length > 0) {
@@ -350,7 +778,7 @@ export class Pipeline {
       if (prevClean) {
         for (let i = this.history.length - 1; i >= 0; i--) {
           if (this.history[i].role === "assistant" && this.history[i].text.trim() === prevClean) {
-            this.history[i] = { role: "assistant", text: clean };
+            this.history[i] = { ...this.history[i], role: "assistant", text: clean };
             return;
           }
         }
@@ -359,27 +787,181 @@ export class Pipeline {
         this.history.length > 0 &&
         this.history[this.history.length - 1].role === "assistant"
       ) {
-        this.history[this.history.length - 1] = { role: "assistant", text: clean };
+        this.history[this.history.length - 1] = {
+          ...this.history[this.history.length - 1],
+          role: "assistant",
+          text: clean,
+        };
         return;
       }
     }
 
-    this.history.push({ role: "assistant", text: clean });
+    this.history.push({ seq: ++this.turnSeqCounter, role: "assistant", text: clean });
     if (this.history.length > MAX_PIPELINE_HISTORY) {
       this.history = this.history.slice(-MAX_PIPELINE_HISTORY);
     }
   }
 
-  answer(focus: string, opts?: AnswerOptions): void {
-    const cleanFocus = focus.trim();
-    if (!cleanFocus) return;
+  /**
+   * Triggers incremental rolling-summary generation if the current active session has
+   * enough unsummarized older turns beyond the trailing recent window and passes cooldown/readiness.
+   */
+  async triggerSummaryIfEligible(): Promise<boolean> {
+    if (
+      !this.summarizeFn ||
+      this.sessionState !== "active" ||
+      !this.activeSessionId ||
+      this.summaryInFlight ||
+      this.cancelAnswer !== null
+    ) {
+      return false;
+    }
 
-    const seq = ++this.answerSeq;
-    this.cancelAnswer?.();
-    const provider = this.cb.getSettings().llm.provider;
+    const settings = this.cb.getSettings();
+    if (!isAiReady(settings).ready) return false;
+
+    if (
+      this.lastSummaryFailureAt > 0 &&
+      Date.now() - this.lastSummaryFailureAt < SUMMARY_FAILURE_COOLDOWN_MS
+    ) {
+      return false;
+    }
+
+    const selection = selectTurnsForSummaryBatch(this.history, this.rollingSummary);
+    if (!selection.shouldSummarize) return false;
+
+    const mySessionId = this.activeSessionId;
+    const myGeneration = this.sessionGeneration;
+    const myJobVersion = ++this.summaryJobVersion;
+    const nextSummaryVersion = (this.rollingSummary?.summaryVersion ?? 0) + 1;
+
+    const req: RollingSummaryRequest = {
+      requestId: this.createId(),
+      sessionId: mySessionId,
+      sessionGeneration: myGeneration,
+      summaryVersion: nextSummaryVersion,
+      persona: settings.context.persona,
+      existingSummary: this.rollingSummary,
+      turnsToSummarize: selection.batch.map((t) => ({ ...t })),
+      fromTurnSeq: selection.fromTurnSeq,
+      toTurnSeq: selection.toTurnSeq,
+    };
+
+    this.summaryInFlight = true;
+    this.summaryStatus = "updating";
+    this.diagnostics.summaryStatus = "updating";
+    this.diagnostics.summaryAttempts = (this.diagnostics.summaryAttempts ?? 0) + 1;
+    this.cb.onSummaryChange?.(this.rollingSummary, "updating");
+
+    try {
+      const result = await this.summarizeFn(req);
+
+      // Strict stale-result & concurrency guard: reject if session changed, ended, or superseded.
+      if (
+        this.sessionState !== "active" ||
+        this.activeSessionId !== mySessionId ||
+        this.sessionGeneration !== myGeneration ||
+        this.summaryJobVersion !== myJobVersion
+      ) {
+        this.diagnostics.rejectedStaleResults += 1;
+        return false;
+      }
+
+      const validSummary = result.ok && result.summary ? validateRollingSummary(result.summary) : null;
+      if (
+        validSummary &&
+        validSummary.sessionId === mySessionId &&
+        validSummary.sessionGeneration === myGeneration &&
+        validSummary.summaryVersion === req.summaryVersion &&
+        validSummary.lastSummarizedTurnSeq === req.toTurnSeq
+      ) {
+        this.rollingSummary = validSummary;
+        this.summaryStatus = "updated";
+        this.diagnostics.summaryStatus = "updated";
+        this.diagnostics.summarySuccesses = (this.diagnostics.summarySuccesses ?? 0) + 1;
+        this.diagnostics.summaryCoveredTurns = validSummary.coveredTurnCount;
+        this.diagnostics.summaryLastDurationMs = result.durationMs;
+        this.diagnostics.summaryEstimatedTokens = result.estimatedTokens ?? null;
+        this.diagnostics.summaryRetainedAfterFailure = false;
+        this.cb.onSummaryChange?.(validSummary, "updated");
+        this.emitSessionSync();
+        return true;
+      }
+
+      if (result.errorCategory === "cancelled") {
+        const fallbackStatus: RollingSummaryStatus = this.rollingSummary ? "updated" : "idle";
+        this.summaryStatus = fallbackStatus;
+        this.diagnostics.summaryStatus = fallbackStatus;
+        this.cb.onSummaryChange?.(this.rollingSummary, fallbackStatus);
+        this.emitSessionSync();
+        return false;
+      }
+
+      this.lastSummaryFailureAt = Date.now();
+      this.summaryStatus = "unavailable";
+      this.diagnostics.summaryStatus = "unavailable";
+      this.diagnostics.summaryFailures = (this.diagnostics.summaryFailures ?? 0) + 1;
+      this.diagnostics.summaryLastDurationMs = result.durationMs;
+      this.diagnostics.summaryRetainedAfterFailure = Boolean(this.rollingSummary);
+      this.cb.onSummaryChange?.(this.rollingSummary, "unavailable");
+      this.emitSessionSync();
+      return false;
+    } catch {
+      if (
+        this.sessionState !== "active" ||
+        this.activeSessionId !== mySessionId ||
+        this.sessionGeneration !== myGeneration ||
+        this.summaryJobVersion !== myJobVersion
+      ) {
+        this.diagnostics.rejectedStaleResults += 1;
+        return false;
+      }
+      this.lastSummaryFailureAt = Date.now();
+      this.summaryStatus = "unavailable";
+      this.diagnostics.summaryStatus = "unavailable";
+      this.diagnostics.summaryFailures = (this.diagnostics.summaryFailures ?? 0) + 1;
+      this.diagnostics.summaryRetainedAfterFailure = Boolean(this.rollingSummary);
+      this.cb.onSummaryChange?.(this.rollingSummary, "unavailable");
+      this.emitSessionSync();
+      return false;
+    } finally {
+      if (this.summaryJobVersion === myJobVersion) {
+        this.summaryInFlight = false;
+      }
+    }
+  }
+
+  answer(focus: string, opts?: AnswerOptions): boolean {
+    if (this.sessionState !== "active" || !this.activeSessionId) {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
+
+    const cleanFocus = focus.trim();
+    if (!cleanFocus) return false;
 
     const action: LlmRequestAction =
       opts?.action ?? (opts?.shorter ? "shorter" : opts?.regenerate ? "regenerate" : "answer");
+
+    // Prevent refinements referencing an answer from a previous ended session.
+    if (
+      (action === "shorter" || action === "regenerate") &&
+      opts?.sourceSessionId !== undefined &&
+      opts.sourceSessionId !== this.activeSessionId
+    ) {
+      this.diagnostics.rejectedStaleResults += 1;
+      return false;
+    }
+
+    const mySessionId = this.activeSessionId;
+    const myGeneration = this.sessionGeneration;
+    const seq = ++this.answerSeq;
+    if (this.cancelAnswer) {
+      this.diagnostics.invalidatedRequests += 1;
+      this.cancelAnswer();
+    }
+
+    const provider = this.cb.getSettings().llm.provider;
     const focusRole: "user" | "other" =
       opts?.focusRole ?? (opts?.focusSource === "manual" ? "user" : "other");
     const focusSource: InputSource =
@@ -388,13 +970,21 @@ export class Pipeline {
     const fallbackPrevious =
       (action === "shorter" || action === "regenerate") &&
       opts?.previousAnswer === undefined &&
+      this.lastCompletedAnswer?.sessionId === mySessionId &&
       this.lastCompletedAnswer?.question === cleanFocus
         ? this.lastCompletedAnswer.text
         : undefined;
     const previousAnswer = (opts?.previousAnswer ?? fallbackPrevious)?.trim() || undefined;
 
+    const effectiveSessionContext = this.getSessionContext();
+    const activeSummary =
+      this.rollingSummary && this.rollingSummary.sessionId === mySessionId
+        ? this.rollingSummary
+        : undefined;
     const req: LlmRequest = {
       requestId: this.createId(),
+      sessionId: mySessionId,
+      sessionGeneration: myGeneration,
       history: this.buildHistoryForRequest(cleanFocus, focusRole, action, previousAnswer),
       focus: cleanFocus,
       focusRole,
@@ -402,24 +992,37 @@ export class Pipeline {
       action,
       shorter: action === "shorter" || undefined,
       ...(previousAnswer ? { previousAnswer } : {}),
+      ...(hasPopulatedSessionContext(effectiveSessionContext)
+        ? { sessionContext: effectiveSessionContext }
+        : {}),
+      ...(activeSummary ? { rollingSummary: activeSummary } : {}),
     };
 
     let fullAnswer = "";
     this.cb.onAnswerStart({
+      sessionId: mySessionId,
+      sessionGeneration: myGeneration,
       question: cleanFocus,
       shorter: action === "shorter" || undefined,
       regenerate: action === "regenerate" || undefined,
       focusRole,
       focusSource,
     });
+
     this.cancelAnswer = this.requestAnswerFn(req, {
       onToken: (delta) => {
-        if (seq !== this.answerSeq) return;
+        if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
+          this.diagnostics.rejectedStaleResults += 1;
+          return;
+        }
         fullAnswer += delta;
-        this.cb.onAnswerDelta(delta);
+        this.cb.onAnswerDelta(delta, myGeneration);
       },
       onDone: () => {
-        if (seq !== this.answerSeq) return;
+        if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
+          this.diagnostics.rejectedStaleResults += 1;
+          return;
+        }
         this.cancelAnswer = null;
         const trimmedAnswer = fullAnswer.trim();
         if (trimmedAnswer.length === 0) {
@@ -427,6 +1030,7 @@ export class Pipeline {
           this.cb.onFeedback?.(fb);
           this.cb.onError(fb.message);
           this.cb.onAnswerDone({
+            sessionGeneration: myGeneration,
             succeeded: false,
             regenerate: action === "regenerate" || undefined,
             shorter: action === "shorter" || undefined,
@@ -434,15 +1038,24 @@ export class Pipeline {
           return;
         }
         this.recordAssistantAnswer(trimmedAnswer, action, previousAnswer);
-        this.lastCompletedAnswer = { question: cleanFocus, text: trimmedAnswer };
+        this.lastCompletedAnswer = {
+          question: cleanFocus,
+          text: trimmedAnswer,
+          sessionId: mySessionId,
+        };
         this.cb.onAnswerDone({
+          sessionGeneration: myGeneration,
           succeeded: true,
           regenerate: action === "regenerate" || undefined,
           shorter: action === "shorter" || undefined,
         });
+        void this.triggerSummaryIfEligible();
       },
       onError: (m) => {
-        if (seq !== this.answerSeq) return;
+        if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
+          this.diagnostics.rejectedStaleResults += 1;
+          return;
+        }
         this.cancelAnswer = null;
         const fb = formatProviderError(provider, m, {
           interrupted: fullAnswer.length > 0,
@@ -452,15 +1065,25 @@ export class Pipeline {
         this.cb.onFeedback?.(resolved);
         this.cb.onError(resolved.message);
         this.cb.onAnswerDone({
+          sessionGeneration: myGeneration,
           succeeded: false,
           regenerate: action === "regenerate" || undefined,
           shorter: action === "shorter" || undefined,
         });
       },
     });
+    return true;
   }
 
   answerLatest(): void {
+    if (this.sessionState !== "active" || !this.activeSessionId) {
+      this.cb.onNotice?.(
+        "No active conversation session yet. Start listening or ask a question below.",
+        "info",
+        "answer:no-session",
+      );
+      return;
+    }
     for (let i = this.history.length - 1; i >= 0; i--) {
       const turn = this.history[i];
       const role = turn.role ?? (turn.speaker === "you" ? "user" : "other");
@@ -492,12 +1115,8 @@ export class Pipeline {
     );
   }
 
+  /** Ends and isolates any active/pending session while preserving persistent app settings. */
   reset(): void {
-    this.answerSeq += 1;
-    this.history = [];
-    this.lastUtterance = null;
-    this.lastCompletedAnswer = null;
-    this.cancelAnswer?.();
-    this.cancelAnswer = null;
+    this.endSession("clear-session");
   }
 }

@@ -16,17 +16,22 @@ import {
   validateBooleanArg,
   validateLlmRequest,
   validateOverlaySyncPayload,
+  validateRollingSummaryRequest,
+  validateSessionGeneration,
   validateSttRequest,
 } from "@shared/ipcValidation";
 import type { ApiKeyProvider } from "@shared/types";
 import {
+  getOverlayRendererSettings,
   getRendererSettings,
   getSettings,
+  registerOverlayWindowResolver,
   resetSettings,
   saveSettings,
   setApiKey,
 } from "./settings";
 import {
+  generateRollingSummary,
   listProviderModels,
   runProviderBenchmark,
   streamAnswer,
@@ -98,18 +103,53 @@ function assertTrustedSender(e: IpcMainInvokeEvent, allowed: SenderRole[]): void
 const MAX_CONCURRENT_LLM_STREAMS = 2;
 const activeLlm = new Map<
   string,
-  { controller: AbortController; senderId: number; startedAt: number }
+  { controller: AbortController; senderId: number; startedAt: number; sessionGeneration?: number }
 >();
+const activeSummaries = new Map<number, AbortController>();
+const senderSessionGeneration = new Map<number, number>();
+const trackedSenders = new Set<number>();
+
+function trackSenderGeneration(sender: WebContents, generation: number): void {
+  const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+  senderSessionGeneration.set(sender.id, Math.max(currentGen, generation));
+  if (!trackedSenders.has(sender.id)) {
+    trackedSenders.add(sender.id);
+    sender.once("destroyed", () => {
+      senderSessionGeneration.delete(sender.id);
+      trackedSenders.delete(sender.id);
+    });
+  }
+}
 let benchmarkController: AbortController | null = null;
 let lastOverlayPayload: OverlaySyncPayload | null = null;
+let latestOverlayGeneration = 0;
 let ipcRegistered = false;
+
+/** Aborts all active LLM streams, summary requests, and benchmarks cleanly (e.g., on app shutdown). */
+export function abortAllActiveLlmStreams(): void {
+  for (const [, entry] of activeLlm.entries()) {
+    entry.controller.abort();
+  }
+  activeLlm.clear();
+  for (const [, controller] of activeSummaries.entries()) {
+    controller.abort();
+  }
+  activeSummaries.clear();
+  benchmarkController?.abort();
+  benchmarkController = null;
+}
 
 export function registerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
+  registerOverlayWindowResolver(getOverlayWindow);
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
+    const overlayWc = getOverlayWindow()?.webContents;
+    if (overlayWc && e.sender === overlayWc) {
+      return getOverlayRendererSettings();
+    }
     return getRendererSettings();
   });
   ipcMain.handle(IPC.settingsSet, (e, partial: unknown) => {
@@ -150,7 +190,7 @@ export function registerIpc(): void {
     if (sanitized.endpoints?.openaiCompatibleBaseUrl !== undefined) {
       resetProviderHealthOnCredentialChange("openai-compatible", getSettings());
     }
-    return saved;
+    return isOverlay ? getOverlayRendererSettings() : saved;
   });
   ipcMain.handle(IPC.settingsSetApiKey, (e, provider: unknown, value: unknown) => {
     assertTrustedSender(e, ["control"]);
@@ -245,6 +285,14 @@ export function registerIpc(): void {
     if (!validReq) return;
 
     const sender: WebContents = e.sender;
+    const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+    const reqGen = validReq.sessionGeneration;
+    if (reqGen !== undefined) {
+      // Strictly reject requests from an invalidated/older session generation.
+      if (reqGen < currentGen) return;
+      trackSenderGeneration(sender, reqGen);
+    }
+
     // Supersede any existing active stream for the same requestId or sender window.
     for (const [id, entry] of activeLlm.entries()) {
       if (id === validReq.requestId || entry.senderId === sender.id) {
@@ -272,7 +320,13 @@ export function registerIpc(): void {
       controller,
       senderId: sender.id,
       startedAt: Date.now(),
+      sessionGeneration: reqGen,
     });
+    const isSessionValid = (): boolean => {
+      if (controller.signal.aborted || sender.isDestroyed()) return false;
+      if (reqGen === undefined) return true;
+      return (senderSessionGeneration.get(sender.id) ?? 0) === reqGen;
+    };
     const onDestroyed = (): void => controller.abort();
     sender.once("destroyed", onDestroyed);
     try {
@@ -280,20 +334,21 @@ export function registerIpc(): void {
         getSettings(),
         validReq,
         (delta) => {
-          if (!sender.isDestroyed()) {
+          if (isSessionValid()) {
             sender.send(IPC.llmToken, { requestId: validReq.requestId, delta });
           }
         },
         controller.signal,
+        isSessionValid,
       );
-      if (!sender.isDestroyed()) sender.send(IPC.llmEnd, { requestId: validReq.requestId });
+      if (isSessionValid()) sender.send(IPC.llmEnd, { requestId: validReq.requestId });
     } catch (err) {
       const message = sanitizeErrorText(err);
-      const aborted = controller.signal.aborted;
+      const suppressed = controller.signal.aborted || !isSessionValid();
       if (!sender.isDestroyed()) {
         sender.send(IPC.llmEnd, {
           requestId: validReq.requestId,
-          error: aborted ? undefined : message,
+          error: suppressed ? undefined : message,
         });
       }
     } finally {
@@ -311,6 +366,80 @@ export function registerIpc(): void {
     if (entry && entry.senderId === e.sender.id) {
       entry.controller.abort();
       activeLlm.delete(requestId);
+    }
+  });
+
+  ipcMain.on(IPC.llmInvalidateSession, (e, generation: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    const validGen = validateSessionGeneration(generation);
+    if (validGen === null) return;
+    trackSenderGeneration(e.sender, validGen);
+    for (const [id, entry] of activeLlm.entries()) {
+      if (entry.senderId === e.sender.id) {
+        entry.controller.abort();
+        activeLlm.delete(id);
+      }
+    }
+    const activeSummary = activeSummaries.get(e.sender.id);
+    if (activeSummary) {
+      activeSummary.abort();
+      activeSummaries.delete(e.sender.id);
+    }
+    latestOverlayGeneration = Math.max(latestOverlayGeneration, validGen);
+    lastOverlayPayload = null;
+  });
+
+  ipcMain.handle(IPC.llmSummarize, async (e, rawReq: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const validReq = validateRollingSummaryRequest(rawReq);
+    if (!validReq) {
+      return {
+        ok: false,
+        status: "unavailable",
+        durationMs: 0,
+        errorCategory: "unknown",
+      };
+    }
+
+    const sender = e.sender;
+    const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+    if (validReq.sessionGeneration < currentGen) {
+      return {
+        ok: false,
+        status: "unavailable",
+        durationMs: 0,
+        errorCategory: "cancelled",
+      };
+    }
+    trackSenderGeneration(sender, validReq.sessionGeneration);
+
+    // Abort only an older pending summary for this sender; never disturb live activeLlm streams.
+    activeSummaries.get(sender.id)?.abort();
+    const controller = new AbortController();
+    activeSummaries.set(sender.id, controller);
+    const onDestroyed = (): void => controller.abort();
+    sender.once("destroyed", onDestroyed);
+
+    try {
+      const result = await generateRollingSummary(getSettings(), validReq, controller.signal);
+      const stillCurrent =
+        !controller.signal.aborted &&
+        !sender.isDestroyed() &&
+        (senderSessionGeneration.get(sender.id) ?? 0) <= validReq.sessionGeneration;
+      if (!stillCurrent) {
+        return {
+          ok: false,
+          status: "unavailable",
+          durationMs: result.durationMs,
+          errorCategory: "cancelled",
+        };
+      }
+      return result;
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+      if (activeSummaries.get(sender.id) === controller) {
+        activeSummaries.delete(sender.id);
+      }
     }
   });
 
@@ -371,6 +500,10 @@ export function registerIpc(): void {
     if (!isTrustedSender(e, ["control"])) return;
     const valid = validateOverlaySyncPayload(payload);
     if (!valid) return;
+    if (valid.sessionGeneration !== undefined) {
+      if (valid.sessionGeneration < latestOverlayGeneration) return;
+      latestOverlayGeneration = valid.sessionGeneration;
+    }
     lastOverlayPayload = valid;
     const overlay = getOverlayWindow();
     if (overlay && !overlay.isDestroyed()) overlay.webContents.send(IPC.overlaySync, valid);
