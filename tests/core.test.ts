@@ -4518,6 +4518,8 @@ test("Phase 7 end-to-end integration: full session lifecycle, live/manual conver
   useStore.getState().clearConversation();
 
   const mainSettings = makeSettings("meeting");
+  mainSettings.llm.provider = "openai";
+  mainSettings.llm.model = "gpt-4o-mini";
   mainSettings.apiKeys = { openai: "sk-proj-secretlivekey1234567890" };
   mainSettings.profile = normalizeUserProfile({
     role: "Staff Platform Engineer",
@@ -4528,6 +4530,8 @@ test("Phase 7 end-to-end integration: full session lifecycle, live/manual conver
     notes: "Cite latency SLAs.",
   });
   const rendererSettings = makeRendererSettings("meeting");
+  rendererSettings.llm.provider = "openai";
+  rendererSettings.llm.model = "gpt-4o-mini";
   rendererSettings.profile = { ...mainSettings.profile };
   rendererSettings.apiKeyStatus.openai = { configured: true, hint: "...7890" };
   useStore.getState().setSettings(rendererSettings);
@@ -4821,13 +4825,15 @@ test("Phase 7 hardening fixes: listen-only summary trigger, hung-transport timeo
   });
   useStore.getState().clearConversation();
   const listenSettings = makeRendererSettings("meeting");
+  listenSettings.llm.provider = "openai";
+  listenSettings.llm.model = "gpt-4o-mini";
   listenSettings.behavior.autoAnswer = false;
   listenSettings.apiKeyStatus.openai = { configured: true, hint: "...9999" };
   useStore.getState().setSettings(listenSettings);
 
   let listenAudio!: AudioEngineOptions;
-  let forgedMode = true;
-  let cancelNext = false;
+  let forgedMode = false;
+  let cancelNext = true;
   let utteranceIdx = 1;
   let summaryCalls = 0;
 
@@ -4886,23 +4892,32 @@ test("Phase 7 hardening fixes: listen-only summary trigger, hung-transport timeo
   );
 
   assert.equal(await listenPipeline.startSession(), true);
+  // First 10 listen-only turns trigger auto-summarizer even with autoAnswer=false; first call returns cancelled cleanly.
   for (let i = 0; i < 10; i++) {
     listenAudio.onUtterance(i % 2 === 0 ? "them" : "you", new Float32Array([0.1, 0.2]));
     await new Promise((r) => setTimeout(r, 8));
   }
   await new Promise((r) => setTimeout(r, 25));
 
-  // Mismatched forged version/watermark must be rejected cleanly
-  assert.ok(summaryCalls >= 1);
-  assert.equal(listenPipeline.getRollingSummary(), null);
-
-  // Cancelled job does not impose cooldown -> immediate retry with valid watermark succeeds
-  cancelNext = true;
-  await listenPipeline.triggerSummaryIfEligible();
+  assert.equal(summaryCalls, 1);
+  // Cancelled job must NOT impose cooldown or corrupt status to "unavailable"
   assert.equal(listenPipeline.getRollingSummaryStatus(), "idle");
 
+  // Because no cooldown was imposed, forged watermark/version attempt runs immediately and is rejected cleanly
+  forgedMode = true;
+  assert.equal(await listenPipeline.triggerSummaryIfEligible(), false);
+  assert.equal(summaryCalls, 2);
+  assert.equal(listenPipeline.getRollingSummary(), null);
+
+  // Valid retry after clearing forged mode inside a fresh listen session succeeds cleanly
+  await listenPipeline.newSession({ withAudio: true });
   forgedMode = false;
-  assert.equal(await listenPipeline.triggerSummaryIfEligible(), true);
+  cancelNext = false;
+  for (let i = 0; i < 10; i++) {
+    listenAudio.onUtterance(i % 2 === 0 ? "them" : "you", new Float32Array([0.1, 0.2]));
+    await new Promise((r) => setTimeout(r, 8));
+  }
+  await new Promise((r) => setTimeout(r, 25));
   assert.equal(listenPipeline.getRollingSummaryStatus(), "updated");
   assert.ok(listenPipeline.getRollingSummary());
 

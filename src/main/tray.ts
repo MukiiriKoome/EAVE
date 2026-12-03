@@ -1,6 +1,7 @@
-import { Menu, Tray, app, nativeImage } from "electron";
+import { Menu, Tray, app, nativeTheme } from "electron";
 import { APP_NAME } from "@shared/branding";
 import { IPC } from "@shared/ipc";
+import { getTrayIconImage } from "./appIcon";
 import {
   getControlWindow,
   showControlWindow,
@@ -10,51 +11,17 @@ import {
 } from "./windows";
 
 let tray: Tray | null = null;
+let themeListenerAttached = false;
 
-/**
- * Generates a crisp 22x22 RGBA bitmap icon (emerald green ring + dark center)
- * without external image files. Works reliably across Linux AppIndicator, Windows, and macOS.
- */
-function createTrayIcon(): Electron.NativeImage {
-  const size = 22;
-  const buf = Buffer.alloc(size * size * 4);
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const outerR = 9.5;
-  const innerR = 4.2;
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const idx = (y * size + x) * 4;
-
-      if (dist <= outerR) {
-        if (dist <= innerR) {
-          // Deep charcoal core (#111318)
-          buf[idx] = 17;
-          buf[idx + 1] = 19;
-          buf[idx + 2] = 24;
-          buf[idx + 3] = 255;
-        } else {
-          // Eave periwinkle accent (#9B9CFF)
-          buf[idx] = 155;
-          buf[idx + 1] = 156;
-          buf[idx + 2] = 255;
-          buf[idx + 3] = 255;
-        }
-      }
-    }
-  }
-
-  return nativeImage.createFromBitmap(buf, { width: size, height: size });
-}
+const onThemeUpdated = (): void => {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(getTrayIconImage());
+};
 
 export function createTray(): Tray {
   if (tray) return tray;
 
-  tray = new Tray(createTrayIcon());
+  tray = new Tray(getTrayIconImage());
   tray.setToolTip(`${APP_NAME} — Click to show or hide`);
 
   const menu = Menu.buildFromTemplate([
@@ -88,10 +55,19 @@ export function createTray(): Tray {
   tray.setContextMenu(menu);
   tray.on("click", () => showControlWindow());
 
+  if (process.platform === "win32" && !themeListenerAttached) {
+    nativeTheme.on("updated", onThemeUpdated);
+    themeListenerAttached = true;
+  }
+
   return tray;
 }
 
 export function destroyTray(): void {
+  if (themeListenerAttached) {
+    nativeTheme.removeListener("updated", onThemeUpdated);
+    themeListenerAttached = false;
+  }
   tray?.destroy();
   tray = null;
 }

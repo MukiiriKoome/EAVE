@@ -42,12 +42,12 @@ import { SecureKeyField } from "./SecureKeyField";
 import {
   Button,
   Card,
+  Combobox,
   Dialog,
   FOCUS_RING,
   FieldMessage,
   Input,
   Notice,
-  Select,
   StatusPill,
   type StatusTone,
 } from "./ui";
@@ -423,7 +423,6 @@ export function AiProvidersPanel({
           contextWindow: null,
         }));
 
-  const currentModelInList = availableModels.some((m) => m.id === modelDraft);
   const selectedModelDetail = availableModels.find((m) => m.id === modelDraft) ?? null;
 
   // Derived summaries (O(100), clean without effects)
@@ -758,26 +757,25 @@ export function AiProvidersPanel({
               </div>
 
               {availableModels.length > 0 && (
-                <Select
-                  aria-label={`${selectedMeta.name} discovered models`}
-                  value={currentModelInList ? modelDraft : "__custom__"}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    if (nextId === "__custom__") return;
+                <Combobox
+                  ariaLabel={`${selectedMeta.name} discovered models`}
+                  value={modelDraft}
+                  onChange={(nextId) => {
                     setModelDraft(nextId);
                     void commitModelSelection(selectedProvider, nextId);
                   }}
-                  options={[
-                    ...availableModels.map((m): [string, string] => [
-                      m.id,
-                      m.contextWindow
-                        ? `${m.displayName} (${Math.round(m.contextWindow / 1000)}k ctx)`
-                        : m.displayName,
-                    ]),
-                    ...(!currentModelInList
-                      ? [[`__custom__`, `Custom: ${modelDraft || "(manual)"}`] as [string, string]]
-                      : []),
-                  ]}
+                  options={availableModels.map((m) => ({
+                    value: m.id,
+                    label: m.displayName,
+                    description: m.contextWindow
+                      ? `${Math.round(m.contextWindow / 1000)}k context window`
+                      : undefined,
+                    disabled: false,
+                  }))}
+                  allowCustom={true}
+                  placeholder="Select or type model identifier…"
+                  loading={loadingModelsFor === selectedProvider}
+                  disabled={!inspectedConfigured}
                 />
               )}
 

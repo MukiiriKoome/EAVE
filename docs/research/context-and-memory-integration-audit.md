@@ -637,5 +637,14 @@ Phase 6 has been implemented on top of Phases 1–5; detailed architecture, safe
 - **Lifecycle, failure safety & privacy (`Pipeline`, `useStore`, `LivePanel.tsx`, `src/shared/diagnostics.ts`):** Preserves summaries across pause/resume and profile edits; clears on end/new/clear session; rejects stale/overlapping jobs; retains last valid summary with cooldown on errors/timeouts; exposes subtle progressive disclosure in `LivePanel`; never leaks summary text into `OverlaySyncPayload` or `diagnostics.json` (`summaryPresent`, `summaryIncluded`, `summaryCoveredTurns`, `estimatedSummaryTokens`, `summaryReducedOrOmitted`).
 - **Scope boundary:** Phase 7 has not been started; no cross-session memory, vector store, or cloud persistence exists.
 
+---
+
+## 20. Phase 7 Status Summary (End-to-End Integration, Reliability & Privacy Hardening)
+
+Phase 7 systematically audited and hardened Phases 1–6 across the renderer, preload, IPC, main process, prompt builder, token budgeter, summarizer, and overlay boundaries; full findings and manual verification steps are documented in [phase7-integration-reliability-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase7-integration-reliability-implementation.md).
+
+- **Hardening fixes applied:** Fixed mid-startup cancellation state sync and added `sourceSessionId` on banner `retry-answer` plus zero-copy backward transcript scan in `ControlApp.tsx`; triggered eligible rolling summaries in listen-only (`autoAnswer: false` / non-question) sessions, enforced exact `summaryVersion`/`lastSummarizedTurnSeq` validation, and prevented cancelled summary jobs from triggering failure cooldowns in `Pipeline`; added `AbortSignal` `Promise.race` protection in `generateRollingSummaryWithTransport`; reserved up to 35% of remaining context-block headroom for rolling summaries when competing against large profiles in `budgetConversation()`; unified `senderSessionGeneration` tracking and `destroyed` cleanup in `src/main/ipc.ts`.
+- **Verification:** `npm run typecheck`, `npm run lint`, `npm test` (**57 / 57 passed**, adding 2 multi-layer Phase 7 integration suites), `npm run build`, and `git diff --check` all exited `0`, plus an isolated Ubuntu GNOME Wayland Electron launch check against the built bundle. Interactive multi-turn live-provider and audio-hardware testing remains manual per Section 6 of the Phase 7 report.
+
 
 

@@ -1,20 +1,41 @@
 appId: com.eave.app
 productName: Eave
+executableName: eave
 directories:
   output: release
   buildResources: build
 files:
   - out/**/*
   - package.json
+extraResources:
+  - from: build/icon.png
+    to: icons/icon.png
+  - from: build/tray
+    to: tray
 mac:
   category: public.app-category.productivity
+  icon: build/icon.icns
   target:
     - dmg
     - zip
+dmg:
+  icon: build/icon.icns
 win:
+  icon: build/icon.ico
   target:
     - nsis
+nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
 linux:
   category: Utility
+  icon: build/icons
+  desktop:
+    Name: Eave
+    Comment: Intelligent desktop companion for live conversations
+    Icon: eave
+    StartupWMClass: Eave
   target:
     - AppImage
+    - deb

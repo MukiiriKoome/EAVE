@@ -269,8 +269,8 @@ export function FieldMessage({
 /* ------------------------------------------------------------------ Switch */
 
 /**
- * macOS-inspired accessible toggle switch (role="switch") with compositor-only
- * thumb translation and full keyboard + focus-visible support.
+ * Accessible toggle switch (role="switch") with full keyboard + focus-visible support.
+ * Space/Enter toggles, announces state to screen readers.
  */
 export function Switch({
   checked,
@@ -283,27 +283,37 @@ export function Switch({
   label: string;
   disabled?: boolean;
 }): JSX.Element {
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      onChange(!checked);
+    }
+  };
+
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
-        checked
-          ? "border-accent bg-accent"
-          : "border-line-strong bg-bg-elevated hover:border-ink-muted"
-      }`}
-    >
+    <label className="inline-flex items-center gap-2 cursor-pointer">
       <span
-        aria-hidden="true"
-        className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-150 ${
-          checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
+        role="switch"
+        aria-checked={checked}
+        aria-disabled={disabled}
+        tabIndex={disabled ? -1 : 0}
+        onKeyDown={handleKeyDown}
+        onClick={() => !disabled && onChange(!checked)}
+        className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
+          checked
+            ? "border-accent bg-accent"
+            : "border-line-strong bg-bg-elevated hover:border-ink-muted"
         }`}
-      />
-    </button>
+      >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-150 ${
+            checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
+          }`}
+        />
+      </span>
+      <span className="text-[13px] text-ink-primary">{label}</span>
+    </label>
   );
 }
 
@@ -405,7 +415,7 @@ export function Popover({
       ref={panelRef}
       role={role}
       aria-label={ariaLabel}
-      className={`animate-popover absolute top-full z-40 mt-2 rounded-xl border border-line bg-bg-popover shadow-popover ${
+      className={`animate-popover absolute top-full z-[var(--z-popover)] mt-2 rounded-xl border border-line bg-bg-popover shadow-popover ${
         align === "right" ? "right-0" : "left-0"
       } ${widthClass} ${className}`}
     >
@@ -442,54 +452,63 @@ export function Dialog({
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    const prev = document.activeElement as HTMLElement | null;
+    if (open) {
+      const prevActive = document.activeElement as HTMLElement;
+      triggerRef.current = prevActive;
 
-    // Prefer focusing the designated safe action (e.g. Cancel) rather than a destructive confirm button.
-    const root = dialogRef.current;
-    if (root) {
-      const safeBtn = root.querySelector<HTMLElement>('[data-dialog-safe="true"]');
-      const closeBtn = root.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
-      (safeBtn ?? closeBtn ?? root).focus();
-    }
-
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-        return;
+      const root = dialogRef.current;
+      if (root) {
+        const safeBtn = root.querySelector<HTMLElement>('[data-dialog-safe="true"]');
+        const closeBtn = root.querySelector<HTMLElement>('button[aria-label="Close dialog"]');
+        (safeBtn ?? closeBtn ?? root).focus();
       }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
+
+      const onKey = (e: KeyboardEvent): void => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+          return;
         }
-      }
-    };
+        if (e.key === "Tab" && dialogRef.current) {
+          const focusables = Array.from(
+            dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+          );
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
 
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      prev?.focus?.();
-    };
+      window.addEventListener("keydown", onKey);
+      return () => {
+        window.removeEventListener("keydown", onKey);
+        triggerRef.current?.focus?.();
+        triggerRef.current = null;
+      };
+    } else {
+      const el = triggerRef.current;
+      if (el) {
+        el.focus();
+        triggerRef.current = null;
+      }
+    }
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -542,7 +561,7 @@ export function Tooltip({
       {children}
       <span
         role="tooltip"
-        className={`pointer-events-none absolute left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 text-[11px] font-medium text-ink-primary opacity-0 shadow-popover transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 ${
+        className={`pointer-events-none absolute left-1/2 z-[var(--z-popover)] -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 text-[11px] font-medium text-ink-primary opacity-0 shadow-popover transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 ${
           side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
         }`}
       >
@@ -555,6 +574,17 @@ export function Tooltip({
 /* ------------------------------------------------------------------- Toast */
 
 export type ToastTone = FeedbackTone;
+
+export interface ToastItem {
+  id: string;
+  title?: string;
+  message: string;
+  tone: ToastTone;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
+}
 
 /** Trigger a subtle, deduplicated toast via the unified feedback service. */
 export function showToast(
@@ -573,73 +603,86 @@ const TOAST_SEVERITY_LABEL: Record<ToastTone, string> = {
   error: "Error: ",
 };
 
-/**
- * Stacked floating pill toast viewport powered by `useFeedbackStore`.
- * Deduplicated, keyboard-dismissible, non-blocking, and safe on narrow windows.
- */
-export function ToastViewport({ className = "" }: { className?: string }): JSX.Element | null {
-  const toasts = useFeedbackStore((s) => s.toasts);
-  const dismissToast = useFeedbackStore((s) => s.dismissToast);
-  if (toasts.length === 0) return null;
+const TONE_CLASSES: Record<ToastTone, string> = {
+  success: "border-state-success-border",
+  info: "border-line",
+  warning: "border-state-warning-border",
+  error: "border-state-error-border",
+};
+
+const TONE_ICONS: Record<ToastTone, ReactNode> = {
+  success: <Check size={14} strokeWidth={2} className="shrink-0 text-state-success" aria-hidden="true" />,
+  error: (
+    <AlertCircle size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-state-error" aria-hidden="true" />
+  ),
+  warning: (
+    <AlertTriangle size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-state-warning" aria-hidden="true" />
+  ),
+  info: <Info size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-accent-text" aria-hidden="true" />,
+};
+
+/** Individual toast component with proper ARIA roles. */
+export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: string) => void }): JSX.Element {
+  const isError = toast.tone === "error";
+  const liveRegion = isError ? "assertive" : "polite";
 
   return (
     <div
-      aria-label="Notifications"
-      className={`pointer-events-none fixed bottom-5 left-1/2 z-50 flex w-full max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col-reverse items-center gap-2 ${className}`}
+      role="status"
+      aria-live={liveRegion}
+      className={`animate-entry flex max-w-[440px] items-start gap-2.5 rounded-xl border bg-bg-popover px-3.5 py-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
     >
-      {toasts.map((toast) => {
-        const isError = toast.tone === "error";
-        const icon =
-          toast.tone === "success" ? (
-            <Check size={14} strokeWidth={2} className="shrink-0 text-state-success" aria-hidden="true" />
-          ) : toast.tone === "error" ? (
-            <AlertCircle
-              size={14}
-              strokeWidth={ICON_STROKE}
-              className="shrink-0 text-state-error"
-              aria-hidden="true"
-            />
-          ) : toast.tone === "warning" ? (
-            <AlertTriangle
-              size={14}
-              strokeWidth={ICON_STROKE}
-              className="shrink-0 text-state-warning"
-              aria-hidden="true"
-            />
-          ) : (
-            <Info
-              size={14}
-              strokeWidth={ICON_STROKE}
-              className="shrink-0 text-accent-text"
-              aria-hidden="true"
-            />
-          );
+      <div className="shrink-0 mt-0.5">{TONE_ICONS[toast.tone]}</div>
+      <div className="flex-1 min-w-0">
+        {toast.title && (
+          <div className="font-medium text-ink-primary">{toast.title}</div>
+        )}
+        <div className="text-[12.5px] text-ink-secondary leading-snug">
+          <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
+          {toast.message}
+        </div>
+      </div>
+      {toast.action && (
+        <Button variant="ghost" size="sm" onClick={toast.action.onClick}>
+          {toast.action.label}
+        </Button>
+      )}
+      <IconButton
+        size="xs"
+        variant="ghost"
+        onClick={() => onDismiss(toast.id)}
+        aria-label="Dismiss notification"
+      >
+        <X size={12} strokeWidth={ICON_STROKE} />
+      </IconButton>
+    </div>
+  );
+}
 
-        return (
-          <div
-            key={toast.id}
-            role={isError ? "alert" : "status"}
-            aria-live={isError ? "assertive" : "polite"}
-            className={`animate-entry pointer-events-auto flex max-w-[440px] items-center gap-2 rounded-full border bg-bg-popover py-1.5 pl-3.5 pr-2 text-[12.5px] font-medium text-ink-primary shadow-toast ${
-              isError ? "border-state-error-border" : "border-line"
-            }`}
-          >
-            {icon}
-            <span className="min-w-0 leading-snug">
-              <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
-              {toast.message}
-            </span>
-            <button
-              type="button"
-              onClick={() => dismissToast(toast.id)}
-              aria-label="Dismiss notification"
-              className={`ml-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
-            >
-              <X size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
-            </button>
-          </div>
-        );
-      })}
+/** Toast viewport - accessible notification region. */
+export function ToastViewport({ className = "" }: { className?: string }): JSX.Element | null {
+  const toasts = useFeedbackStore((s) => s.toasts);
+  const dismissToast = useFeedbackStore((s) => s.dismissToast);
+
+  if (toasts.length === 0) return null;
+
+  // Map legacy ToastItem to new ToastItem format
+  const mappedToasts: ToastItem[] = toasts.map((t) => ({
+    id: t.id,
+    message: t.message,
+    tone: t.tone,
+  }));
+
+  return (
+    <div
+      role="region"
+      aria-label="Notifications"
+      aria-live="polite"
+      className={`pointer-events-none fixed bottom-4 right-4 z-[var(--z-toast)] flex w-full max-w-[calc(100vw-2rem)] flex-col gap-2 ${className}`}
+    >
+      {mappedToasts.map((toast) => (
+        <Toast key={toast.id} toast={toast} onDismiss={dismissToast} />
+      ))}
     </div>
   );
 }
@@ -747,6 +790,7 @@ export function Notice({
 /**
  * Renders deduplicated persistent banners from `useFeedbackStore`.
  * Keeps unresolved issues calm, compact, actionable, and cleanly stacked on small windows.
+ * @deprecated Use ToastViewport for transient notifications. BannerStack remains for persistent banners.
  */
 export function BannerStack({
   onAction,
@@ -793,7 +837,7 @@ export function BannerStack({
 
 export type StatusTone = "neutral" | "accent" | "success" | "warning" | "error";
 
-const TONE_CLASSES: Record<StatusTone, { pill: string; dot: string }> = {
+const TONE_CLASSES_STATUS: Record<StatusTone, { pill: string; dot: string }> = {
   neutral: { pill: "bg-bg-elevated text-ink-secondary", dot: "bg-ink-muted" },
   accent: { pill: "bg-accent-tint text-accent-text", dot: "bg-accent" },
   success: { pill: "bg-state-success-soft text-state-success", dot: "bg-state-success" },
@@ -812,7 +856,7 @@ export function StatusIndicator({
   label?: string;
   className?: string;
 }): JSX.Element {
-  const t = TONE_CLASSES[tone];
+  const t = TONE_CLASSES_STATUS[tone];
   return (
     <span className={`inline-flex items-center gap-1.5 text-[12px] text-ink-muted ${className}`}>
       <span
@@ -837,7 +881,7 @@ export function StatusPill({
   className?: string;
   children: ReactNode;
 }): JSX.Element {
-  const t = TONE_CLASSES[tone];
+  const t = TONE_CLASSES_STATUS[tone];
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${t.pill} ${className}`}
@@ -962,12 +1006,7 @@ export function Spinner({
       aria-hidden="true"
     >
       <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-      <path
-        d="M14 8a6 6 0 0 0-6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -1013,3 +1052,10 @@ export function LevelMeter({
     </div>
   );
 }
+
+/* Re-export new components */
+export { Combobox } from "./Combobox";
+export type { ComboboxOption, ComboboxProps } from "./Combobox";
+
+export { Disclosure } from "./Disclosure";
+export type { DisclosureProps } from "./Disclosure";

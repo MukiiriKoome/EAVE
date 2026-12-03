@@ -18,6 +18,7 @@ import {
   shouldOverlaySpanAllWorkspaces,
 } from "@shared/privacyStatus";
 import type { PrivacyRuntimeStatus, ShortcutRegistrationStatus } from "@shared/types";
+import { getAppIconPath } from "./appIcon";
 import { getPlatformInfo } from "./platform";
 import { getSettings, saveSettings } from "./settings";
 
@@ -185,6 +186,7 @@ export function createControlWindow(): BrowserWindow {
     minWidth: CONTROL_MIN_WIDTH,
     minHeight: CONTROL_MIN_HEIGHT,
     title: APP_NAME,
+    icon: getAppIconPath(),
     backgroundColor: "#101218",
     autoHideMenuBar: true,
     show: false,
@@ -302,6 +304,8 @@ export function createOverlayWindow(): BrowserWindow {
     minHeight: OVERLAY_MIN_HEIGHT,
     x: initialBounds.x,
     y: initialBounds.y,
+    title: APP_NAME,
+    icon: getAppIconPath(),
     frame: false,
     transparent: true,
     resizable: true,

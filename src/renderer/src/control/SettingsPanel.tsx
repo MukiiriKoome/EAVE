@@ -75,6 +75,7 @@ import {
   BannerStack,
   Button,
   Dialog,
+  Disclosure,
   FOCUS_RING,
   FieldMessage,
   Input,
@@ -830,16 +831,14 @@ export function SettingsPanel({
                   />
                 </SettingGroup>
 
-                <details className="group rounded-xl border border-line-subtle bg-bg-surface">
-                  <summary
-                    className={`flex cursor-pointer list-none items-center justify-between rounded-xl px-4 py-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
-                  >
-                    <span>Advanced voice detection</span>
-                    <span className="text-[11.5px] text-ink-muted group-open:hidden">Show</span>
-                    <span className="hidden text-[11.5px] text-ink-muted group-open:inline">
-                      Hide
+                <Disclosure
+                  summary={
+                    <span className="flex items-center justify-between w-full">
+                      <span>Advanced voice detection</span>
                     </span>
-                  </summary>
+                  }
+                  className="rounded-xl border border-line-subtle bg-bg-surface"
+                >
                   <div className="space-y-4 border-t border-line-subtle px-4 py-3.5">
                     <RangeField
                       label="Voice sensitivity threshold"
@@ -862,7 +861,7 @@ export function SettingsPanel({
                       onChange={(v) => void savePatch({ capture: { silenceMs: v } })}
                     />
                   </div>
-                </details>
+                </Disclosure>
               </SectionShell>
             )}
 
@@ -1463,37 +1462,33 @@ export function SettingsPanel({
                   )}
                 </SettingGroup>
 
-                <details
-                  className="group rounded-xl border border-line-subtle bg-bg-surface"
-                  open={filledContextCount > 0}
-                >
-                  <summary
-                    className={`flex cursor-pointer list-none items-center justify-between rounded-xl px-4 py-3 text-[12.5px] font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
-                  >
-                    <span>
-                      Saved context notes{filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {filledContextCount > 0 && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            setClearContextDialogOpen(true);
-                          }}
-                        >
-                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                          <span>Clear context</span>
-                        </Button>
-                      )}
-                      <span className="text-[11.5px] text-ink-muted group-open:hidden">Show</span>
-                      <span className="hidden text-[11.5px] text-ink-muted group-open:inline">
-                        Hide
+                <Disclosure
+                  summary={
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span>
+                        Saved context notes{filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}
                       </span>
+                      <div className="flex items-center gap-2">
+                        {filledContextCount > 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setClearContextDialogOpen(true);
+                            }}
+                          >
+                            <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                            <span>Clear context</span>
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </summary>
+                  }
+                  defaultOpen={filledContextCount > 0}
+                  className="rounded-xl border border-line-subtle bg-bg-surface"
+                >
                   <div className="space-y-3.5 border-t border-line-subtle px-4 py-3.5">
                     <Notice
                       tone="info"
@@ -1536,7 +1531,7 @@ export function SettingsPanel({
                       </>
                     )}
                   </div>
-                </details>
+                </Disclosure>
               </SectionShell>
             )}
 
