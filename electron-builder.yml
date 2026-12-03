@@ -30,6 +30,7 @@ nsis:
   installerHeaderIcon: build/icon.ico
 linux:
   category: Utility
+  maintainer: Eesh Saxena <noreply@eave.app>
   icon: build/icons
   desktop:
     Name: Eave

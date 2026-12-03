@@ -9,6 +9,7 @@ import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import { useStore } from "../store";
 import { AudioCheck } from "./AudioCheck";
+import { EaveAppIcon } from "./EaveBrand";
 import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Sparkles } from "./icons";
 import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Select, Spinner } from "./ui";
 
@@ -213,6 +214,18 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
         </div>
       }
     >
+      <div className="mb-4 flex items-center gap-3.5 rounded-xl border border-line-subtle bg-bg-subtle/60 px-3.5 py-2.5">
+        <EaveAppIcon size={64} className="shrink-0" />
+        <div className="min-w-0">
+          <div className="text-[14px] font-semibold tracking-[-0.015em] text-ink-primary">
+            Eave
+          </div>
+          <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
+            Private, real-time copilot for live interviews, meetings, and calls.
+          </p>
+        </div>
+      </div>
+
       {/* Stepper */}
       <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-bg-subtle p-1">
         {stepsMeta.map((s) => {

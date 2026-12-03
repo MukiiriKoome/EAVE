@@ -8,6 +8,7 @@ import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
+import { EaveMark } from "../components/EaveBrand";
 import {
   AlignLeft,
   ArrowRight,
@@ -15,7 +16,6 @@ import {
   ChevronDown,
   Copy,
   ICON_STROKE,
-  Mic,
   RefreshCw,
   Trash2,
   Zap,
@@ -651,7 +651,7 @@ export function LivePanel({
               /* Calm centered Empty State — no large empty answer box */
               <div className="mx-auto flex h-full w-full max-w-[436px] flex-col justify-center pb-8">
                 <EmptyState
-                  icon={<Mic size={19} strokeWidth={ICON_STROKE} />}
+                  icon={<EaveMark size={20} />}
                   title="Ask, or start listening"
                   description="Answers appear here as the conversation unfolds."
                 >

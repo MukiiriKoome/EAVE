@@ -19,6 +19,7 @@ import {
   toggleOverlay,
   togglePanicHide,
 } from "./windows";
+import { getAppIconImage, getAppIconPath } from "./appIcon";
 import { createTray, destroyTray } from "./tray";
 import { IPC } from "@shared/ipc";
 import { buildContentSecurityPolicy } from "@shared/ipcValidation";
@@ -166,6 +167,17 @@ const onPowerResumeOrUnlock = (): void => {
 };
 
 function bootstrap(): void {
+  const iconPath = getAppIconPath();
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion(),
+    copyright: "MIT License",
+    ...(iconPath ? { iconPath } : {}),
+  });
+  if (!app.isPackaged && process.platform === "darwin") {
+    const dockIcon = getAppIconImage();
+    if (dockIcon) app.dock?.setIcon(dockIcon);
+  }
   setupSession();
   registerIpc();
   createWindows();
@@ -181,6 +193,9 @@ if (!gotLock) {
 } else {
   app.setName(APP_NAME);
   if (process.platform === "win32") app.setAppUserModelId(APP_ID);
+  if (process.platform === "linux" && !process.env.CHROME_DESKTOP) {
+    process.env.CHROME_DESKTOP = "eave.desktop";
+  }
 
   app.on("second-instance", () => {
     handleSecondInstance();

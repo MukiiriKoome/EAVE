@@ -5,6 +5,7 @@
   "author": "Eesh Saxena",
   "license": "MIT",
   "main": "./out/main/index.js",
+  "desktopName": "eave.desktop",
   "homepage": "https://github.com/eeshsaxena/keet",
   "repository": {
     "type": "git",

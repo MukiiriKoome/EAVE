@@ -9,6 +9,7 @@ import {
   Sparkles,
   UserRound,
 } from "./icons";
+import { EaveBrandTile } from "./EaveBrand";
 import { Card, Notice } from "./ui";
 
 const FLOW_STEPS = [
@@ -65,14 +66,17 @@ const FLOW_STEPS = [
 export function HowEaveWorks(): JSX.Element {
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink-primary">
-          How Eave works
-        </h1>
-        <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
-          A transparent look at Eave&apos;s two-window architecture, live pipeline, and why hiding the
-          floating overlay does not interrupt listening or AI generation.
-        </p>
+      <header className="flex items-start gap-3">
+        <EaveBrandTile size="md" />
+        <div className="min-w-0">
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink-primary">
+            How Eave works
+          </h1>
+          <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
+            A transparent look at Eave&apos;s two-window architecture, live pipeline, and why hiding the
+            floating overlay does not interrupt listening or AI generation.
+          </p>
+        </div>
       </header>
 
       {/* Compact visual pipeline flow */}

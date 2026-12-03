@@ -14,11 +14,11 @@ import {
 } from "./icons";
 
 /**
- * Minimal geometric Eave brand mark: an open acoustic ring.
- * Crisp at 14px–24px in title bars, overlays, and docks without cliché tropes.
+ * Official Eave monochrome brand mark from `src/assets/eave-mark.svg`.
+ * Renders an open acoustic ring enclosing five balanced equalizer bars using `currentColor`.
  */
 export function EaveMark({
-  size = 16,
+  size = 18,
   className = "",
 }: {
   size?: number;
@@ -28,22 +28,24 @@ export function EaveMark({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 24 24"
+      viewBox="236 236 552 552"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       aria-hidden="true"
     >
-      <circle
-        cx="12"
-        cy="12"
-        r="7.5"
-        stroke="currentColor"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeDasharray="39.5 7.7"
-        transform="rotate(-58 12 12)"
-      />
+      <g fill="none" stroke="currentColor" strokeLinecap="round">
+        <path
+          d="M688.1 388.7 A215 215 0 1 0 688.1 635.3"
+          strokeWidth="76"
+          transform="rotate(22 512 512)"
+        />
+        <line x1="380" y1="484" x2="380" y2="540" strokeWidth="36" />
+        <line x1="440" y1="450" x2="440" y2="574" strokeWidth="36" />
+        <line x1="500" y1="396" x2="500" y2="628" strokeWidth="36" />
+        <line x1="560" y1="410" x2="560" y2="614" strokeWidth="36" />
+        <line x1="620" y1="456" x2="620" y2="568" strokeWidth="36" />
+      </g>
     </svg>
   );
 }
@@ -58,9 +60,9 @@ export function EaveBrandTile({
     size === "xs"
       ? "h-5 w-5 rounded-md"
       : size === "md"
-        ? "h-8 w-8 rounded-[10px]"
+        ? "h-[34px] w-[34px] rounded-[10px]"
         : "h-[26px] w-[26px] rounded-lg";
-  const iconSize = size === "xs" ? 13 : size === "md" ? 18 : 15;
+  const iconSize = size === "xs" ? 14 : size === "md" ? 20 : 18;
   return (
     <div
       className={`grid shrink-0 place-items-center bg-accent-tint text-accent-text ${box}`}
@@ -68,6 +70,30 @@ export function EaveBrandTile({
     >
       <EaveMark size={iconSize} />
     </div>
+  );
+}
+
+/**
+ * Full Eave application icon (`src/assets/eave-icon.svg`).
+ * Reserved for hero displays (64–96px) in Onboarding and About views.
+ */
+export function EaveAppIcon({
+  size = 64,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}): JSX.Element {
+  return (
+    <img
+      src="./eave-icon.svg"
+      width={size}
+      height={size}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={className}
+    />
   );
 }
 
