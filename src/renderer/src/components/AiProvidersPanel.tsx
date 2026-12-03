@@ -23,7 +23,6 @@ import {
   type DiagnosticsSnapshot,
   type LlmProviderId,
   type ModelDiscoveryResult,
-  type ProviderHealthStatus,
   type RendererSettings,
   type SettingsPatch,
   type TestConnectionResult,
@@ -79,20 +78,40 @@ function formatShortTime(ts: number | null | undefined): string {
   });
 }
 
-function healthStatusMeta(status: ProviderHealthStatus): { label: string; tone: StatusTone; pulse?: boolean } {
+function providerConfigState(
+  provider: LlmProviderId,
+  settings: RendererSettings,
+  testingProviders: Partial<Record<LlmProviderId, boolean>>,
+  diagnostics: DiagnosticsSnapshot | null,
+): {
+  state: "not-configured" | "configured" | "testing" | "connected" | "failed";
+  label: string;
+  tone: StatusTone;
+  pulse?: boolean;
+} {
+  if (testingProviders[provider]) {
+    return { state: "testing", label: "Testing…", tone: "accent", pulse: true };
+  }
+  const health = diagnostics?.health[provider];
+  const configured = isLlmProviderConfigured(provider, {
+    endpoints: settings.endpoints,
+    apiKeyStatus: settings.apiKeyStatus,
+  });
+  if (!configured) {
+    return { state: "not-configured", label: "Not configured", tone: "neutral" };
+  }
+  const status = health?.status ?? "not-tested";
   switch (status) {
-    case "testing":
-      return { label: "Testing…", tone: "accent", pulse: true };
     case "connected":
-      return { label: "Connected", tone: "success" };
+      return { state: "connected", label: "Connected", tone: "success" };
     case "auth-failed":
-      return { label: "Authentication failed", tone: "error" };
+      return { state: "failed", label: "Auth failed", tone: "error" };
     case "inference-failed":
-      return { label: "Inference failed", tone: "error" };
+      return { state: "failed", label: "Inference failed", tone: "error" };
     case "unavailable":
-      return { label: "Unavailable", tone: "warning" };
+      return { state: "failed", label: "Unavailable", tone: "warning" };
     default:
-      return { label: "Not tested", tone: "neutral" };
+      return { state: "configured", label: "Configured", tone: "accent" };
   }
 }
 
@@ -392,11 +411,7 @@ export function AiProvidersPanel({
   };
 
   const activeMeta = PROVIDER_CATALOG[settings.llm.provider];
-  const activeHealth = diagnostics?.health[settings.llm.provider];
-  const activeEffectiveHealth: ProviderHealthStatus = testingProviders[settings.llm.provider]
-    ? "testing"
-    : activeHealth?.status ?? "not-tested";
-  const activeHealthPill = healthStatusMeta(activeEffectiveHealth);
+  const activeConfigState = providerConfigState(settings.llm.provider, settings, testingProviders, diagnostics);
   const activeInFlight =
     answering || (diagnostics?.activeRequests[settings.llm.provider] ?? 0) > 0;
   const activeConfigured = isLlmProviderConfigured(settings.llm.provider, {
@@ -406,10 +421,7 @@ export function AiProvidersPanel({
 
   const selectedMeta = PROVIDER_CATALOG[selectedProvider];
   const selectedHealth = diagnostics?.health[selectedProvider];
-  const selectedEffectiveHealth: ProviderHealthStatus = testingProviders[selectedProvider]
-    ? "testing"
-    : selectedHealth?.status ?? "not-tested";
-  const selectedHealthPill = healthStatusMeta(selectedEffectiveHealth);
+  const selectedConfigState = providerConfigState(selectedProvider, settings, testingProviders, diagnostics);
   const selectedDiscovery = discoveryByProvider[selectedProvider];
   const selectedTestResult = testResults[selectedProvider];
 
@@ -483,7 +495,7 @@ export function AiProvidersPanel({
         </div>
       </header>
 
-      {/* Active provider status bar (always separates Configured vs Health vs In-flight) */}
+      {/* Active provider status bar */}
       <Card variant="surface" className="px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -508,8 +520,8 @@ export function AiProvidersPanel({
             <StatusPill tone={activeConfigured ? "neutral" : "warning"}>
               {activeConfigured ? "Configured" : "Key / URL missing"}
             </StatusPill>
-            <StatusPill tone={activeHealthPill.tone} pulse={activeHealthPill.pulse}>
-              Health: {activeHealthPill.label}
+            <StatusPill tone={activeConfigState.tone} pulse={activeConfigState.pulse}>
+              {activeConfigState.label}
             </StatusPill>
           </div>
         </div>
@@ -523,25 +535,7 @@ export function AiProvidersPanel({
               const meta = PROVIDER_CATALOG[id];
               const active = settings.llm.provider === id;
               const selected = selectedProvider === id;
-              const configured = isLlmProviderConfigured(id, {
-                endpoints: settings.endpoints,
-                apiKeyStatus: settings.apiKeyStatus,
-              });
-              const hStatus: ProviderHealthStatus = testingProviders[id]
-                ? "testing"
-                : diagnostics?.health[id]?.status ?? "not-tested";
-              const dotTone =
-                hStatus === "testing"
-                  ? "bg-accent animate-pulse"
-                  : hStatus === "connected"
-                    ? "bg-state-success"
-                    : hStatus === "auth-failed" || hStatus === "inference-failed"
-                      ? "bg-state-error"
-                      : hStatus === "unavailable"
-                        ? "bg-state-warning"
-                        : configured
-                          ? "bg-accent"
-                          : "bg-ink-muted/40";
+              const configState = providerConfigState(id, settings, testingProviders, diagnostics);
 
               return (
                 <button
@@ -556,13 +550,31 @@ export function AiProvidersPanel({
                       : "border-line-subtle bg-bg-surface text-ink-secondary hover:border-line hover:text-ink-primary"
                   }`}
                 >
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${dotTone}`} aria-hidden="true" />
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      configState.state === "testing"
+                        ? "bg-accent animate-pulse"
+                        : configState.state === "connected"
+                          ? "bg-state-success"
+                          : configState.state === "failed"
+                            ? "bg-state-error"
+                            : configState.state === "configured"
+                              ? "bg-accent"
+                              : "bg-ink-muted/40"
+                    }`}
+                    aria-hidden="true"
+                  />
                   <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
                     {meta.shortName}
                   </span>
                   {active && (
                     <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-accent-text">
                       Active
+                    </span>
+                  )}
+                  {configState.state === "configured" && !active && (
+                    <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                      Ready
                     </span>
                   )}
                 </button>
@@ -842,15 +854,15 @@ export function AiProvidersPanel({
               </div>
             </div>
 
-            {/* Provider health & action footer (Health separated from performance!) */}
+            {/* Provider health & action footer */}
             <div className="space-y-2.5 border-t border-line-subtle pt-3">
               <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[12px] font-medium text-ink-primary">
                     Provider health (reachability &amp; auth only)
                   </span>
-                  <StatusPill tone={selectedHealthPill.tone} pulse={selectedHealthPill.pulse}>
-                    {selectedHealthPill.label}
+                  <StatusPill tone={selectedConfigState.tone} pulse={selectedConfigState.pulse}>
+                    {selectedConfigState.label}
                   </StatusPill>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] text-ink-secondary sm:grid-cols-3">
@@ -960,9 +972,7 @@ export function AiProvidersPanel({
                       endpoints: settings.endpoints,
                       apiKeyStatus: settings.apiKeyStatus,
                     });
-                    const pill = healthStatusMeta(
-                      testingProviders[id] ? "testing" : h?.status ?? "not-tested",
-                    );
+                    const configState = providerConfigState(id, settings, testingProviders, diagnostics);
                     return (
                       <tr key={id}>
                         <td className="py-2 pr-3 font-medium text-ink-primary">
@@ -973,8 +983,8 @@ export function AiProvidersPanel({
                         </td>
                         <td className="py-2 pr-3 text-ink-secondary">{cfg ? "Yes" : "No"}</td>
                         <td className="py-2 pr-3">
-                          <StatusPill tone={pill.tone} pulse={pill.pulse}>
-                            {pill.label}
+                          <StatusPill tone={configState.tone} pulse={configState.pulse}>
+                            {configState.label}
                           </StatusPill>
                         </td>
                         <td className="py-2 pr-3 text-ink-secondary">
