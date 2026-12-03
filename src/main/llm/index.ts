@@ -2,155 +2,521 @@ import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import {
-  LLM_MODEL_SUGGESTIONS,
-  type LlmProviderId,
-  type LlmRequest,
-  type Settings,
-  type TestConnectionResult,
-} from "@shared/types";
+  BENCHMARK_CONTROLLED_PROMPT,
+  BENCHMARK_MAX_OUTPUT_TOKENS,
+  buildBenchmarkAssessment,
+  calculateTokensPerSecond,
+} from "@shared/diagnostics";
 import {
+  classifyProviderError,
   formatProviderError,
-  providerDisplayName,
   redactSecrets,
 } from "@shared/feedback";
-import { buildPrompt } from "./prompt";
+import {
+  getProviderSelectedModel,
+  PROVIDER_CATALOG,
+} from "@shared/providers";
+import type {
+  BenchmarkProviderResult,
+  BenchmarkRequest,
+  BenchmarkRunRecord,
+  ContextWindowSource,
+  LlmConversation,
+  LlmErrorCategory,
+  LlmProviderId,
+  LlmRequest,
+  ModelDiscoveryResult,
+  RequestMetricStatus,
+  Settings,
+  TestConnectionResult,
+} from "@shared/types";
+import {
+  markConnectionTestStart,
+  markProviderRequestEnd,
+  markProviderRequestStart,
+  recordBenchmarkRun,
+  recordConnectionTest,
+  recordModelDiscovery,
+} from "../diagnostics";
+import {
+  ContextBudgetError,
+  DEFAULT_REQUESTED_OUTPUT_TOKENS,
+  executeWithContextBudgetRetry,
+} from "./budget";
+import { buildConversationWithSegments, formatProviderRequestPayload } from "./prompt";
+import {
+  collectKnownSecrets,
+  createProviderTestCoordinator,
+  ProviderConfigError,
+  resolveOpenAiCompatibleTarget,
+  resolveProviderKey,
+} from "./providerService";
 
 const MAX_TOKENS = 1024;
 const STREAM_IDLE_TIMEOUT_MS = 35_000;
-const TEST_CONNECTION_TIMEOUT_MS = 12_000;
+const STREAM_TOTAL_TIMEOUT_MS = 120_000;
+const BENCHMARK_TIMEOUT_MS = 25_000;
 
-class ProviderConfigError extends Error {
-  constructor(
-    message: string,
-    public readonly kind: "missingKey" | "missingEndpoint",
-  ) {
-    super(message);
-  }
-}
+const testCoordinator = createProviderTestCoordinator();
 
-function requireKey(key: string | undefined, provider: LlmProviderId): string {
-  if (!key || !key.trim()) {
-    throw new ProviderConfigError(
-      formatProviderError(provider, null, { missingKey: true }).message,
-      "missingKey",
+const diagnosticsSink = {
+  onTestStart: markConnectionTestStart,
+  onTestComplete: recordConnectionTest,
+  onModelDiscovery: recordModelDiscovery,
+};
+
+const defaultTestTransport = {
+  runInferenceTest: async ({
+    provider,
+    model,
+    apiKey,
+    baseURL,
+    signal,
+  }: {
+    provider: LlmProviderId;
+    model: string;
+    apiKey: string;
+    baseURL: string | undefined;
+    signal: AbortSignal;
+  }): Promise<void> => {
+    if (provider === "anthropic") {
+      const client = new Anthropic({ apiKey });
+      await client.messages.create(
+        {
+          model,
+          max_tokens: 8,
+          messages: [{ role: "user", content: "Reply with OK." }],
+        },
+        { signal },
+      );
+      return;
+    }
+
+    if (provider === "gemini") {
+      const ai = new GoogleGenAI({ apiKey });
+      await ai.models.generateContent({
+        model: model || "gemini-2.5-flash",
+        contents: "Reply with OK.",
+        config: {
+          maxOutputTokens: 8,
+          abortSignal: signal,
+        },
+      });
+      return;
+    }
+
+    const client = new OpenAI({ apiKey, baseURL });
+    await client.chat.completions.create(
+      {
+        model,
+        max_tokens: 8,
+        messages: [{ role: "user", content: "Reply with OK." }],
+      },
+      { signal },
     );
-  }
-  return key.trim();
+  },
+  listGeminiModels: async (apiKey: string) => {
+    const ai = new GoogleGenAI({ apiKey });
+    return ai.models.list();
+  },
+};
+
+function createOpenAiCompatibleClient(settings: Settings, provider: LlmProviderId): OpenAI {
+  const { apiKey, baseURL } = resolveOpenAiCompatibleTarget(settings, provider);
+  return new OpenAI({ apiKey, baseURL });
 }
 
-function createOpenAiClient(settings: Settings): OpenAI {
-  const provider = settings.llm.provider;
-  let apiKey: string;
-  let baseURL: string | undefined;
-
-  if (provider === "ollama") {
-    const rawUrl = settings.endpoints.ollamaBaseUrl.trim();
-    if (!rawUrl) {
-      throw new ProviderConfigError(
-        formatProviderError("ollama", null, { missingEndpoint: true }).message,
-        "missingEndpoint",
-      );
-    }
-    baseURL = `${rawUrl.replace(/\/$/, "")}/v1`;
-    apiKey = "ollama";
-  } else if (provider === "openai-compatible") {
-    const rawUrl = settings.endpoints.openaiCompatibleBaseUrl.trim();
-    if (!rawUrl) {
-      throw new ProviderConfigError(
-        formatProviderError("openai-compatible", null, { missingEndpoint: true }).message,
-        "missingEndpoint",
-      );
-    }
-    baseURL = rawUrl.replace(/\/$/, "");
-    apiKey =
-      (settings.apiKeys["openai-compatible"] || settings.apiKeys.openai || "").trim() || "none";
-  } else {
-    apiKey = requireKey(settings.apiKeys.openai, "openai");
-  }
-
-  return new OpenAI({ apiKey, baseURL });
+interface AdapterCallbacks {
+  onFirstByte: () => void;
+  onDelta: (t: string) => void;
+  onUsage: (usage: { inputTokens?: number | null; outputTokens?: number | null }) => void;
 }
 
 async function streamAnthropic(
   settings: Settings,
-  req: LlmRequest,
-  onDelta: (t: string) => void,
+  model: string,
+  conversation: LlmConversation,
+  maxTokens: number,
+  cb: AdapterCallbacks,
   signal: AbortSignal,
 ): Promise<void> {
-  const apiKey = requireKey(settings.apiKeys.anthropic, "anthropic");
+  const apiKey = resolveProviderKey(settings, "anthropic", model);
   const client = new Anthropic({ apiKey });
-  const { system, user } = buildPrompt(settings, req);
+  const payload = formatProviderRequestPayload("anthropic", model, conversation, maxTokens);
+  if (payload.kind !== "anthropic") throw new Error("Unexpected payload kind.");
 
   const stream = await client.messages.create(
     {
-      model: settings.llm.model,
-      max_tokens: MAX_TOKENS,
-      system,
-      messages: [{ role: "user", content: user }],
+      model: payload.model,
+      max_tokens: payload.max_tokens,
+      system: payload.system,
+      messages: payload.messages,
       stream: true,
     },
     { signal },
   );
 
+  cb.onFirstByte();
+
   for await (const event of stream) {
-    if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-      onDelta(event.delta.text);
+    if (event.type === "message_start" && event.message.usage) {
+      cb.onUsage({
+        inputTokens: event.message.usage.input_tokens,
+        outputTokens: event.message.usage.output_tokens,
+      });
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      if (event.delta.text) cb.onDelta(event.delta.text);
+    } else if (event.type === "message_delta" && event.usage) {
+      cb.onUsage({ outputTokens: event.usage.output_tokens });
     }
   }
 }
 
 async function streamGemini(
   settings: Settings,
-  req: LlmRequest,
-  onDelta: (t: string) => void,
+  model: string,
+  conversation: LlmConversation,
+  maxTokens: number,
+  cb: AdapterCallbacks,
   signal: AbortSignal,
 ): Promise<void> {
-  const apiKey = requireKey(settings.apiKeys.gemini, "gemini");
+  const apiKey = resolveProviderKey(settings, "gemini", model);
   const ai = new GoogleGenAI({ apiKey });
-  const { system, user } = buildPrompt(settings, req);
+  const payload = formatProviderRequestPayload("gemini", model, conversation, maxTokens);
+  if (payload.kind !== "gemini") throw new Error("Unexpected payload kind.");
 
   const stream = await ai.models.generateContentStream({
-    model: settings.llm.model || "gemini-2.5-flash",
-    contents: user,
+    model: payload.model,
+    contents: payload.contents,
     config: {
-      systemInstruction: system,
-      maxOutputTokens: MAX_TOKENS,
+      ...(payload.systemInstruction ? { systemInstruction: payload.systemInstruction } : {}),
+      maxOutputTokens: payload.maxOutputTokens,
       abortSignal: signal,
     },
   });
 
+  cb.onFirstByte();
+
   for await (const chunk of stream) {
     if (signal.aborted) break;
+    if (chunk.usageMetadata) {
+      cb.onUsage({
+        inputTokens: chunk.usageMetadata.promptTokenCount ?? null,
+        outputTokens: chunk.usageMetadata.candidatesTokenCount ?? null,
+      });
+    }
     const delta = chunk.text;
-    if (delta) onDelta(delta);
+    if (delta) cb.onDelta(delta);
   }
 }
 
-/** Handles OpenAI, Ollama, and any OpenAI-compatible endpoint (LiteLLM, OpenRouter, LM Studio). */
+class CategorizedStreamError extends Error {
+  constructor(
+    message: string,
+    public readonly category: LlmErrorCategory,
+  ) {
+    super(message);
+  }
+}
+
 async function streamOpenAiCompatible(
   settings: Settings,
-  req: LlmRequest,
-  onDelta: (t: string) => void,
+  provider: LlmProviderId,
+  model: string,
+  conversation: LlmConversation,
+  maxTokens: number,
+  cb: AdapterCallbacks,
   signal: AbortSignal,
 ): Promise<void> {
-  const client = createOpenAiClient(settings);
-  const { system, user } = buildPrompt(settings, req);
+  const client = createOpenAiCompatibleClient(settings, provider);
+  const payload = formatProviderRequestPayload(provider, model, conversation, maxTokens);
+  if (payload.kind !== "openai-compatible") throw new Error("Unexpected payload kind.");
+
+  const limitField =
+    payload.outputLimitParam === "max_completion_tokens"
+      ? { max_completion_tokens: payload.max_tokens }
+      : { max_tokens: payload.max_tokens };
 
   const stream = await client.chat.completions.create(
     {
-      model: settings.llm.model,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
+      model: payload.model,
+      messages: payload.messages,
+      ...limitField,
       stream: true,
+      ...(payload.includeUsage ? { stream_options: { include_usage: true } } : {}),
     },
     { signal },
   );
 
+  cb.onFirstByte();
+
   for await (const chunk of stream) {
+    if (chunk.usage) {
+      cb.onUsage({
+        inputTokens: chunk.usage.prompt_tokens ?? null,
+        outputTokens: chunk.usage.completion_tokens ?? null,
+      });
+    }
     const delta = chunk.choices[0]?.delta?.content;
-    if (delta) onDelta(delta);
+    if (delta) cb.onDelta(delta);
+  }
+}
+
+interface ExecutedStreamOutcome {
+  status: RequestMetricStatus;
+  connectionSetupMs: number | null;
+  timeToFirstByteMs: number | null;
+  timeToFirstTokenMs: number | null;
+  generationDurationMs: number | null;
+  totalDurationMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  tokensPerSecond: number | null;
+  errorCategory: BenchmarkProviderResult["errorCategory"];
+  errorMessage: string | null;
+}
+
+interface StreamBudgetMeta {
+  contextWindowTokens?: number | null;
+  contextWindowSource?: ContextWindowSource | null;
+  estimatedInputTokens?: number | null;
+  reservedOutputTokens?: number | null;
+  requestedOutputTokens?: number | null;
+  retainedMessageCount?: number | null;
+  omittedMessageCount?: number | null;
+  historyReduced?: boolean;
+  budgetRetries?: number;
+}
+
+async function executeTimedStream(opts: {
+  id: string;
+  kind: "live" | "benchmark";
+  settings: Settings;
+  provider: LlmProviderId;
+  model: string;
+  conversation: LlmConversation;
+  maxTokens: number;
+  budgetMeta?: StreamBudgetMeta;
+  idleTimeoutMs: number;
+  totalTimeoutMs: number;
+  onDelta: (t: string) => void;
+  callerSignal: AbortSignal;
+}): Promise<ExecutedStreamOutcome> {
+  const {
+    id,
+    kind,
+    settings,
+    provider,
+    model,
+    conversation,
+    maxTokens,
+    budgetMeta,
+    idleTimeoutMs,
+    totalTimeoutMs,
+    onDelta,
+    callerSignal,
+  } = opts;
+
+  const knownSecrets = collectKnownSecrets(settings);
+  const combined = new AbortController();
+  const dispatchedAt = Date.now();
+  const dispatchPerf = performance.now();
+
+  let timedOut = false;
+  let receivedAny = false;
+  let firstByteMs: number | null = null;
+  let firstTokenMs: number | null = null;
+  let inputTokens: number | null = null;
+  let outputTokens: number | null = null;
+
+  const resetIdleTimer = (): ReturnType<typeof setTimeout> =>
+    setTimeout(() => {
+      timedOut = true;
+      combined.abort();
+    }, idleTimeoutMs);
+
+  let idleTimer = resetIdleTimer();
+  const totalTimer = setTimeout(() => {
+    timedOut = true;
+    combined.abort();
+  }, totalTimeoutMs);
+
+  const onCallerAbort = (): void => combined.abort();
+  if (callerSignal.aborted) combined.abort();
+  else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+
+  const cb: AdapterCallbacks = {
+    onFirstByte: () => {
+      if (firstByteMs === null) {
+        firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+      }
+    },
+    onDelta: (delta) => {
+      if (firstByteMs === null) {
+        firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+      }
+      if (firstTokenMs === null) {
+        firstTokenMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+      }
+      receivedAny = true;
+      clearTimeout(idleTimer);
+      idleTimer = resetIdleTimer();
+      onDelta(delta);
+    },
+    onUsage: (usage) => {
+      if (typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens)) {
+        inputTokens = usage.inputTokens;
+      }
+      if (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)) {
+        outputTokens = usage.outputTokens;
+      }
+    },
+  };
+
+  markProviderRequestStart(provider, settings);
+
+  try {
+    if (provider === "anthropic") {
+      await streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal);
+    } else if (provider === "gemini") {
+      await streamGemini(settings, model, conversation, maxTokens, cb, combined.signal);
+    } else {
+      await streamOpenAiCompatible(
+        settings,
+        provider,
+        model,
+        conversation,
+        maxTokens,
+        cb,
+        combined.signal,
+      );
+    }
+
+    const totalDurationMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+    const generationDurationMs =
+      firstTokenMs !== null ? Math.max(1, totalDurationMs - firstTokenMs) : null;
+    const tokensPerSecond = calculateTokensPerSecond(outputTokens, generationDurationMs);
+
+    const outcome: ExecutedStreamOutcome = {
+      status: "success",
+      // Native Fetch / provider SDKs do not expose separate DNS/TCP/TLS timing breakdown.
+      connectionSetupMs: null,
+      timeToFirstByteMs: firstByteMs,
+      timeToFirstTokenMs: firstTokenMs,
+      generationDurationMs,
+      totalDurationMs,
+      inputTokens,
+      outputTokens,
+      tokensPerSecond,
+      errorCategory: null,
+      errorMessage: null,
+    };
+
+    markProviderRequestEnd(
+      provider,
+      {
+        id,
+        kind,
+        provider,
+        model,
+        dispatchedAt,
+        ...outcome,
+        ...budgetMeta,
+      },
+      settings,
+    );
+
+    return outcome;
+  } catch (err) {
+    const totalDurationMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+    const generationDurationMs =
+      firstTokenMs !== null ? Math.max(1, totalDurationMs - firstTokenMs) : null;
+    const cancelledByCaller = callerSignal.aborted && !timedOut;
+
+    if (cancelledByCaller) {
+      const outcome: ExecutedStreamOutcome = {
+        status: "cancelled",
+        connectionSetupMs: null,
+        timeToFirstByteMs: firstByteMs,
+        timeToFirstTokenMs: firstTokenMs,
+        generationDurationMs,
+        totalDurationMs,
+        inputTokens,
+        outputTokens,
+        tokensPerSecond: null,
+        errorCategory: "cancelled",
+        errorMessage: "Cancelled",
+      };
+      markProviderRequestEnd(
+        provider,
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        settings,
+      );
+      throw err;
+    }
+
+    const status: RequestMetricStatus = timedOut ? "timeout" : "failure";
+
+    if (err instanceof ProviderConfigError) {
+      const outcome: ExecutedStreamOutcome = {
+        status,
+        connectionSetupMs: null,
+        timeToFirstByteMs: null,
+        timeToFirstTokenMs: null,
+        generationDurationMs: null,
+        totalDurationMs,
+        inputTokens: null,
+        outputTokens: null,
+        tokensPerSecond: null,
+        errorCategory: "missing-config",
+        errorMessage: err.message,
+      };
+      markProviderRequestEnd(
+        provider,
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        settings,
+      );
+      throw new Error(err.message);
+    }
+
+    const detail = redactSecrets(err instanceof Error ? err.message : String(err), knownSecrets);
+    console.warn(`[llm:${provider}] stream error:`, detail);
+
+    const errorCategory = classifyProviderError(err, {
+      secrets: knownSecrets,
+      timedOut,
+    });
+    const formatted = formatProviderError(provider, err, {
+      secrets: knownSecrets,
+      timedOut,
+      interrupted: receivedAny && !timedOut,
+    });
+
+    const outcome: ExecutedStreamOutcome = {
+      status,
+      connectionSetupMs: null,
+      timeToFirstByteMs: firstByteMs,
+      timeToFirstTokenMs: firstTokenMs,
+      generationDurationMs,
+      totalDurationMs,
+      inputTokens,
+      outputTokens,
+      tokensPerSecond: null,
+      errorCategory,
+      errorMessage: formatted.message,
+    };
+
+    markProviderRequestEnd(
+      provider,
+      { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+      settings,
+    );
+
+    throw new CategorizedStreamError(formatted.message, errorCategory);
+  } finally {
+    clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
+    callerSignal.removeEventListener("abort", onCallerAbort);
   }
 }
 
@@ -161,186 +527,207 @@ export async function streamAnswer(
   callerSignal: AbortSignal,
 ): Promise<void> {
   const provider = settings.llm.provider;
-  const activeKey = settings.apiKeys[provider];
-
-  // Combine caller cancellation with an idle timeout so hung streams fail cleanly.
-  const combined = new AbortController();
-  let timedOut = false;
-  let receivedAny = false;
-
-  const resetIdleTimer = (): ReturnType<typeof setTimeout> =>
-    setTimeout(() => {
-      timedOut = true;
-      combined.abort();
-    }, STREAM_IDLE_TIMEOUT_MS);
-
-  let idleTimer = resetIdleTimer();
-  const onCallerAbort = (): void => combined.abort();
-  if (callerSignal.aborted) combined.abort();
-  else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
-
-  const wrappedDelta = (delta: string): void => {
-    receivedAny = true;
-    clearTimeout(idleTimer);
-    idleTimer = resetIdleTimer();
-    onDelta(delta);
-  };
+  const model = getProviderSelectedModel(settings.llm, provider);
+  const built = buildConversationWithSegments(settings, req);
+  const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
+  let streamedAnyDelta = false;
 
   try {
-    if (provider === "anthropic") {
-      await streamAnthropic(settings, req, wrappedDelta, combined.signal);
-    } else if (provider === "gemini") {
-      await streamGemini(settings, req, wrappedDelta, combined.signal);
-    } else {
-      await streamOpenAiCompatible(settings, req, wrappedDelta, combined.signal);
-    }
-  } catch (err) {
-    // Caller-initiated cancellation is expected and silent.
-    if (callerSignal.aborted && !timedOut) throw err;
-
-    if (err instanceof ProviderConfigError) {
-      throw new Error(err.message);
-    }
-
-    const detail = redactSecrets(err instanceof Error ? err.message : String(err), [activeKey]);
-    console.warn(`[llm:${provider}] stream error:`, detail);
-
-    const formatted = formatProviderError(provider, err, {
-      secrets: [activeKey],
-      timedOut,
-      interrupted: receivedAny && !timedOut,
+    await executeWithContextBudgetRetry({
+      initialInput: {
+        provider,
+        model,
+        modelInfo: cachedModelInfo,
+        conversation: built.conversation,
+        systemEssential: built.systemSegments.essential,
+        systemContextBlocks: built.systemSegments.contextBlocks,
+        preserveTrailingRefinementTurns: built.preserveTrailingRefinementTurns,
+        desiredOutputTokens: Math.min(MAX_TOKENS, DEFAULT_REQUESTED_OUTPUT_TOKENS),
+      },
+      runAttempt: async (budget, retryIndex) => {
+        if (retryIndex === 1 && budget.warnings.length > 0) {
+          console.info(`[llm:${provider}] retrying with reduced context budget (${budget.retainedMessageCount} messages, ~${budget.estimatedInputTokens} est. input tokens)`);
+        }
+        return executeTimedStream({
+          id: retryIndex === 0 ? req.requestId : `${req.requestId}-r${retryIndex}`,
+          kind: "live",
+          settings,
+          provider,
+          model,
+          conversation: budget.conversation,
+          maxTokens: budget.requestedOutputTokens,
+          budgetMeta: {
+            contextWindowTokens: budget.contextWindowTokens,
+            contextWindowSource: budget.contextWindowSource,
+            estimatedInputTokens: budget.estimatedInputTokens,
+            reservedOutputTokens: budget.reservedOutputTokens,
+            requestedOutputTokens: budget.requestedOutputTokens,
+            retainedMessageCount: budget.retainedMessageCount,
+            omittedMessageCount: budget.omittedMessageCount,
+            historyReduced: budget.historyReduced,
+            budgetRetries: retryIndex,
+          },
+          idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+          totalTimeoutMs: STREAM_TOTAL_TIMEOUT_MS,
+          onDelta: (delta) => {
+            streamedAnyDelta = true;
+            onDelta(delta);
+          },
+          callerSignal,
+        });
+      },
+      classifyError: (err) =>
+        err instanceof CategorizedStreamError
+          ? err.category
+          : classifyProviderError(err),
+      hasStreamedOutput: () => streamedAnyDelta,
+      signal: callerSignal,
     });
-    throw new Error(formatted.message);
-  } finally {
-    clearTimeout(idleTimer);
-    callerSignal.removeEventListener("abort", onCallerAbort);
+  } catch (err) {
+    if (err instanceof ContextBudgetError) {
+      markProviderRequestEnd(
+        provider,
+        {
+          id: req.requestId,
+          kind: "live",
+          provider,
+          model,
+          dispatchedAt: Date.now(),
+          connectionSetupMs: null,
+          timeToFirstByteMs: null,
+          timeToFirstTokenMs: null,
+          generationDurationMs: null,
+          totalDurationMs: 0,
+          inputTokens: null,
+          outputTokens: null,
+          tokensPerSecond: null,
+          status: "failure",
+          errorCategory: "context-length",
+          errorMessage: err.message,
+          contextWindowTokens: err.budget.contextWindowTokens,
+          contextWindowSource: err.budget.contextWindowSource,
+          estimatedInputTokens: err.budget.estimatedEssentialTokens,
+          reservedOutputTokens: err.budget.reservedOutputTokens,
+          requestedOutputTokens: 0,
+          retainedMessageCount: 0,
+          omittedMessageCount: built.conversation.messages.length,
+          historyReduced: false,
+          budgetRetries: 0,
+        },
+        settings,
+      );
+    }
+    throw err;
   }
 }
 
 /** Quick real connectivity & model check for the Settings screen. */
-export async function testLlmConnection(settings: Settings): Promise<TestConnectionResult> {
-  const provider = settings.llm.provider;
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, TEST_CONNECTION_TIMEOUT_MS);
-  const activeKey = settings.apiKeys[provider];
-  const displayName = providerDisplayName(provider);
-
-  try {
-    if (provider === "anthropic") {
-      const apiKey = requireKey(settings.apiKeys.anthropic, "anthropic");
-      const client = new Anthropic({ apiKey });
-      await client.messages.create(
-        {
-          model: settings.llm.model,
-          max_tokens: 8,
-          messages: [{ role: "user", content: "Reply with OK." }],
-        },
-        { signal: controller.signal },
-      );
-      return { ok: true, message: `Connected to Anthropic (${settings.llm.model}).` };
-    }
-
-    if (provider === "gemini") {
-      const apiKey = requireKey(settings.apiKeys.gemini, "gemini");
-      const model = settings.llm.model || "gemini-2.5-flash";
-      const ai = new GoogleGenAI({ apiKey });
-      await ai.models.generateContent({
-        model,
-        contents: "Reply with OK.",
-        config: {
-          maxOutputTokens: 8,
-          abortSignal: controller.signal,
-        },
-      });
-      return { ok: true, message: `Connected to Google Gemini (${model}).` };
-    }
-
-    const client = createOpenAiClient(settings);
-    await client.chat.completions.create(
-      {
-        model: settings.llm.model,
-        max_tokens: 8,
-        messages: [{ role: "user", content: "Reply with OK." }],
-      },
-      { signal: controller.signal },
-    );
-    return {
-      ok: true,
-      message: `Connected to ${displayName} (${settings.llm.model}).`,
-    };
-  } catch (err) {
-    if (err instanceof ProviderConfigError) {
-      return { ok: false, message: err.message };
-    }
-    const detail = redactSecrets(err instanceof Error ? err.message : String(err), [activeKey]);
-    console.warn(`[llm:${provider}] connection test failed:`, detail);
-    const formatted = formatProviderError(provider, err, {
-      secrets: [activeKey],
-      timedOut,
-    });
-    return { ok: false, message: formatted.message };
-  } finally {
-    clearTimeout(timer);
-  }
+export async function testLlmConnection(
+  settings: Settings,
+  overrideProvider?: unknown,
+  overrideModel?: unknown,
+): Promise<TestConnectionResult> {
+  return testCoordinator.testConnection(settings, overrideProvider, overrideModel, {
+    sink: diagnosticsSink,
+    transport: defaultTestTransport,
+  });
 }
 
 /**
- * Discovers live supported Gemini models when a key is configured, with a maintained
- * low-latency fallback list when offline or unconfigured.
+ * Discovers live supported text-generation models when the provider exposes an authenticated
+ * listing endpoint, caching results cleanly for 5 minutes with graceful fallback.
  */
 export async function listProviderModels(
   settings: Settings,
-  provider: string,
-): Promise<{ models: string[]; live: boolean; error?: string }> {
-  const fallback = LLM_MODEL_SUGGESTIONS[provider as LlmProviderId] ?? [];
-  if (provider !== "gemini") {
-    return { models: fallback, live: false };
-  }
+  rawProvider: unknown,
+  forceRefresh = false,
+): Promise<ModelDiscoveryResult> {
+  return testCoordinator.listModels(settings, rawProvider, forceRefresh, {
+    sink: diagnosticsSink,
+    transport: defaultTestTransport,
+  });
+}
 
-  const apiKey = (settings.apiKeys.gemini || "").trim();
-  if (!apiKey) {
-    return { models: fallback, live: false };
-  }
+/**
+ * Runs an explicit, user-triggered comparison benchmark sequentially across selected
+ * providers using a fixed prompt and output cap. Never runs automatically.
+ */
+export async function runProviderBenchmark(
+  settings: Settings,
+  req: BenchmarkRequest,
+  callerSignal: AbortSignal,
+): Promise<BenchmarkRunRecord> {
+  const results: BenchmarkProviderResult[] = [];
 
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const pager = await ai.models.list();
-    const discovered = new Set<string>();
+  for (const provider of req.providers) {
+    if (callerSignal.aborted) break;
+    const model =
+      (req.models?.[provider] ?? "").trim() || getProviderSelectedModel(settings.llm, provider);
+    const providerName = PROVIDER_CATALOG[provider].name;
 
-    for await (const m of pager) {
-      const id = (m.name || "").replace(/^models\//, "");
-      const actions = m.supportedActions ?? [];
-      if (
-        id.startsWith("gemini-") &&
-        !/(embedding|imagen|veo|tts|aqa|bisheng)/i.test(id) &&
-        (actions.length === 0 || actions.includes("generateContent"))
-      ) {
-        discovered.add(id);
-      }
+    try {
+      const outcome = await executeTimedStream({
+        id: `bench-${Date.now()}-${provider}`,
+        kind: "benchmark",
+        settings,
+        provider,
+        model,
+        conversation: {
+          system: "You are a concise technical assistant. Follow length limits strictly.",
+          messages: [{ role: "user", content: BENCHMARK_CONTROLLED_PROMPT }],
+        },
+        maxTokens: BENCHMARK_MAX_OUTPUT_TOKENS,
+        idleTimeoutMs: BENCHMARK_TIMEOUT_MS,
+        totalTimeoutMs: BENCHMARK_TIMEOUT_MS,
+        onDelta: () => undefined,
+        callerSignal,
+      });
+
+      results.push({
+        provider,
+        providerName,
+        model,
+        promptChars: BENCHMARK_CONTROLLED_PROMPT.length,
+        maxOutputTokens: BENCHMARK_MAX_OUTPUT_TOKENS,
+        ...outcome,
+      });
+    } catch (err) {
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err), collectKnownSecrets(settings));
+      const cancelled = callerSignal.aborted;
+      results.push({
+        provider,
+        providerName,
+        model,
+        promptChars: BENCHMARK_CONTROLLED_PROMPT.length,
+        maxOutputTokens: BENCHMARK_MAX_OUTPUT_TOKENS,
+        status: cancelled ? "cancelled" : "failure",
+        connectionSetupMs: null,
+        timeToFirstByteMs: null,
+        timeToFirstTokenMs: null,
+        generationDurationMs: null,
+        totalDurationMs: 0,
+        inputTokens: null,
+        outputTokens: null,
+        tokensPerSecond: null,
+        errorCategory: cancelled ? "cancelled" : classifyProviderError(err),
+        errorMessage: cancelled ? "Benchmark cancelled" : msg,
+      });
+      if (cancelled) break;
     }
-
-    if (discovered.size === 0) {
-      return { models: fallback, live: false };
-    }
-
-    const preferred = fallback.filter((m) => discovered.has(m));
-    const rest = [...discovered]
-      .filter((m) => !preferred.includes(m))
-      .sort()
-      .reverse();
-    return { models: [...preferred, ...rest], live: true };
-  } catch (err) {
-    const detail = redactSecrets(err instanceof Error ? err.message : String(err), [apiKey]);
-    console.warn("[llm:gemini] model discovery failed:", detail);
-    const formatted = formatProviderError("gemini", err, { secrets: [apiKey] });
-    return {
-      models: fallback,
-      live: false,
-      error: formatted.message,
-    };
   }
+
+  const assessment = buildBenchmarkAssessment(results);
+  const run: BenchmarkRunRecord = {
+    id: `bench-run-${Date.now()}`,
+    ranAt: Date.now(),
+    promptChars: BENCHMARK_CONTROLLED_PROMPT.length,
+    maxOutputTokens: BENCHMARK_MAX_OUTPUT_TOKENS,
+    results,
+    directlyComparable: assessment.directlyComparable,
+    comparabilityNote: assessment.comparabilityNote,
+    recommendation: assessment.recommendation,
+  };
+
+  recordBenchmarkRun(run, settings);
+  return run;
 }

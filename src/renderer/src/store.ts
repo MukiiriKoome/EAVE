@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { RendererSettings, Speaker, TranscriptEntry } from "@shared/types";
+import type { InputSource, RendererSettings, Speaker, TranscriptEntry } from "@shared/types";
 
 export type CheckStatus = "not-configured" | "checking" | "ready" | "needs-attention";
 
@@ -19,12 +19,17 @@ export interface AnswerEntry {
   durationMs: number | null;
   createdAt: number;
   shorter?: boolean;
+  focusRole?: "user" | "other";
+  focusSource?: InputSource;
 }
 
 export interface AnswerStartMeta {
   question?: string;
   providerLabel?: string;
   shorter?: boolean;
+  regenerate?: boolean;
+  focusRole?: "user" | "other";
+  focusSource?: InputSource;
 }
 
 const INITIAL_MIC_CHECK: SourceCheckState = {
@@ -60,6 +65,8 @@ interface KeetState {
   activeQuestion: string;
   activeProviderLabel: string;
   activeShorter: boolean;
+  activeFocusRole: "user" | "other";
+  activeFocusSource: InputSource;
   answerStartedAt: number | null;
   answerDurationMs: number | null;
   /** Earlier completed answers from this session, newest first. */
@@ -97,6 +104,8 @@ export const useStore = create<KeetState>()((set) => ({
   activeQuestion: "",
   activeProviderLabel: "",
   activeShorter: false,
+  activeFocusRole: "other",
+  activeFocusSource: "live",
   answerStartedAt: null,
   answerDurationMs: null,
   previousAnswers: [],
@@ -119,6 +128,8 @@ export const useStore = create<KeetState>()((set) => ({
       activeQuestion: "",
       activeProviderLabel: "",
       activeShorter: false,
+      activeFocusRole: "other",
+      activeFocusSource: "live",
       answerStartedAt: null,
       answerDurationMs: null,
       previousAnswers: [],
@@ -127,28 +138,44 @@ export const useStore = create<KeetState>()((set) => ({
     }),
   startAnswer: (meta) =>
     set((st) => {
-      const archived: AnswerEntry[] = st.answer.trim()
-        ? [
-            {
-              id: crypto.randomUUID(),
-              question: st.activeQuestion,
-              text: st.answer,
-              providerLabel: st.activeProviderLabel,
-              durationMs: st.answerDurationMs,
-              createdAt: st.answerStartedAt ?? Date.now(),
-              shorter: st.activeShorter || undefined,
-            },
-            ...st.previousAnswers,
-          ].slice(0, 20)
-        : st.previousAnswers;
+      const nextQuestion = meta?.question ?? st.activeQuestion;
+      // Do not archive the current draft as an ordinary completed turn when
+      // regenerating or shortening the currently active question.
+      const isReplacingCurrent =
+        (Boolean(meta?.regenerate) && (!meta?.question || meta?.question === st.activeQuestion)) ||
+        (Boolean(meta?.shorter) && Boolean(meta?.question) && meta?.question === st.activeQuestion);
+
+      const archived: AnswerEntry[] =
+        st.answer.trim() && !isReplacingCurrent
+          ? [
+              {
+                id: crypto.randomUUID(),
+                question: st.activeQuestion,
+                text: st.answer,
+                providerLabel: st.activeProviderLabel,
+                durationMs: st.answerDurationMs,
+                createdAt: st.answerStartedAt ?? Date.now(),
+                shorter: st.activeShorter || undefined,
+                focusRole: st.activeFocusRole,
+                focusSource: st.activeFocusSource,
+              },
+              ...st.previousAnswers,
+            ].slice(0, 20)
+          : st.previousAnswers;
+
+      const nextFocusRole = meta?.focusRole ?? st.activeFocusRole;
+      const nextFocusSource =
+        meta?.focusSource ?? (nextFocusRole === "user" ? "manual" : "live");
 
       return {
         previousAnswers: archived,
         answer: "",
         answering: true,
-        activeQuestion: meta?.question ?? st.activeQuestion,
+        activeQuestion: nextQuestion,
         activeProviderLabel: meta?.providerLabel ?? st.activeProviderLabel,
         activeShorter: Boolean(meta?.shorter),
+        activeFocusRole: nextFocusRole,
+        activeFocusSource: nextFocusSource,
         answerStartedAt: Date.now(),
         answerDurationMs: null,
         error: null,

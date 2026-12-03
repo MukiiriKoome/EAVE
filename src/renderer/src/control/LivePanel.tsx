@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FeedbackActionKind } from "@shared/feedback";
+import type { InputSource } from "@shared/types";
+import type { AnswerOptions } from "../lib/pipeline";
 import { useStore, type AnswerEntry } from "../store";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
@@ -46,8 +48,8 @@ interface Props {
   onOpenSettings: (section?: SettingsSection) => void;
   onBannerAction: (kind: FeedbackActionKind) => void;
   onAnswerNow: () => void;
-  onAnswerText: (text: string) => void;
-  onShorterAnswer: (text: string) => void;
+  onAnswerText: (text: string, opts?: AnswerOptions) => void;
+  onShorterAnswer: (text: string, opts?: AnswerOptions) => void;
   onAskManual: (question: string) => void;
   onClear: () => void;
 }
@@ -110,6 +112,8 @@ export function LivePanel({
   const answer = useStore((s) => s.answer);
   const answering = useStore((s) => s.answering);
   const activeQuestion = useStore((s) => s.activeQuestion);
+  const activeFocusRole = useStore((s) => s.activeFocusRole);
+  const activeFocusSource = useStore((s) => s.activeFocusSource);
   const activeProviderLabel = useStore((s) => s.activeProviderLabel);
   const answerDurationMs = useStore((s) => s.answerDurationMs);
   const previousAnswers = useStore((s) => s.previousAnswers);
@@ -199,7 +203,7 @@ export function LivePanel({
   };
 
   const hasContent = transcript.length > 0 || Boolean(answer) || previousAnswers.length > 0;
-  const lastThemIndex = findLastThemIndex(transcript);
+  const lastThemIndex = findLastQuestionCandidateIndex(transcript);
   const effectiveFocus = activeQuestion || focusQuestion;
   const activeQuestionIndex = findHighlightedQuestionIndex(
     transcript,
@@ -290,21 +294,29 @@ export function LivePanel({
               <div className="space-y-3.5 pb-2">
                 {transcript.map((entry, idx) => {
                   const isThem = entry.speaker === "them";
+                  const isManual = entry.source === "manual";
+                  const canAnswerTurn = isThem || isManual;
                   const isActiveQuestion = idx === activeQuestionIndex;
                   const isPastQuestion =
-                    isThem && !isActiveQuestion && looksLikeQuestion(entry.text);
+                    canAnswerTurn && !isActiveQuestion && looksLikeQuestion(entry.text);
 
                   return (
                     <article key={entry.id} className="transcript-item group">
                       <div className="mb-1 flex items-center gap-2 text-[12px] text-ink-muted">
-                        <span className={isThem ? "font-medium text-ink-secondary" : ""}>
-                          {isThem ? "Them" : "You"}
+                        <span className={canAnswerTurn ? "font-medium text-ink-secondary" : ""}>
+                          {isThem ? "Them" : isManual ? "You · Asked" : "You"}
                         </span>
                         <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
-                        {isThem && !isActiveQuestion && (
+                        {canAnswerTurn && !isActiveQuestion && (
                           <button
                             type="button"
-                            onClick={() => onAnswerText(entry.text)}
+                            onClick={() =>
+                              onAnswerText(entry.text, {
+                                focusRole: isThem ? "other" : "user",
+                                focusSource: (entry.source ?? (isThem ? "live" : "manual")) as InputSource,
+                                action: "answer",
+                              })
+                            }
                             disabled={answering}
                             className={`ml-auto rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-text opacity-0 transition-opacity hover:bg-accent-tint group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-0 ${FOCUS_RING}`}
                           >
@@ -476,7 +488,13 @@ export function LivePanel({
                               variant="secondary"
                               size="sm"
                               className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
-                              onClick={() => onShorterAnswer(activeQuestionText)}
+                              onClick={() =>
+                                onShorterAnswer(activeQuestionText, {
+                                  previousAnswer: answer,
+                                  focusRole: activeFocusRole,
+                                  focusSource: activeFocusSource,
+                                })
+                              }
                               title="Generate a shorter, tighter answer"
                             >
                               <AlignLeft size={14} strokeWidth={ICON_STROKE} />
@@ -486,7 +504,15 @@ export function LivePanel({
                               variant="secondary"
                               size="sm"
                               className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
-                              onClick={() => onAnswerText(activeQuestionText)}
+                              onClick={() =>
+                                onAnswerText(activeQuestionText, {
+                                  regenerate: true,
+                                  action: "regenerate",
+                                  previousAnswer: answer,
+                                  focusRole: activeFocusRole,
+                                  focusSource: activeFocusSource,
+                                })
+                              }
                               title="Regenerate answer"
                             >
                               <RefreshCw size={14} strokeWidth={ICON_STROKE} />
@@ -515,7 +541,16 @@ export function LivePanel({
                           disabled={answering}
                           onCopy={() => void copyText(item.text, "Previous answer copied")}
                           onRegenerate={
-                            item.question ? () => onAnswerText(item.question) : undefined
+                            item.question
+                              ? () =>
+                                  onAnswerText(item.question, {
+                                    regenerate: true,
+                                    action: "regenerate",
+                                    previousAnswer: item.text,
+                                    focusRole: item.focusRole,
+                                    focusSource: item.focusSource,
+                                  })
+                              : undefined
                           }
                         />
                       ))}
@@ -709,26 +744,34 @@ function PreviousAnswerItem({
   );
 }
 
-function findLastThemIndex(transcript: { speaker: string }[]): number {
+function findLastQuestionCandidateIndex(
+  transcript: { speaker: string; source?: InputSource }[],
+): number {
   for (let i = transcript.length - 1; i >= 0; i--) {
     if (transcript[i].speaker === "them") return i;
+  }
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    if (transcript[i].source === "manual") return i;
   }
   return -1;
 }
 
 function findHighlightedQuestionIndex(
-  transcript: { speaker: string; text: string }[],
+  transcript: { speaker: string; source?: InputSource; text: string }[],
   focusQuestion: string,
-  lastThemIndex: number,
+  lastCandidateIndex: number,
 ): number {
   if (focusQuestion) {
     for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i].speaker === "them" && transcript[i].text === focusQuestion) {
+      if (
+        (transcript[i].speaker === "them" || transcript[i].source === "manual") &&
+        transcript[i].text === focusQuestion
+      ) {
         return i;
       }
     }
   }
-  return lastThemIndex;
+  return lastCandidateIndex;
 }
 
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });

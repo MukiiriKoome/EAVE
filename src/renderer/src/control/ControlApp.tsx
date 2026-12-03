@@ -7,7 +7,7 @@ import {
   type FeedbackActionKind,
 } from "@shared/feedback";
 import { useStore } from "../store";
-import { Pipeline } from "../lib/pipeline";
+import { Pipeline, type AnswerOptions } from "../lib/pipeline";
 import { feedback } from "../lib/feedbackService";
 import {
   formatProviderLabel,
@@ -168,7 +168,7 @@ export function ControlApp(): JSX.Element {
         })(),
       onTranscript: (e) => {
         st().addTranscript(e);
-        if (e.speaker === "them") setLastFocus(e.text);
+        if (e.speaker === "them" || e.source === "manual") setLastFocus(e.text);
       },
       onLevel: (speaker, level) => st().setAudioLevel(speaker, level),
       onTranscribing: (active) => st().setTranscribing(active),
@@ -183,6 +183,9 @@ export function ControlApp(): JSX.Element {
           question: meta.question,
           providerLabel: curSettings ? formatProviderLabel(curSettings) : "",
           shorter: meta.shorter,
+          regenerate: meta.regenerate,
+          focusRole: meta.focusRole,
+          focusSource: meta.focusSource,
         });
       },
       onAnswerDelta: (d) => st().appendAnswer(d),
@@ -309,10 +312,7 @@ export function ControlApp(): JSX.Element {
     }
   };
 
-  const triggerAnswer = (
-    text?: string,
-    opts?: { shorter?: boolean; regenerate?: boolean },
-  ): void => {
+  const triggerAnswer = (text?: string, opts?: AnswerOptions): void => {
     if (text) {
       setLastFocus(text);
       pipelineRef.current?.answer(text, opts);
@@ -340,9 +340,17 @@ export function ControlApp(): JSX.Element {
       case "retry-listen":
         void start();
         break;
-      case "retry-answer":
-        triggerAnswer(lastFocus || undefined, { regenerate: true });
+      case "retry-answer": {
+        const st = useStore.getState();
+        triggerAnswer(st.activeQuestion || lastFocus || undefined, {
+          regenerate: true,
+          action: "regenerate",
+          previousAnswer: st.answer || undefined,
+          focusRole: st.activeFocusRole,
+          focusSource: st.activeFocusSource,
+        });
         break;
+      }
       case "open-setup":
         setSetupOpen(true);
         break;
@@ -630,8 +638,10 @@ export function ControlApp(): JSX.Element {
             onOpenSettings={openSettings}
             onBannerAction={handleBannerAction}
             onAnswerNow={() => triggerAnswer()}
-            onAnswerText={(text) => triggerAnswer(text, { regenerate: true })}
-            onShorterAnswer={(text) => triggerAnswer(text, { shorter: true })}
+            onAnswerText={(text, opts) => triggerAnswer(text, opts)}
+            onShorterAnswer={(text, opts) =>
+              triggerAnswer(text, { ...opts, shorter: true, action: "shorter" })
+            }
             onAskManual={triggerManual}
             onClear={() => {
               setLastFocus("");
