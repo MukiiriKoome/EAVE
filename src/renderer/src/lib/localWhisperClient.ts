@@ -36,8 +36,38 @@ function getWorker(): Worker {
     }
     pending.clear();
   };
+  w.onmessageerror = (): void => {
+    console.warn("[stt:local-whisper] worker message error");
+    worker = null;
+    const msg = formatSttError("local-whisper", "Malformed worker message").message;
+    for (const p of pending.values()) {
+      p.reject(new Error(msg));
+    }
+    pending.clear();
+  };
   worker = w;
   return w;
+}
+
+/** Terminates the background Whisper worker and rejects any in-flight promises. */
+export function terminateLocalWhisper(): void {
+  if (worker) {
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    worker.terminate();
+    worker = null;
+  }
+  if (pending.size > 0) {
+    for (const p of pending.values()) {
+      p.reject(new Error("Local speech recognition stopped."));
+    }
+    pending.clear();
+  }
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("beforeunload", terminateLocalWhisper);
 }
 
 /** Kick off model download/initialization ahead of the first utterance and resolve when ready. */

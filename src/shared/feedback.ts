@@ -1,4 +1,11 @@
-import type { ApiKeyProvider, LlmProviderId, PersonaId, SttProviderId } from "./types";
+import type {
+  ApiKeyProvider,
+  LlmErrorCategory,
+  LlmProviderId,
+  PersonaId,
+  SttProviderId,
+  TestConnectionOutcome,
+} from "./types";
 
 export type FeedbackTone = "info" | "success" | "warning" | "error";
 
@@ -30,6 +37,7 @@ const SECRET_PATTERNS = [
   /sk-(?:proj-)?[A-Za-z0-9_-]{16,}/g,
   /AIza[0-9A-Za-z_-]{20,}/g,
   /gsk_[A-Za-z0-9_-]{16,}/g,
+  /fw_[A-Za-z0-9_-]{12,}/g,
   /(Bearer\s+)[A-Za-z0-9._-]{12,}/gi,
 ];
 
@@ -58,6 +66,10 @@ export function sanitizeErrorText(err: unknown, secrets: (string | undefined)[] 
 
 export function providerDisplayName(provider: LlmProviderId): string {
   switch (provider) {
+    case "groq":
+      return "Groq";
+    case "fireworks":
+      return "Fireworks AI";
     case "gemini":
       return "Google Gemini";
     case "anthropic":
@@ -73,6 +85,10 @@ export function providerDisplayName(provider: LlmProviderId): string {
 
 function providerKeySourceHint(provider: LlmProviderId): string {
   switch (provider) {
+    case "groq":
+      return "Groq Console";
+    case "fireworks":
+      return "Fireworks AI Dashboard";
     case "gemini":
       return "Google AI Studio";
     case "anthropic":
@@ -83,6 +99,193 @@ function providerKeySourceHint(provider: LlmProviderId): string {
       return "your local Ollama server";
     case "openai-compatible":
       return "your provider dashboard";
+  }
+}
+
+const SERVER_CAPACITY_RE =
+  /\b(500|502|503|504)\b|overloaded|service unavailable|internal server|no capacity available|capacity temporarily unavailable/i;
+const OUTPUT_LIMIT_RE =
+  /max_tokens.*(exceed|limit|too large|must be|greater than|invalid)|max_output_tokens.*(exceed|limit|too large|invalid)|max_completion_tokens.*(exceed|limit|too large|must be)|output.?token.?limit|exceeds.*maximum output/i;
+const CONTEXT_LENGTH_RE =
+  /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|input.*exceeds.*context|request too large|payload too large|\b413\b|exceeds the maximum number of tokens|reduce the length of the messages|context window.*exceeded/i;
+
+/**
+ * Classifies a provider error into a structured diagnostic category with zero secrets.
+ */
+export function classifyProviderError(
+  err: unknown,
+  opts: {
+    secrets?: (string | undefined)[];
+    timedOut?: boolean;
+    cancelled?: boolean;
+    empty?: boolean;
+    missingKey?: boolean;
+    missingEndpoint?: boolean;
+    contextLength?: boolean;
+    outputLimit?: boolean;
+  } = {},
+): LlmErrorCategory {
+  if (opts.cancelled) return "cancelled";
+  if (opts.missingKey || opts.missingEndpoint) return "missing-config";
+  if (opts.empty) return "empty";
+  if (opts.outputLimit) return "output-limit";
+  if (opts.contextLength) return "context-length";
+
+  const raw = sanitizeErrorText(err, opts.secrets);
+  if (
+    /isn't configured yet|No server URL is set/i.test(raw)
+  ) {
+    return "missing-config";
+  }
+  if (opts.timedOut || /timed?\s*out|timeout|ETIMEDOUT|abort/i.test(raw)) {
+    return "timeout";
+  }
+  if (
+    /401|403|api.?key.?invalid|authentication|invalid.*api.?key|incorrect api key|permission.?denied|unauthorized/i.test(
+      raw,
+    )
+  ) {
+    return "auth";
+  }
+  // Check server / capacity availability before context-length or rate-limit heuristics
+  // so 503 ("No capacity available for model ...") is never misclassified as context overflow.
+  if (SERVER_CAPACITY_RE.test(raw)) {
+    return "server";
+  }
+  if (OUTPUT_LIMIT_RE.test(raw)) {
+    return "output-limit";
+  }
+  if (CONTEXT_LENGTH_RE.test(raw)) {
+    return "context-length";
+  }
+  if (/404|not.?found|model.*not found|unsupported model|does not exist|model_not_found/i.test(raw)) {
+    return "invalid-model";
+  }
+  if (/429|rate.?limit|quota|resource_exhausted|insufficient_quota|too many requests/i.test(raw)) {
+    return "rate-limit";
+  }
+  if (/ECONNREFUSED|fetch failed|ENOTFOUND|ECONNRESET|network|offline|socket|failed to fetch/i.test(raw)) {
+    return "network";
+  }
+  return "unknown";
+}
+
+/**
+ * Classifies a dedicated connection-test failure into an explicit connection-test outcome
+ * and structured error category.
+ */
+export function classifyConnectionTestOutcome(
+  err: unknown,
+  opts: {
+    secrets?: (string | undefined)[];
+    timedOut?: boolean;
+    missingKey?: boolean;
+    missingEndpoint?: boolean;
+  } = {},
+): { outcome: TestConnectionOutcome; errorCategory: LlmErrorCategory } {
+  const category = classifyProviderError(err, opts);
+  switch (category) {
+    case "missing-config":
+      return { outcome: "missing-credentials", errorCategory: category };
+    case "auth":
+      return { outcome: "auth-failed", errorCategory: category };
+    case "timeout":
+      return { outcome: "timeout", errorCategory: category };
+    case "rate-limit":
+      return { outcome: "rate-limited", errorCategory: category };
+    case "invalid-model":
+      return { outcome: "model-unavailable", errorCategory: category };
+    case "network":
+      return { outcome: "unreachable", errorCategory: category };
+    default:
+      return { outcome: "inference-failed", errorCategory: category };
+  }
+}
+
+/**
+ * Formats dedicated provider connection-test errors.
+ * Always names the tested provider and never uses live answer-generation phrasing
+ * ("this answer couldn't be generated").
+ */
+export function formatConnectionTestError(
+  provider: LlmProviderId,
+  model: string,
+  err: unknown,
+  opts: {
+    secrets?: (string | undefined)[];
+    timedOut?: boolean;
+    missingKey?: boolean;
+    missingEndpoint?: boolean;
+  } = {},
+): { outcome: TestConnectionOutcome; errorCategory: LlmErrorCategory; message: string } {
+  const name = providerDisplayName(provider);
+  const source = providerKeySourceHint(provider);
+  const { outcome, errorCategory } = classifyConnectionTestOutcome(err, opts);
+  const modelLabel = model ? ` (${model})` : "";
+
+  switch (outcome) {
+    case "missing-credentials":
+      if (opts.missingEndpoint) {
+        return {
+          outcome,
+          errorCategory,
+          message:
+            provider === "ollama"
+              ? "Ollama base URL is missing. Enter your local server URL (e.g. http://localhost:11434) before testing."
+              : `${name} URL is missing. Enter a valid base URL before testing.`,
+        };
+      }
+      return {
+        outcome,
+        errorCategory,
+        message: `${name} API key is not configured. Add your API key from ${source}, then test again.`,
+      };
+
+    case "auth-failed":
+      return {
+        outcome,
+        errorCategory,
+        message: `${name} authentication failed. Check your API key from ${source} and try again.`,
+      };
+
+    case "model-unavailable":
+      return {
+        outcome,
+        errorCategory,
+        message: `${name} rejected the selected model ID${modelLabel}. Pick an available model or refresh the model list.`,
+      };
+
+    case "rate-limited":
+      return {
+        outcome,
+        errorCategory,
+        message: `${name} rate-limited the connection test${modelLabel}. Wait a moment before retrying or check your quota.`,
+      };
+
+    case "timeout":
+      return {
+        outcome,
+        errorCategory,
+        message: `${name} connection test timed out${modelLabel}. Check your network connection and try again.`,
+      };
+
+    case "unreachable":
+      return {
+        outcome,
+        errorCategory,
+        message:
+          provider === "ollama"
+            ? "Ollama could not be reached. Start your local Ollama server or check its base URL."
+            : `${name} could not be reached. Check your internet connection or endpoint URL.`,
+      };
+
+    case "inference-failed":
+    default:
+      return {
+        outcome: "inference-failed",
+        errorCategory,
+        message: `${name} was reachable, but the test inference request${modelLabel} failed. Verify the model ID and retry.`,
+      };
   }
 }
 
@@ -100,13 +303,15 @@ export function formatProviderError(
     empty?: boolean;
     missingKey?: boolean;
     missingEndpoint?: boolean;
+    contextLength?: boolean;
+    outputLimit?: boolean;
   } = {},
 ): FormattedFeedback {
   const name = providerDisplayName(provider);
   const source = providerKeySourceHint(provider);
-  const raw = sanitizeErrorText(err, opts.secrets);
+  const category = classifyProviderError(err, opts);
 
-  if (opts.missingKey) {
+  if (category === "missing-config" && opts.missingKey) {
     return {
       dedupeKey: `ai:missing-key:${provider}`,
       tone: "warning",
@@ -117,7 +322,7 @@ export function formatProviderError(
     };
   }
 
-  if (opts.missingEndpoint) {
+  if (category === "missing-config" && opts.missingEndpoint) {
     return {
       dedupeKey: `ai:missing-endpoint:${provider}`,
       tone: "warning",
@@ -128,7 +333,7 @@ export function formatProviderError(
     };
   }
 
-  if (opts.empty) {
+  if (category === "empty") {
     return {
       dedupeKey: `ai:empty:${provider}`,
       tone: "warning",
@@ -139,7 +344,7 @@ export function formatProviderError(
     };
   }
 
-  if (opts.timedOut || /timed?\s*out|timeout|ETIMEDOUT|abort/i.test(raw)) {
+  if (category === "timeout") {
     return {
       dedupeKey: `ai:timeout:${provider}`,
       tone: "error",
@@ -150,11 +355,7 @@ export function formatProviderError(
     };
   }
 
-  if (
-    /401|403|api.?key.?invalid|authentication|invalid.*api.?key|incorrect api key|permission.?denied|unauthorized/i.test(
-      raw,
-    )
-  ) {
+  if (category === "auth") {
     return {
       dedupeKey: `ai:auth:${provider}`,
       tone: "error",
@@ -165,7 +366,29 @@ export function formatProviderError(
     };
   }
 
-  if (/404|not.?found|model.*not found|unsupported model|does not exist/i.test(raw)) {
+  if (category === "output-limit") {
+    return {
+      dedupeKey: `ai:output-limit:${provider}`,
+      tone: "warning",
+      title: "Output limit rejected",
+      message: `${name} rejected the requested output-token limit for this model. Choose another model or retry with a shorter question in Settings.`,
+      blocking: false,
+      action: { label: "Configure AI", kind: "open-ai-settings" },
+    };
+  }
+
+  if (category === "context-length") {
+    return {
+      dedupeKey: `ai:context-length:${provider}`,
+      tone: "warning",
+      title: "Context window exceeded",
+      message: `This request exceeded ${name}'s context window even after history reduction. Shorten your saved Resume / Notes in Settings, switch to a larger-context model, or clear older conversation turns.`,
+      blocking: false,
+      action: { label: "Configure AI", kind: "open-ai-settings" },
+    };
+  }
+
+  if (category === "invalid-model") {
     return {
       dedupeKey: `ai:model:${provider}`,
       tone: "error",
@@ -176,7 +399,7 @@ export function formatProviderError(
     };
   }
 
-  if (/429|rate.?limit|quota|resource_exhausted|insufficient_quota|too many requests/i.test(raw)) {
+  if (category === "rate-limit") {
     return {
       dedupeKey: `ai:ratelimit:${provider}`,
       tone: "warning",
@@ -187,7 +410,7 @@ export function formatProviderError(
     };
   }
 
-  if (/ECONNREFUSED|fetch failed|ENOTFOUND|ECONNRESET|network|offline|socket|failed to fetch/i.test(raw)) {
+  if (category === "network") {
     if (provider === "ollama") {
       return {
         dedupeKey: "ai:network:ollama",
@@ -220,7 +443,7 @@ export function formatProviderError(
     };
   }
 
-  if (/500|502|503|504|overloaded|service unavailable|internal server/i.test(raw)) {
+  if (category === "server") {
     return {
       dedupeKey: `ai:server:${provider}`,
       tone: "error",

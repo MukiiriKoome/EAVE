@@ -358,6 +358,17 @@ export function SetupPopover({
             <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            window.keet.app.panicToggle();
+          }}
+          className={`mt-1.5 flex w-full items-center justify-between rounded-md py-0.5 text-[12px] text-ink-muted transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+        >
+          <span>Hide all Eave windows (restore from tray)</span>
+          <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+        </button>
       </div>
     </Popover>
   );

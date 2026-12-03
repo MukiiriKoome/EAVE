@@ -31,13 +31,24 @@ export async function transcribeCloud(req: SttTranscribeRequest): Promise<SttTra
     };
   }
 
-  const key = (getSettings().apiKeys[cfg.keyName] || "").trim();
+  const currentSettings = getSettings();
+  const key = (currentSettings.apiKeys[cfg.keyName] || "").trim();
+  const initialSecrets = Object.values(currentSettings.apiKeys).filter(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
   if (!key) {
     return {
       text: "",
       error: formatSttError(req.provider, null, { missingKey: true }).message,
     };
   }
+
+  const getAllSecrets = (): string[] => {
+    const latest = Object.values(getSettings().apiKeys).filter(
+      (v): v is string => typeof v === "string" && v.trim().length > 0,
+    );
+    return Array.from(new Set([key, ...initialSecrets, ...latest]));
+  };
 
   const model = req.model && !req.model.includes("/") ? req.model : cfg.defaultModel;
 
@@ -58,21 +69,23 @@ export async function transcribeCloud(req: SttTranscribeRequest): Promise<SttTra
       signal: controller.signal,
     });
     if (!res.ok) {
-      const body = redactSecrets((await res.text()).slice(0, 240), [key]);
+      const secrets = getAllSecrets();
+      const body = redactSecrets((await res.text()).slice(0, 240), secrets);
       console.warn(`[stt:${req.provider}] HTTP ${res.status}:`, body);
       return {
         text: "",
-        error: formatSttError(req.provider, body, { status: res.status, secrets: [key] }).message,
+        error: formatSttError(req.provider, body, { status: res.status, secrets }).message,
       };
     }
     const data = (await res.json()) as { text?: string };
     return { text: (data.text || "").trim() };
   } catch (err) {
-    const detail = redactSecrets(err instanceof Error ? err.message : String(err), [key]);
+    const secrets = getAllSecrets();
+    const detail = redactSecrets(err instanceof Error ? err.message : String(err), secrets);
     console.warn(`[stt:${req.provider}] transcription failed:`, detail);
     return {
       text: "",
-      error: formatSttError(req.provider, err, { secrets: [key] }).message,
+      error: formatSttError(req.provider, err, { secrets }).message,
     };
   } finally {
     clearTimeout(timer);

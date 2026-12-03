@@ -21,8 +21,10 @@ export interface AudioEngineOptions {
 
 const MIN_UTTERANCE_SEC = 0.35;
 const MAX_UTTERANCE_SEC = 15;
+const MAX_BUFFER_SAMPLES = 48_000 * (MAX_UTTERANCE_SEC + 1);
 
 interface Channel {
+  speaker: Speaker;
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
   processor: ScriptProcessorNode;
@@ -31,6 +33,8 @@ interface Channel {
   buffer: Float32Array[];
   bufferLen: number;
   lastVoiceTs: number;
+  reportedEnded?: boolean;
+  trackRef?: MediaStreamTrack | null;
 }
 
 /** Shared helper for opening the selected (or default) microphone stream. */
@@ -89,6 +93,7 @@ export class AudioProbe {
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sink: GainNode | null = null;
+  private trackRef: MediaStreamTrack | null = null;
 
   async start(
     kind: "microphone" | "system",
@@ -100,42 +105,48 @@ export class AudioProbe {
   ): Promise<{ label: string }> {
     this.stop();
 
-    const stream =
-      kind === "microphone"
-        ? await openMicrophoneStream(opts.micDeviceId)
-        : await openSystemAudioStream();
+    try {
+      const stream =
+        kind === "microphone"
+          ? await openMicrophoneStream(opts.micDeviceId)
+          : await openSystemAudioStream();
 
-    this.stream = stream;
-    const track = stream.getAudioTracks()[0];
-    if (track) {
-      track.onended = () => {
-        this.stop();
-        opts.onEnded?.();
+      this.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      this.trackRef = track;
+      if (track) {
+        track.onended = () => {
+          this.stop();
+          opts.onEnded?.();
+        };
+      }
+
+      this.ctx = new AudioContext();
+      if (this.ctx.state === "suspended") await this.ctx.resume();
+
+      this.source = this.ctx.createMediaStreamSource(stream);
+      this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
+      this.sink = this.ctx.createGain();
+      this.sink.gain.value = 0;
+
+      let detected = false;
+      this.processor.onaudioprocess = (e): void => {
+        const level = rms(e.inputBuffer.getChannelData(0));
+        if (level > 0.008) detected = true;
+        opts.onLevel(level, detected);
       };
+
+      this.source.connect(this.processor);
+      this.processor.connect(this.sink);
+      this.sink.connect(this.ctx.destination);
+
+      return {
+        label: track?.label || (kind === "microphone" ? "Default microphone" : "System call audio"),
+      };
+    } catch (err) {
+      this.stop();
+      throw err;
     }
-
-    this.ctx = new AudioContext();
-    if (this.ctx.state === "suspended") await this.ctx.resume();
-
-    this.source = this.ctx.createMediaStreamSource(stream);
-    this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
-    this.sink = this.ctx.createGain();
-    this.sink.gain.value = 0;
-
-    let detected = false;
-    this.processor.onaudioprocess = (e): void => {
-      const level = rms(e.inputBuffer.getChannelData(0));
-      if (level > 0.008) detected = true;
-      opts.onLevel(level, detected);
-    };
-
-    this.source.connect(this.processor);
-    this.processor.connect(this.sink);
-    this.sink.connect(this.ctx.destination);
-
-    return {
-      label: track?.label || (kind === "microphone" ? "Default microphone" : "System call audio"),
-    };
   }
 
   stop(): void {
@@ -144,6 +155,12 @@ export class AudioProbe {
       this.source?.disconnect();
       this.processor?.disconnect();
       this.sink?.disconnect();
+      // Explicitly clear onended on the tracked track before stopping to avoid
+      // any stray callbacks firing during teardown.
+      if (this.trackRef) {
+        this.trackRef.onended = null;
+        this.trackRef = null;
+      }
       this.stream?.getTracks().forEach((t) => {
         t.onended = null;
         t.stop();
@@ -168,68 +185,103 @@ export class AudioProbe {
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private channels: Channel[] = [];
+  private stopping = false;
+  private onDeviceChange: (() => void) | null = null;
 
   constructor(private opts: AudioEngineOptions) {}
 
+  private notifyDisconnect(speaker: Speaker, ch?: Channel): void {
+    if (this.stopping) return;
+    if (ch?.reportedEnded) return;
+    if (ch) ch.reportedEnded = true;
+    const fb = formatAudioFeedback(speaker === "you" ? "mic-disconnected" : "system-disconnected");
+    this.opts.onFeedback?.(fb);
+    this.opts.onError?.(fb.message);
+  }
+
   async start(): Promise<void> {
-    this.ctx = new AudioContext();
-    if (this.ctx.state === "suspended") {
-      await this.ctx.resume();
-    }
-    const rate = this.ctx.sampleRate;
+    this.stop();
+    this.stopping = false;
 
-    if (this.opts.micEnabled) {
-      try {
-        const mic = await openMicrophoneStream(this.opts.micDeviceId);
-        mic.getAudioTracks().forEach((t) => {
-          t.onended = () => {
-            const fb = formatAudioFeedback("mic-disconnected");
-            this.opts.onFeedback?.(fb);
-            this.opts.onError?.(fb.message);
-          };
-        });
-        this.addChannel("you", mic, rate);
-      } catch (err) {
-        const fb = formatAudioFeedback(classifyAudioError("microphone", err));
-        this.opts.onFeedback?.(fb);
-        this.opts.onError?.(fb.message);
+    try {
+      const ctx = new AudioContext();
+      this.ctx = ctx;
+      ctx.onstatechange = () => {
+        if (!this.stopping && this.ctx === ctx && ctx.state === "suspended" && this.channels.length > 0) {
+          void ctx.resume().catch(() => undefined);
+        }
+      };
+
+      if (ctx.state === "suspended") {
+        await ctx.resume();
       }
-    }
+      const rate = ctx.sampleRate;
 
-    if (this.opts.systemEnabled) {
-      try {
-        const audioOnly = await openSystemAudioStream();
-        audioOnly.getAudioTracks().forEach((t) => {
-          t.onended = () => {
-            const fb = formatAudioFeedback("system-disconnected");
-            this.opts.onFeedback?.(fb);
-            this.opts.onError?.(fb.message);
-          };
-        });
-        this.addChannel("them", audioOnly, rate);
-      } catch (err) {
-        const fb = formatAudioFeedback(classifyAudioError("system", err));
-        this.opts.onFeedback?.(fb);
-        this.opts.onError?.(fb.message);
+      if (this.opts.micEnabled) {
+        try {
+          const mic = await openMicrophoneStream(this.opts.micDeviceId);
+          const ch = this.addChannel("you", mic, rate);
+          const tracks = mic.getAudioTracks();
+          if (ch && tracks.length > 0) {
+            ch.trackRef = tracks[0];
+            tracks[0].onended = () => this.notifyDisconnect("you", ch);
+          }
+        } catch (err) {
+          const fb = formatAudioFeedback(classifyAudioError("microphone", err));
+          this.opts.onFeedback?.(fb);
+          this.opts.onError?.(fb.message);
+        }
       }
-    }
 
-    if (this.channels.length === 0) {
+      if (this.opts.systemEnabled) {
+        try {
+          const audioOnly = await openSystemAudioStream();
+          const ch = this.addChannel("them", audioOnly, rate);
+          const tracks = audioOnly.getAudioTracks();
+          if (ch && tracks.length > 0) {
+            ch.trackRef = tracks[0];
+            tracks[0].onended = () => this.notifyDisconnect("them", ch);
+          }
+        } catch (err) {
+          const fb = formatAudioFeedback(classifyAudioError("system", err));
+          this.opts.onFeedback?.(fb);
+          this.opts.onError?.(fb.message);
+        }
+      }
+
+      if (this.channels.length === 0) {
+        const fb = formatAudioFeedback("no-audio-sources");
+        this.opts.onFeedback?.(fb);
+        throw new Error(fb.message);
+      }
+
+      if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
+        this.onDeviceChange = (): void => {
+          if (this.stopping) return;
+          for (const ch of this.channels) {
+            const tracks = ch.stream.getAudioTracks();
+            if (tracks.length > 0 && tracks.every((t) => t.readyState === "ended")) {
+              this.notifyDisconnect(ch.speaker, ch);
+            }
+          }
+        };
+        navigator.mediaDevices.addEventListener("devicechange", this.onDeviceChange);
+      }
+    } catch (err) {
       this.stop();
-      const fb = formatAudioFeedback("no-audio-sources");
-      this.opts.onFeedback?.(fb);
-      throw new Error(fb.message);
+      throw err;
     }
   }
 
-  private addChannel(speaker: Speaker, stream: MediaStream, rate: number): void {
-    if (!this.ctx) return;
+  private addChannel(speaker: Speaker, stream: MediaStream, rate: number): Channel | undefined {
+    if (!this.ctx) return undefined;
     const source = this.ctx.createMediaStreamSource(stream);
     const processor = this.ctx.createScriptProcessor(4096, 1, 1);
     const sink = this.ctx.createGain();
     sink.gain.value = 0;
 
     const ch: Channel = {
+      speaker,
       stream,
       source,
       processor,
@@ -239,6 +291,8 @@ export class AudioEngine {
       bufferLen: 0,
       lastVoiceTs: 0,
     };
+
+    const maxSamples = Math.min(MAX_BUFFER_SAMPLES, Math.ceil(rate * MAX_UTTERANCE_SEC));
 
     processor.onaudioprocess = (e): void => {
       const input = e.inputBuffer.getChannelData(0);
@@ -251,11 +305,13 @@ export class AudioEngine {
         ch.lastVoiceTs = now;
         ch.buffer.push(new Float32Array(input));
         ch.bufferLen += input.length;
-        if (ch.bufferLen / rate >= MAX_UTTERANCE_SEC) this.flush(speaker, ch, rate);
+        if (ch.bufferLen >= maxSamples) this.flush(speaker, ch, rate);
       } else if (ch.collecting) {
         ch.buffer.push(new Float32Array(input));
         ch.bufferLen += input.length;
-        if (now - ch.lastVoiceTs >= this.opts.silenceMs) this.flush(speaker, ch, rate);
+        if (ch.bufferLen >= maxSamples || now - ch.lastVoiceTs >= this.opts.silenceMs) {
+          this.flush(speaker, ch, rate);
+        }
       }
     };
 
@@ -263,6 +319,7 @@ export class AudioEngine {
     processor.connect(sink);
     sink.connect(this.ctx.destination);
     this.channels.push(ch);
+    return ch;
   }
 
   private flush(speaker: Speaker, ch: Channel, rate: number): void {
@@ -277,12 +334,27 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.stopping = true;
+    if (
+      this.onDeviceChange &&
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices?.removeEventListener
+    ) {
+      navigator.mediaDevices.removeEventListener("devicechange", this.onDeviceChange);
+    }
+    this.onDeviceChange = null;
+
     for (const ch of this.channels) {
       try {
         ch.processor.onaudioprocess = null;
         ch.source.disconnect();
         ch.processor.disconnect();
         ch.sink.disconnect();
+        // Explicitly clear onended on the tracked track before stopping.
+        if (ch.trackRef) {
+          ch.trackRef.onended = null;
+          ch.trackRef = null;
+        }
         ch.stream.getTracks().forEach((t) => {
           t.onended = null;
           t.stop();
@@ -294,7 +366,10 @@ export class AudioEngine {
     this.channels = [];
     this.opts.onLevel?.("you", 0);
     this.opts.onLevel?.("them", 0);
-    this.ctx?.close().catch(() => undefined);
+    if (this.ctx) {
+      this.ctx.onstatechange = null;
+      this.ctx.close().catch(() => undefined);
+    }
     this.ctx = null;
   }
 }

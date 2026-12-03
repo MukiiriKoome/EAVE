@@ -1,5 +1,12 @@
 import { app, BrowserWindow, safeStorage } from "electron";
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from "node:fs";
+import {
+  copyFileSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  existsSync,
+  mkdirSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import {
   LLM_DEFAULT_MODELS,
@@ -11,12 +18,16 @@ import {
   type SettingsPatch,
 } from "@shared/types";
 import { IPC } from "@shared/ipc";
+import { isPlainObject, safeDeepMerge } from "@shared/ipcValidation";
+import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
+import { getPlatformInfo } from "./platform";
 
 const API_KEY_PROVIDERS: ApiKeyProvider[] = [
   "anthropic",
   "openai",
   "gemini",
   "groq",
+  "fireworks",
   "openai-compatible",
 ];
 
@@ -78,6 +89,7 @@ export const DEFAULT_SETTINGS: Settings = {
     completed: false,
     skipped: false,
   },
+  privacySchemaVersion: PRIVACY_SCHEMA_VERSION,
 };
 
 interface PersistedSettings extends Omit<Settings, "apiKeys"> {
@@ -112,24 +124,21 @@ function settingsPath(): string {
   return target;
 }
 
-/** Deep-merge saved values over defaults so new fields always get a default. */
-function merge<T>(base: T, override: unknown): T {
-  if (override === null || typeof override !== "object" || Array.isArray(override)) {
-    return override === undefined ? base : (override as T);
-  }
-  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
-  for (const [k, v] of Object.entries(override as Record<string, unknown>)) {
-    const b = (base as Record<string, unknown>)[k];
-    out[k] = b !== null && typeof b === "object" && !Array.isArray(b) ? merge(b, v) : v;
-  }
-  return out as T;
-}
-
 function canEncrypt(): boolean {
   try {
     return safeStorage.isEncryptionAvailable();
   } catch {
     return false;
+  }
+}
+
+function readPersistedJson(filePath: string): PersistedSettings | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf-8"));
+    return isPlainObject(parsed) ? (parsed as unknown as PersistedSettings) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -172,6 +181,13 @@ function persist(settings: Settings): void {
 
   try {
     const target = settingsPath();
+    if (existsSync(target)) {
+      try {
+        copyFileSync(target, `${target}.bak`);
+      } catch {
+        // Best-effort backup before atomic replace.
+      }
+    }
     const tmp = `${target}.tmp`;
     writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8");
     renameSync(tmp, target);
@@ -196,7 +212,7 @@ export function toRendererSettings(settings: Settings): RendererSettings {
   for (const p of API_KEY_PROVIDERS) {
     apiKeyStatus[p] = maskKey(apiKeys[p]);
   }
-  return { ...rest, apiKeyStatus };
+  return { ...rest, apiKeyStatus, keyStorageEncrypted: canEncrypt() };
 }
 
 function broadcast(settings: Settings): void {
@@ -210,10 +226,23 @@ function broadcast(settings: Settings): void {
 
 export function getSettings(): Settings {
   if (cache) return cache;
-  try {
-    const raw = JSON.parse(readFileSync(settingsPath(), "utf-8")) as PersistedSettings;
+  const platformInfo = getPlatformInfo();
+  const target = settingsPath();
+  let raw = readPersistedJson(target);
+
+  if (!raw && existsSync(target)) {
+    try {
+      copyFileSync(target, `${target}.corrupt`);
+    } catch {
+      // Best-effort snapshot of unreadable file.
+    }
+    console.warn("[settings] Primary settings.json was unreadable; attempting backup recovery.");
+    raw = readPersistedJson(`${target}.bak`);
+  }
+
+  if (raw) {
     const keys = loadApiKeys(raw);
-    const merged = merge(DEFAULT_SETTINGS, { ...raw, apiKeys: keys });
+    const merged = safeDeepMerge(DEFAULT_SETTINGS, { ...raw, apiKeys: keys });
 
     // Auto-migrate invalid legacy Anthropic model IDs.
     if (merged.llm.model in LEGACY_MODEL_MIGRATIONS) {
@@ -225,9 +254,9 @@ export function getSettings(): Settings {
       merged.stt.model = STT_DEFAULT_MODELS["local-whisper"];
     }
 
-    cache = merged;
-  } catch {
-    cache = structuredClone(DEFAULT_SETTINGS);
+    cache = migratePrivacySettings(raw, merged, platformInfo);
+  } else {
+    cache = migratePrivacySettings(null, structuredClone(DEFAULT_SETTINGS), platformInfo);
   }
   return cache;
 }
@@ -238,7 +267,10 @@ export function getRendererSettings(): RendererSettings {
 
 export function saveSettings(partial: SettingsPatch): RendererSettings {
   const current = getSettings();
-  const next = merge(current, partial);
+  const next = safeDeepMerge(current, partial);
+  if (partial.overlay && typeof partial.overlay.protectMainWindow === "boolean") {
+    next.overlay.protectMainWindowUserSet = true;
+  }
   // Preserve existing main-process API keys untouched.
   next.apiKeys = current.apiKeys;
   persist(next);
@@ -262,7 +294,11 @@ export function setApiKey(provider: ApiKeyProvider, value: string): RendererSett
 }
 
 export function resetSettings(): RendererSettings {
-  const fresh = structuredClone(DEFAULT_SETTINGS);
+  const fresh = migratePrivacySettings(
+    null,
+    structuredClone(DEFAULT_SETTINGS),
+    getPlatformInfo(),
+  );
   persist(fresh);
   cache = fresh;
   broadcast(fresh);

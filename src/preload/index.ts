@@ -4,10 +4,14 @@ import type {
   RendererSettings,
   SettingsPatch,
   ApiKeyProvider,
+  LlmProviderId,
   LlmRequest,
   LlmStreamToken,
   LlmStreamEnd,
   SttTranscribeRequest,
+  PrivacyRuntimeStatus,
+  DiagnosticsSnapshot,
+  BenchmarkRequest,
 } from "@shared/types";
 import type { KeetApi } from "@shared/api";
 
@@ -32,10 +36,19 @@ const api: KeetApi = {
   llm: {
     start: (req: LlmRequest) => ipcRenderer.send(IPC.llmStart, req),
     cancel: (requestId: string) => ipcRenderer.send(IPC.llmCancel, requestId),
-    test: () => ipcRenderer.invoke(IPC.llmTest),
-    listModels: (provider: string) => ipcRenderer.invoke(IPC.llmListModels, provider),
+    test: (provider?: LlmProviderId, model?: string) =>
+      ipcRenderer.invoke(IPC.llmTest, provider, model),
+    listModels: (provider: LlmProviderId, forceRefresh?: boolean) =>
+      ipcRenderer.invoke(IPC.llmListModels, provider, forceRefresh),
     onToken: (cb) => subscribe<LlmStreamToken>(IPC.llmToken, cb),
     onEnd: (cb) => subscribe<LlmStreamEnd>(IPC.llmEnd, cb),
+  },
+  diagnostics: {
+    get: () => ipcRenderer.invoke(IPC.diagnosticsGet),
+    clear: () => ipcRenderer.invoke(IPC.diagnosticsClear),
+    runBenchmark: (req: BenchmarkRequest) => ipcRenderer.invoke(IPC.diagnosticsRunBenchmark, req),
+    cancelBenchmark: () => ipcRenderer.send(IPC.diagnosticsCancelBenchmark),
+    onUpdated: (cb) => subscribe<DiagnosticsSnapshot>(IPC.diagnosticsUpdated, cb),
   },
   overlay: {
     toggle: () => ipcRenderer.send(IPC.overlayToggle),
@@ -45,6 +58,8 @@ const api: KeetApi = {
       ipcRenderer.send(IPC.overlaySetContentProtection, enabled),
     setFocusable: (focusable: boolean) => ipcRenderer.send(IPC.overlaySetFocusable, focusable),
     setHideFromDock: (hidden: boolean) => ipcRenderer.send(IPC.overlaySetHideFromDock, hidden),
+    setVisibleOnAllWorkspaces: (enabled: boolean) =>
+      ipcRenderer.send(IPC.overlaySetVisibleOnAllWorkspaces, enabled),
     dragStart: () => ipcRenderer.send(IPC.overlayDragStart),
     dragMove: () => ipcRenderer.send(IPC.overlayDragMove),
     dragEnd: () => ipcRenderer.send(IPC.overlayDragEnd),
@@ -58,6 +73,8 @@ const api: KeetApi = {
   },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),
+    getPrivacyStatus: () => ipcRenderer.invoke(IPC.appGetPrivacyStatus),
+    onPrivacyStatusChanged: (cb) => subscribe<PrivacyRuntimeStatus>(IPC.appPrivacyStatusChanged, cb),
     showControl: () => ipcRenderer.send(IPC.appShowControl),
     hideControl: () => ipcRenderer.send(IPC.appHideControl),
     setMainContentProtection: (enabled: boolean) =>

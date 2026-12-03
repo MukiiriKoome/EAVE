@@ -1,15 +1,28 @@
 import { app, BrowserWindow, screen, shell } from "electron";
 import { join } from "node:path";
-import { getSettings, saveSettings } from "./settings";
 import { APP_NAME } from "@shared/branding";
+import { sanitizeErrorText } from "@shared/feedback";
 import { IPC, type AppWindowEvent } from "@shared/ipc";
 import {
   clampOverlayBounds,
+  clampWindowBounds,
   OVERLAY_DEFAULT_HEIGHT,
   OVERLAY_DEFAULT_WIDTH,
   OVERLAY_MIN_HEIGHT,
   OVERLAY_MIN_WIDTH,
 } from "@shared/overlayBounds";
+import {
+  computePrivacyRuntimeStatus,
+  computeWindowPrivacyStatus,
+  decideSecondInstanceAction,
+  shouldOverlaySpanAllWorkspaces,
+} from "@shared/privacyStatus";
+import type { PrivacyRuntimeStatus, ShortcutRegistrationStatus } from "@shared/types";
+import { getPlatformInfo } from "./platform";
+import { getSettings, saveSettings } from "./settings";
+
+const CONTROL_MIN_WIDTH = 760;
+const CONTROL_MIN_HEIGHT = 540;
 
 let controlWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -17,6 +30,9 @@ let panicHidden = false;
 let wasOverlayVisibleBeforePanic = false;
 let wasControlVisibleBeforePanic = true;
 let dragAnchor: { dx: number; dy: number; width: number; height: number } | null = null;
+let overlayProtectionError: string | null = null;
+let controlProtectionError: string | null = null;
+let shortcutStatuses: ShortcutRegistrationStatus[] = [];
 
 const preload = join(__dirname, "../preload/index.js");
 const isDev = !!process.env.ELECTRON_RENDERER_URL;
@@ -37,21 +53,128 @@ export function getOverlayWindow(): BrowserWindow | null {
   return overlayWindow;
 }
 
+export function isPanicHidden(): boolean {
+  return panicHidden;
+}
+
+export function getPrivacyRuntimeStatus(): PrivacyRuntimeStatus {
+  const settings = getSettings();
+  const platform = getPlatformInfo();
+  const overlayVisible = Boolean(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible());
+  const controlVisible = Boolean(controlWindow && !controlWindow.isDestroyed() && controlWindow.isVisible());
+
+  const overlay = computeWindowPrivacyStatus({
+    role: "overlay",
+    protectionRequested: settings.overlay.contentProtection,
+    visible: overlayVisible,
+    panicHidden,
+    lastError: overlayProtectionError,
+    platform,
+  });
+
+  const control = computeWindowPrivacyStatus({
+    role: "control",
+    protectionRequested: settings.overlay.protectMainWindow,
+    visible: controlVisible,
+    panicHidden,
+    lastError: controlProtectionError,
+    platform,
+  });
+
+  return computePrivacyRuntimeStatus({
+    platform,
+    panicHidden,
+    overlay,
+    control,
+    shortcuts: shortcutStatuses,
+  });
+}
+
+export function broadcastPrivacyStatus(): void {
+  const status = getPrivacyRuntimeStatus();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC.appPrivacyStatusChanged, status);
+    }
+  }
+}
+
+export function setShortcutStatuses(statuses: ShortcutRegistrationStatus[]): void {
+  shortcutStatuses = statuses;
+  broadcastPrivacyStatus();
+}
+
 function reapplyOverlayProtection(): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   try {
     overlayWindow.setContentProtection(getSettings().overlay.contentProtection);
+    overlayProtectionError = null;
   } catch (err) {
+    overlayProtectionError = sanitizeErrorText(err) || "Failed to apply overlay capture protection.";
     console.warn("Failed to apply overlay content protection:", err);
   }
+  broadcastPrivacyStatus();
 }
 
 function reapplyMainProtection(): void {
   if (!controlWindow || controlWindow.isDestroyed()) return;
   try {
     controlWindow.setContentProtection(getSettings().overlay.protectMainWindow);
+    controlProtectionError = null;
   } catch (err) {
+    controlProtectionError = sanitizeErrorText(err) || "Failed to apply main-window capture protection.";
     console.warn("Failed to apply main-window content protection:", err);
+  }
+  broadcastPrivacyStatus();
+}
+
+export function reapplyAllProtection(): void {
+  reapplyMainProtection();
+  reapplyOverlayProtection();
+  clampControlWindowToDisplays();
+  clampCurrentOverlayToDisplays();
+}
+
+function getDisplayWorkAreas(): { x: number; y: number; width: number; height: number }[] {
+  return screen.getAllDisplays().map((d) => d.workArea);
+}
+
+function clampControlWindowToDisplays(force = false): void {
+  if (!controlWindow || controlWindow.isDestroyed()) return;
+  if (!force && !controlWindow.isVisible()) return;
+  const cur = controlWindow.getBounds();
+  const clamped = clampWindowBounds(
+    cur,
+    getDisplayWorkAreas(),
+    CONTROL_MIN_WIDTH,
+    CONTROL_MIN_HEIGHT,
+  );
+  if (
+    clamped.x !== cur.x ||
+    clamped.y !== cur.y ||
+    clamped.width !== cur.width ||
+    clamped.height !== cur.height
+  ) {
+    controlWindow.setBounds(clamped);
+  }
+}
+
+export function applyOverlayWorkspaceVisibility(): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const span = shouldOverlaySpanAllWorkspaces(getSettings().overlay, getPlatformInfo());
+  try {
+    overlayWindow.setVisibleOnAllWorkspaces(span, { visibleOnFullScreen: span });
+  } catch (err) {
+    console.warn("Failed to update overlay workspace visibility:", err);
+  }
+}
+
+export function setOverlayVisibleOnAllWorkspaces(enabled: boolean): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  try {
+    overlayWindow.setVisibleOnAllWorkspaces(enabled, { visibleOnFullScreen: enabled });
+  } catch (err) {
+    console.warn("Failed to set overlay workspace visibility:", err);
   }
 }
 
@@ -59,8 +182,8 @@ export function createControlWindow(): BrowserWindow {
   controlWindow = new BrowserWindow({
     width: 1120,
     height: 760,
-    minWidth: 760,
-    minHeight: 540,
+    minWidth: CONTROL_MIN_WIDTH,
+    minHeight: CONTROL_MIN_HEIGHT,
     title: APP_NAME,
     backgroundColor: "#101218",
     autoHideMenuBar: true,
@@ -77,19 +200,37 @@ export function createControlWindow(): BrowserWindow {
 
   // Apply optional main-window capture protection BEFORE first show, and re-assert on lifecycle/display changes.
   reapplyMainProtection();
-  const onMainDisplayChanged = (): void => reapplyMainProtection();
-  controlWindow.on("show", reapplyMainProtection);
-  controlWindow.on("restore", reapplyMainProtection);
+  const onMainDisplayChanged = (): void => {
+    reapplyMainProtection();
+    clampControlWindowToDisplays();
+  };
+  controlWindow.on("show", () => {
+    reapplyMainProtection();
+  });
+  controlWindow.on("restore", () => {
+    reapplyMainProtection();
+    clampControlWindowToDisplays();
+  });
+  controlWindow.on("hide", broadcastPrivacyStatus);
   screen.on("display-metrics-changed", onMainDisplayChanged);
+  screen.on("display-removed", onMainDisplayChanged);
+  screen.on("display-added", onMainDisplayChanged);
 
   controlWindow.once("ready-to-show", () => {
     reapplyMainProtection();
-    controlWindow?.show();
+    if (!panicHidden) {
+      clampControlWindowToDisplays(true);
+      controlWindow?.show();
+    }
+    broadcastPrivacyStatus();
   });
 
   controlWindow.on("closed", () => {
     screen.removeListener("display-metrics-changed", onMainDisplayChanged);
+    screen.removeListener("display-removed", onMainDisplayChanged);
+    screen.removeListener("display-added", onMainDisplayChanged);
     controlWindow = null;
+    controlProtectionError = null;
     // Close the hidden overlay too so closing the main window doesn't leave a zombie process.
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.close();
@@ -106,10 +247,6 @@ export function createControlWindow(): BrowserWindow {
   return controlWindow;
 }
 
-function getDisplayWorkAreas(): { x: number; y: number; width: number; height: number }[] {
-  return screen.getAllDisplays().map((d) => d.workArea);
-}
-
 function persistOverlayBounds(): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   try {
@@ -124,8 +261,9 @@ function persistOverlayBounds(): void {
   }
 }
 
-function clampCurrentOverlayToDisplays(): void {
+function clampCurrentOverlayToDisplays(force = false): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (!force && !overlayWindow.isVisible()) return;
   const clamped = clampOverlayBounds(overlayWindow.getBounds(), getDisplayWorkAreas());
   const cur = overlayWindow.getBounds();
   if (
@@ -190,9 +328,9 @@ export function createOverlayWindow(): BrowserWindow {
   });
 
   overlayWindow.setAlwaysOnTop(true, "screen-saver");
-  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  applyOverlayWorkspaceVisibility();
   // Apply content protection BEFORE the window ever becomes visible.
-  overlayWindow.setContentProtection(settings.overlay.contentProtection);
+  reapplyOverlayProtection();
   applyClickThrough(settings.overlay.clickThrough);
   applyHideFromDock(settings.overlay.hideFromDock);
 
@@ -212,23 +350,31 @@ export function createOverlayWindow(): BrowserWindow {
 
   overlayWindow.on("ready-to-show", reapplyOverlayProtection);
   overlayWindow.on("show", reapplyOverlayProtection);
-  overlayWindow.on("restore", reapplyOverlayProtection);
+  overlayWindow.on("restore", () => {
+    reapplyOverlayProtection();
+    clampCurrentOverlayToDisplays();
+  });
   overlayWindow.on("blur", () => {
     dragAnchor = null;
   });
   overlayWindow.on("hide", () => {
     dragAnchor = null;
+    broadcastPrivacyStatus();
   });
   overlayWindow.on("resized", onResized);
   screen.on("display-metrics-changed", onDisplayChanged);
   screen.on("display-removed", onDisplayChanged);
+  screen.on("display-added", onDisplayChanged);
 
   overlayWindow.on("closed", () => {
     if (resizeTimer) clearTimeout(resizeTimer);
     screen.removeListener("display-metrics-changed", onDisplayChanged);
     screen.removeListener("display-removed", onDisplayChanged);
+    screen.removeListener("display-added", onDisplayChanged);
     dragAnchor = null;
     overlayWindow = null;
+    overlayProtectionError = null;
+    broadcastPrivacyStatus();
   });
 
   loadRoute(overlayWindow, "overlay.html");
@@ -263,18 +409,25 @@ export function setOverlayContentProtection(enabled: boolean): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   try {
     overlayWindow.setContentProtection(enabled);
+    overlayProtectionError = null;
   } catch (err) {
+    overlayProtectionError = sanitizeErrorText(err) || "Failed to set overlay capture protection.";
     console.warn("Failed to set overlay content protection:", err);
   }
+  applyOverlayWorkspaceVisibility();
+  broadcastPrivacyStatus();
 }
 
 export function setMainWindowContentProtection(enabled: boolean): void {
   if (!controlWindow || controlWindow.isDestroyed()) return;
   try {
     controlWindow.setContentProtection(enabled);
+    controlProtectionError = null;
   } catch (err) {
+    controlProtectionError = sanitizeErrorText(err) || "Failed to set main-window capture protection.";
     console.warn("Failed to set main-window content protection:", err);
   }
+  broadcastPrivacyStatus();
 }
 
 export function setOverlayFocusable(focusable: boolean): void {
@@ -334,11 +487,14 @@ export function setOverlayVisible(visible: boolean): void {
     const wasVisible = win.isVisible();
     panicHidden = false;
     reapplyOverlayProtection();
+    clampCurrentOverlayToDisplays(true);
     win.showInactive();
+    broadcastPrivacyStatus();
     if (!wasVisible) emitWindowEvent("overlay-shown");
   } else if (overlayWindow && !overlayWindow.isDestroyed()) {
     const wasVisible = overlayWindow.isVisible();
     overlayWindow.hide();
+    broadcastPrivacyStatus();
     if (wasVisible) emitWindowEvent("overlay-hidden");
   }
 }
@@ -351,15 +507,25 @@ export function showControlWindow(): void {
   }
   const wasHidden = !controlWindow.isVisible() || controlWindow.isMinimized();
   reapplyMainProtection();
+  clampControlWindowToDisplays(true);
   if (controlWindow.isMinimized()) controlWindow.restore();
   controlWindow.show();
   controlWindow.focus();
+  broadcastPrivacyStatus();
   if (wasHidden) emitWindowEvent("control-restored");
+}
+
+export function handleSecondInstance(): void {
+  if (decideSecondInstanceAction(panicHidden) === "ignore-panic-hidden") {
+    return;
+  }
+  showControlWindow();
 }
 
 export function hideControlWindow(): void {
   if (!controlWindow || controlWindow.isDestroyed()) return;
   controlWindow.hide();
+  broadcastPrivacyStatus();
 }
 
 export function toggleOverlay(): boolean {
@@ -390,9 +556,10 @@ export function togglePanicHide(): boolean {
 
     wasOverlayVisibleBeforePanic = overlayVis;
     wasControlVisibleBeforePanic = controlVis;
+    panicHidden = true;
     if (overlayVis) overlayWindow?.hide();
     if (controlVis) controlWindow?.hide();
-    panicHidden = true;
+    broadcastPrivacyStatus();
     return true;
   }
 
@@ -400,17 +567,20 @@ export function togglePanicHide(): boolean {
   let restoredAny = false;
   if (wasControlVisibleBeforePanic && controlWindow && !controlWindow.isDestroyed()) {
     reapplyMainProtection();
+    clampControlWindowToDisplays(true);
     controlWindow.showInactive();
     restoredAny = true;
   }
   if (wasOverlayVisibleBeforePanic) {
     const win = ensureOverlayWindow();
     reapplyOverlayProtection();
+    clampCurrentOverlayToDisplays(true);
     win.showInactive();
     restoredAny = true;
   }
   if (!restoredAny) {
     showControlWindow();
   }
+  broadcastPrivacyStatus();
   return false;
 }

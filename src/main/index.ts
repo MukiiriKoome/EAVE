@@ -1,24 +1,71 @@
-import { app, BrowserWindow, session, desktopCapturer, globalShortcut } from "electron";
+import {
+  app,
+  BrowserWindow,
+  session,
+  desktopCapturer,
+  globalShortcut,
+  powerMonitor,
+} from "electron";
 import { registerIpc } from "./ipc";
 import {
   createControlWindow,
   createOverlayWindow,
   getControlWindow,
-  showControlWindow,
+  getOverlayWindow,
+  handleSecondInstance,
+  reapplyAllProtection,
+  setShortcutStatuses,
   toggleClickThrough,
   toggleOverlay,
   togglePanicHide,
 } from "./windows";
 import { createTray, destroyTray } from "./tray";
 import { IPC } from "@shared/ipc";
+import { buildContentSecurityPolicy } from "@shared/ipcValidation";
 import { APP_ID, APP_NAME } from "@shared/branding";
+import type { GlobalShortcutId, ShortcutRegistrationStatus } from "@shared/types";
 
 function setupSession(): void {
   const ses = session.defaultSession;
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const isDev = Boolean(devUrl);
+  let devOrigin = "";
+  if (devUrl) {
+    try {
+      devOrigin = new URL(devUrl).origin;
+    } catch {
+      devOrigin = "";
+    }
+  }
+  const csp = buildContentSecurityPolicy(isDev, devOrigin || undefined);
 
-  // Allow mic + screen/system-audio capture (the user still triggers it in-app).
-  ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === "media" || permission === "display-capture");
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    const isAppDocument =
+      (details.resourceType === "mainFrame" || details.resourceType === "subFrame") &&
+      (details.url.startsWith("file://") || (devOrigin ? details.url.startsWith(devOrigin) : false));
+
+    if (!isAppDocument) {
+      callback({ cancel: false });
+      return;
+    }
+
+    const headers: Record<string, string | string[]> = {};
+    if (details.responseHeaders) {
+      for (const [key, val] of Object.entries(details.responseHeaders)) {
+        if (key.toLowerCase() !== "content-security-policy") {
+          headers[key] = val;
+        }
+      }
+    }
+    headers["Content-Security-Policy"] = [csp];
+    callback({ responseHeaders: headers });
+  });
+
+  // Allow mic + screen/system-audio capture only for Eave's own windows.
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    const isEaveWindow =
+      wc === getControlWindow()?.webContents || wc === getOverlayWindow()?.webContents;
+    callback(isEaveWindow && (permission === "media" || permission === "display-capture"));
   });
 
   // When the renderer calls getDisplayMedia(), grant the primary screen as the
@@ -47,28 +94,66 @@ function setupSession(): void {
 }
 
 function registerShortcuts(): void {
-  const bindings: [string, () => void][] = [
-    ["CommandOrControl+\\", () => toggleOverlay()],
-    ["CommandOrControl+Shift+C", () => toggleClickThrough()],
-    ["CommandOrControl+Shift+H", () => togglePanicHide()],
-    [
-      "CommandOrControl+Return",
-      () => {
+  const bindings: {
+    id: GlobalShortcutId;
+    accelerator: string;
+    label: string;
+    handler: () => void;
+  }[] = [
+    {
+      id: "toggleOverlay",
+      accelerator: "CommandOrControl+\\",
+      label: "Toggle floating assistant",
+      handler: () => toggleOverlay(),
+    },
+    {
+      id: "toggleClickThrough",
+      accelerator: "CommandOrControl+Shift+C",
+      label: "Toggle click-through",
+      handler: () => toggleClickThrough(),
+    },
+    {
+      id: "panicHide",
+      accelerator: "CommandOrControl+Shift+H",
+      label: "Hide / restore all windows",
+      handler: () => togglePanicHide(),
+    },
+    {
+      id: "answerNow",
+      accelerator: "CommandOrControl+Return",
+      label: "Answer now",
+      handler: () => {
         getControlWindow()?.webContents.send(IPC.hotkeyAnswer);
       },
-    ],
+    },
   ];
 
-  for (const [accel, handler] of bindings) {
+  const statuses: ShortcutRegistrationStatus[] = [];
+  for (const b of bindings) {
     try {
-      const ok = globalShortcut.register(accel, handler);
+      const ok = globalShortcut.register(b.accelerator, b.handler);
       if (!ok) {
-        console.warn(`Global shortcut ${accel} could not be registered on this session.`);
+        console.warn(`Global shortcut ${b.accelerator} could not be registered on this session.`);
       }
+      statuses.push({
+        id: b.id,
+        accelerator: b.accelerator,
+        label: b.label,
+        registered: ok,
+        error: ok ? undefined : "Not available on this display session (use tray or in-app controls).",
+      });
     } catch (err) {
-      console.warn(`Global shortcut ${accel} registration failed:`, err);
+      console.warn(`Global shortcut ${b.accelerator} registration failed:`, err);
+      statuses.push({
+        id: b.id,
+        accelerator: b.accelerator,
+        label: b.label,
+        registered: false,
+        error: "Shortcut registration failed (use tray or in-app controls).",
+      });
     }
   }
+  setShortcutStatuses(statuses);
 }
 
 function createWindows(): void {
@@ -76,12 +161,18 @@ function createWindows(): void {
   createOverlayWindow(); // created hidden; shown when the user starts listening
 }
 
+const onPowerResumeOrUnlock = (): void => {
+  reapplyAllProtection();
+};
+
 function bootstrap(): void {
   setupSession();
   registerIpc();
   createWindows();
   createTray();
   registerShortcuts();
+  powerMonitor.on("resume", onPowerResumeOrUnlock);
+  powerMonitor.on("unlock-screen", onPowerResumeOrUnlock);
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -92,7 +183,7 @@ if (!gotLock) {
   if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 
   app.on("second-instance", () => {
-    showControlWindow();
+    handleSecondInstance();
   });
 
   app.whenReady().then(bootstrap);
@@ -106,6 +197,8 @@ if (!gotLock) {
   });
 
   app.on("will-quit", () => {
+    powerMonitor.removeListener("resume", onPowerResumeOrUnlock);
+    powerMonitor.removeListener("unlock-screen", onPowerResumeOrUnlock);
     globalShortcut.unregisterAll();
     destroyTray();
   });

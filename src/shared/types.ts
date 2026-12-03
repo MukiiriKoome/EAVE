@@ -11,7 +11,13 @@ export type SttProviderId =
   | "openai" // OpenAI audio/transcriptions (whisper-1 / gpt-4o-transcribe)
   | "groq"; // Groq whisper-large-v3-turbo — fast + cheap cloud
 
-export type ApiKeyProvider = "anthropic" | "openai" | "gemini" | "groq" | "openai-compatible";
+export type ApiKeyProvider =
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "groq"
+  | "fireworks"
+  | "openai-compatible";
 
 export interface ApiKeyStatus {
   configured: boolean;
@@ -20,6 +26,8 @@ export interface ApiKeyStatus {
 }
 
 export type LlmProviderId =
+  | "groq" // Groq ultra-fast inference (OpenAI-compatible)
+  | "fireworks" // Fireworks AI serverless inference (OpenAI-compatible)
   | "anthropic" // Claude (default)
   | "openai" // GPT
   | "gemini" // Google Gemini (@google/genai)
@@ -53,6 +61,8 @@ export interface SttSettings {
 export interface LlmSettings {
   provider: LlmProviderId;
   model: string;
+  /** Remembered per-provider model selections so inspecting/switching doesn't lose choices. */
+  providerModels?: Partial<Record<LlmProviderId, string>>;
 }
 
 export interface ContextSettings {
@@ -83,12 +93,16 @@ export interface OverlaySettings {
   contentProtection: boolean;
   /** Also apply OS capture exclusion to the main Eave control window where supported. */
   protectMainWindow: boolean;
+  /** True once the user has explicitly toggled protectMainWindow (preserves choice across migrations). */
+  protectMainWindowUserSet?: boolean;
   /** Automatically hide the main Eave window when live listening starts (opt-in). */
   autoHideMainOnListen: boolean;
   /** Keep the overlay non-focusable so showing/interacting never steals focus from the call. */
   neverStealFocus: boolean;
   /** Hide app from Dock / app switcher where supported (macOS). */
   hideFromDock: boolean;
+  /** Show the floating overlay across all virtual workspaces/desktops (optional override). */
+  visibleOnAllWorkspaces?: boolean;
   /** Last persisted overlay window bounds (clamped to active displays on restore). */
   bounds?: {
     x: number;
@@ -96,6 +110,48 @@ export interface OverlaySettings {
     width: number;
     height: number;
   };
+}
+
+export type PrivacyStatusCode =
+  | "native-requested-unverified"
+  | "fallback-hidden"
+  | "unavailable"
+  | "failed"
+  | "disabled";
+
+export type GlobalShortcutId =
+  | "toggleOverlay"
+  | "toggleClickThrough"
+  | "panicHide"
+  | "answerNow";
+
+export interface ShortcutRegistrationStatus {
+  id: GlobalShortcutId;
+  accelerator: string;
+  label: string;
+  registered: boolean;
+  error?: string;
+}
+
+export interface WindowPrivacyStatus {
+  role: "control" | "overlay";
+  protectionRequested: boolean;
+  visible: boolean;
+  status: PrivacyStatusCode;
+  label: string;
+  detail: string;
+  lastError?: string;
+}
+
+export interface PrivacyRuntimeStatus {
+  overall: PrivacyStatusCode;
+  overallLabel: string;
+  overallDetail: string;
+  panicHidden: boolean;
+  platform: PlatformInfo;
+  overlay: WindowPrivacyStatus;
+  control: WindowPrivacyStatus;
+  shortcuts: ShortcutRegistrationStatus[];
 }
 
 export interface PlatformInfo {
@@ -138,21 +194,212 @@ export interface Settings {
     completed: boolean;
     skipped: boolean;
   };
+  privacySchemaVersion?: number;
 }
 
 /** Safe subset of Settings exposed to renderer windows (raw API keys never leave main). */
 export interface RendererSettings extends Omit<Settings, "apiKeys"> {
   apiKeyStatus: Record<ApiKeyProvider, ApiKeyStatus>;
+  /**
+   * True when Electron safeStorage can encrypt keys with an active OS keyring/keychain.
+   * False when Eave falls back to plaintext local storage (e.g. headless/minimal Linux).
+   */
+  keyStorageEncrypted?: boolean;
 }
 
 export type SettingsPatch = DeepPartial<Omit<Settings, "apiKeys">>;
 
+export type LlmErrorCategory =
+  | "auth"
+  | "rate-limit"
+  | "context-length"
+  | "output-limit"
+  | "network"
+  | "timeout"
+  | "invalid-model"
+  | "server"
+  | "empty"
+  | "missing-config"
+  | "cancelled"
+  | "unknown";
+
+export type ContextWindowSource = "verified" | "estimated-fallback";
+
+export type TokenCountMethod = "heuristic-estimate" | "exact";
+
+export type ProviderHealthStatus =
+  | "not-tested"
+  | "testing"
+  | "connected"
+  | "auth-failed"
+  | "unavailable"
+  | "inference-failed";
+
+export type TestConnectionOutcome =
+  | "success"
+  | "missing-credentials"
+  | "auth-failed"
+  | "unreachable"
+  | "timeout"
+  | "rate-limited"
+  | "model-unavailable"
+  | "inference-failed";
+
+export type ModelDiscoveryStatus = "not-run" | "live" | "fallback" | "error";
+
+export interface ModelInfo {
+  id: string;
+  displayName: string;
+  supportsStreaming: boolean;
+  /** Only populated when explicitly documented/reported by provider API; null otherwise. */
+  contextWindow: number | null;
+  /** Only populated when explicitly documented/reported by provider API; null otherwise. */
+  maxOutputTokens?: number | null;
+  ownedBy?: string;
+}
+
+export interface ModelDiscoveryResult {
+  provider: LlmProviderId;
+  /** Backwards-compatible ordered ID list used by selectors. */
+  models: string[];
+  details: ModelInfo[];
+  live: boolean;
+  status?: ModelDiscoveryStatus;
+  cached?: boolean;
+  fetchedAt?: number;
+  error?: string;
+}
+
 export interface TestConnectionResult {
   ok: boolean;
   message: string;
+  provider?: LlmProviderId;
+  model?: string;
+  latencyMs?: number;
+  outcome?: TestConnectionOutcome;
+  errorCategory?: LlmErrorCategory;
+  testedAt?: number;
+}
+
+export interface ProviderHealthRecord {
+  provider: LlmProviderId;
+  configured: boolean;
+  status: ProviderHealthStatus;
+  testedModelId: string | null;
+  lastOutcome: TestConnectionOutcome | null;
+  lastTestedAt: number | null;
+  lastSuccessAt: number | null;
+  lastFailureAt: number | null;
+  lastLatencyMs: number | null;
+  lastErrorCategory: LlmErrorCategory | null;
+  lastErrorMessage: string | null;
+  lastModelDiscoveryStatus: ModelDiscoveryStatus;
+  lastModelDiscoveryAt: number | null;
+  lastModelDiscoveryLive: boolean | null;
+  lastModelDiscoveryError: string | null;
+  discoveredModelCount: number | null;
+}
+
+export type RequestMetricStatus = "success" | "failure" | "timeout" | "cancelled";
+
+export interface RequestMetricRecord {
+  id: string;
+  kind: "live" | "benchmark";
+  provider: LlmProviderId;
+  model: string;
+  dispatchedAt: number;
+  /** DNS/TCP/TLS setup latency; null unless independently measurable from Electron/Node Fetch. */
+  connectionSetupMs: number | null;
+  /** Request dispatch -> HTTP headers/stream open (or first chunk if SDK abstracts headers). */
+  timeToFirstByteMs: number | null;
+  /** Request dispatch -> first non-empty generated token delta. */
+  timeToFirstTokenMs: number | null;
+  /** First generated token delta -> completion. */
+  generationDurationMs: number | null;
+  /** Full dispatch -> completion duration. */
+  totalDurationMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  /** outputTokens / (generationDurationMs / 1000) when both are valid and positive. */
+  tokensPerSecond: number | null;
+  status: RequestMetricStatus;
+  errorCategory: LlmErrorCategory | null;
+  errorMessage: string | null;
+  /** Operational context-budget telemetry (never prompts, transcripts, or answers). */
+  contextWindowTokens?: number | null;
+  contextWindowSource?: ContextWindowSource | null;
+  estimatedInputTokens?: number | null;
+  reservedOutputTokens?: number | null;
+  requestedOutputTokens?: number | null;
+  retainedMessageCount?: number | null;
+  omittedMessageCount?: number | null;
+  historyReduced?: boolean;
+  budgetRetries?: number;
+}
+
+export interface ProviderPerformanceSummary {
+  provider: LlmProviderId | "all";
+  windowSize: 10 | 50 | 100;
+  requestCount: number;
+  successCount: number;
+  failureCount: number;
+  timeoutCount: number;
+  cancelledCount: number;
+  /** Percentage 0-100 across settled (non-cancelled) requests, or null if none. */
+  successRatePct: number | null;
+  avgTimeToFirstByteMs: number | null;
+  avgTimeToFirstTokenMs: number | null;
+  avgGenerationDurationMs: number | null;
+  avgTotalDurationMs: number | null;
+  avgTokensPerSecond: number | null;
+  lastRequestAt: number | null;
+}
+
+export interface BenchmarkRequest {
+  providers: LlmProviderId[];
+  models?: Partial<Record<LlmProviderId, string>>;
+}
+
+export interface BenchmarkProviderResult {
+  provider: LlmProviderId;
+  providerName: string;
+  model: string;
+  promptChars: number;
+  maxOutputTokens: number;
+  status: RequestMetricStatus;
+  connectionSetupMs: number | null;
+  timeToFirstByteMs: number | null;
+  timeToFirstTokenMs: number | null;
+  generationDurationMs: number | null;
+  totalDurationMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  tokensPerSecond: number | null;
+  errorCategory: LlmErrorCategory | null;
+  errorMessage: string | null;
+}
+
+export interface BenchmarkRunRecord {
+  id: string;
+  ranAt: number;
+  promptChars: number;
+  maxOutputTokens: number;
+  results: BenchmarkProviderResult[];
+  directlyComparable: boolean;
+  comparabilityNote: string;
+  recommendation: string | null;
+}
+
+export interface DiagnosticsSnapshot {
+  health: Record<LlmProviderId, ProviderHealthRecord>;
+  activeRequests: Record<LlmProviderId, number>;
+  recentRequests: RequestMetricRecord[];
+  benchmarks: BenchmarkRunRecord[];
 }
 
 export const LLM_DEFAULT_MODELS: Record<LlmProviderId, string> = {
+  groq: "llama-3.3-70b-versatile",
+  fireworks: "accounts/fireworks/models/llama-v3p3-70b-instruct",
   anthropic: "claude-sonnet-4-5-20250929",
   openai: "gpt-4o-mini",
   gemini: "gemini-2.5-flash",
@@ -161,6 +408,16 @@ export const LLM_DEFAULT_MODELS: Record<LlmProviderId, string> = {
 };
 
 export const LLM_MODEL_SUGGESTIONS: Record<LlmProviderId, string[]> = {
+  groq: [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+  ],
+  fireworks: [
+    "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "accounts/fireworks/models/deepseek-v3",
+  ],
   anthropic: ["claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101"],
   openai: ["gpt-4o-mini", "gpt-4o", "o4-mini"],
   gemini: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
@@ -185,9 +442,17 @@ export const STT_MODEL_SUGGESTIONS: Record<SttProviderId, string[]> = {
   openai: ["whisper-1", "gpt-4o-transcribe"],
 };
 
+export type ConversationRole = "user" | "other" | "assistant";
+
+export type InputSource = "live" | "manual";
+
+export type LlmRequestAction = "answer" | "shorter" | "regenerate";
+
 export interface TranscriptEntry {
   id: string;
   speaker: Speaker;
+  /** Origin of the entry ("live" microphone/call audio vs "manual" typed prompt). */
+  source?: InputSource;
   text: string;
   ts: number;
   /** false while an utterance is still being refined (partial). */
@@ -196,18 +461,45 @@ export interface TranscriptEntry {
 
 /** One turn in the conversation history sent to the LLM. */
 export interface ConversationTurn {
-  speaker: Speaker;
+  /** Normalized semantic turn role ("user" | "other" | "assistant"). */
+  role?: ConversationRole;
+  /** Backward-compatible speaker flag for spoken turns. */
+  speaker?: Speaker;
+  /** Whether a user/other turn came from live audio or the manual composer. */
+  source?: InputSource;
   text: string;
 }
 
 export interface LlmRequest {
   requestId: string;
-  /** Recent conversation, oldest first. */
+  /** Recent chronological conversation history (oldest first), excluding the current focus turn. */
   history: ConversationTurn[];
-  /** The specific utterance to answer (usually the latest "them" turn). */
+  /** The current utterance or question to answer. */
   focus: string;
+  /** Semantic role of who produced focus ("user" for user question/speech, "other" for other speaker). */
+  focusRole?: "user" | "other";
+  /** Origin of focus ("live" speech vs "manual" typed question). */
+  focusSource?: InputSource;
+  /** Explicit action intent ("answer" | "shorter" | "regenerate"). */
+  action?: LlmRequestAction;
   /** Optional one-off brevity override triggered by the "Shorter" answer action. */
   shorter?: boolean;
+  /** Prior Eave answer being shortened or referenced (not treated as an instruction) on regenerate. */
+  previousAnswer?: string;
+}
+
+export type LlmMessageRole = "user" | "assistant";
+
+/** Provider-independent multi-turn conversation message. */
+export interface LlmMessage {
+  role: LlmMessageRole;
+  content: string;
+}
+
+/** Provider-independent multi-turn LLM request representation. */
+export interface LlmConversation {
+  system: string;
+  messages: LlmMessage[];
 }
 
 export interface LlmStreamToken {

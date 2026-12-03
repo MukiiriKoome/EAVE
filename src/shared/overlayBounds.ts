@@ -11,17 +11,22 @@ export const OVERLAY_DEFAULT_WIDTH = 420;
 export const OVERLAY_DEFAULT_HEIGHT = 500;
 
 /**
- * Clamps floating overlay bounds to the nearest available display workArea so
+ * Clamps any window bounds to the nearest available display workArea so
  * the draggable header always remains reachable on screen (even after monitor
  * disconnects or resolution changes).
  */
-export function clampOverlayBounds(bounds: Rect, workAreas: Rect[]): Rect {
+export function clampWindowBounds(
+  bounds: Rect,
+  workAreas: Rect[],
+  minWidth: number,
+  minHeight: number,
+): Rect {
   if (workAreas.length === 0) return bounds;
 
-  const width = Math.max(OVERLAY_MIN_WIDTH, Math.round(bounds.width));
-  const height = Math.max(OVERLAY_MIN_HEIGHT, Math.round(bounds.height));
+  const width = Math.max(minWidth, Math.round(bounds.width));
+  const height = Math.max(minHeight, Math.round(bounds.height));
 
-  // Pick the display whose center is closest to the overlay's center.
+  // Pick the display whose center is closest to the window's center.
   const cx = bounds.x + width / 2;
   const cy = bounds.y + height / 2;
   let target = workAreas[0];
@@ -51,4 +56,11 @@ export function clampOverlayBounds(bounds: Rect, workAreas: Rect[]): Rect {
     width: clampedW,
     height: clampedH,
   };
+}
+
+/**
+ * Clamps floating overlay bounds to the nearest available display workArea.
+ */
+export function clampOverlayBounds(bounds: Rect, workAreas: Rect[]): Rect {
+  return clampWindowBounds(bounds, workAreas, OVERLAY_MIN_WIDTH, OVERLAY_MIN_HEIGHT);
 }

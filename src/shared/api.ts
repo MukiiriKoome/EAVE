@@ -2,13 +2,19 @@ import type {
   RendererSettings,
   SettingsPatch,
   ApiKeyProvider,
+  LlmProviderId,
   LlmRequest,
   LlmStreamToken,
   LlmStreamEnd,
+  ModelDiscoveryResult,
   SttTranscribeRequest,
   SttTranscribeResult,
   TestConnectionResult,
   PlatformInfo,
+  PrivacyRuntimeStatus,
+  DiagnosticsSnapshot,
+  BenchmarkRequest,
+  BenchmarkRunRecord,
 } from "./types";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
@@ -27,10 +33,17 @@ export interface KeetApi {
   llm: {
     start: (req: LlmRequest) => void;
     cancel: (requestId: string) => void;
-    test: () => Promise<TestConnectionResult>;
-    listModels: (provider: string) => Promise<{ models: string[]; live: boolean; error?: string }>;
+    test: (provider?: LlmProviderId, model?: string) => Promise<TestConnectionResult>;
+    listModels: (provider: LlmProviderId, forceRefresh?: boolean) => Promise<ModelDiscoveryResult>;
     onToken: (cb: (t: LlmStreamToken) => void) => () => void;
     onEnd: (cb: (e: LlmStreamEnd) => void) => () => void;
+  };
+  diagnostics: {
+    get: () => Promise<DiagnosticsSnapshot>;
+    clear: () => Promise<DiagnosticsSnapshot>;
+    runBenchmark: (req: BenchmarkRequest) => Promise<BenchmarkRunRecord>;
+    cancelBenchmark: () => void;
+    onUpdated: (cb: (snapshot: DiagnosticsSnapshot) => void) => () => void;
   };
   overlay: {
     toggle: () => void;
@@ -39,6 +52,7 @@ export interface KeetApi {
     setContentProtection: (enabled: boolean) => void;
     setFocusable: (focusable: boolean) => void;
     setHideFromDock: (hidden: boolean) => void;
+    setVisibleOnAllWorkspaces: (enabled: boolean) => void;
     dragStart: () => void;
     dragMove: () => void;
     dragEnd: () => void;
@@ -52,6 +66,8 @@ export interface KeetApi {
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;
+    getPrivacyStatus: () => Promise<PrivacyRuntimeStatus>;
+    onPrivacyStatusChanged: (cb: (status: PrivacyRuntimeStatus) => void) => () => void;
     showControl: () => void;
     hideControl: () => void;
     setMainContentProtection: (enabled: boolean) => void;

@@ -7,13 +7,18 @@ export const IPC = {
   settingsReset: "settings:reset",
   settingsChanged: "settings:changed",
 
-  // llm streaming & test
+  // llm streaming, test & diagnostics
   llmStart: "llm:start",
   llmCancel: "llm:cancel",
   llmToken: "llm:token",
   llmEnd: "llm:end",
   llmTest: "llm:test",
   llmListModels: "llm:list-models",
+  diagnosticsGet: "diagnostics:get",
+  diagnosticsClear: "diagnostics:clear",
+  diagnosticsRunBenchmark: "diagnostics:run-benchmark",
+  diagnosticsCancelBenchmark: "diagnostics:cancel-benchmark",
+  diagnosticsUpdated: "diagnostics:updated",
 
   // stt (cloud, batch-per-utterance)
   sttTranscribe: "stt:transcribe",
@@ -24,6 +29,7 @@ export const IPC = {
   overlaySetContentProtection: "overlay:set-content-protection",
   overlaySetFocusable: "overlay:set-focusable",
   overlaySetHideFromDock: "overlay:set-hide-from-dock",
+  overlaySetVisibleOnAllWorkspaces: "overlay:set-visible-on-all-workspaces",
   overlaySetVisible: "overlay:set-visible",
   overlayDragStart: "overlay:drag-start",
   overlayDragMove: "overlay:drag-move",
@@ -41,6 +47,8 @@ export const IPC = {
 
   // app
   appGetPlatform: "app:get-platform",
+  appGetPrivacyStatus: "app:get-privacy-status",
+  appPrivacyStatusChanged: "app:privacy-status-changed",
   appShowControl: "app:show-control",
   appHideControl: "app:hide-control",
   appSetMainContentProtection: "app:set-main-content-protection",
