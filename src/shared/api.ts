@@ -18,8 +18,46 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
 } from "./types";
+import type { CareerProfile } from "./career";
+import type { CareerWorkflowId, ParsedWorkflowOutput } from "./careerWorkflows";
 import type { CvPickAndExtractResponse, DocumentExtractionResult } from "./cvImport";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
+
+export interface CareerWorkflowApiRequest {
+  requestId: string;
+  workflowId: CareerWorkflowId;
+  activeResumeMarkdown?: string;
+  jobDescriptionText?: string;
+  targetRole?: string;
+  targetCompany?: string;
+  targetCountryOrMarket?: string;
+  userInstructions?: string;
+  extraInput?: string;
+  userConfirmedExternalSend?: boolean;
+}
+
+export type CareerWorkflowApiResult =
+  | {
+      ok: true;
+      requestId: string;
+      workflowId: CareerWorkflowId;
+      provider: LlmProviderId;
+      model: string;
+      output: ParsedWorkflowOutput;
+      estimatedInputTokens: number;
+      budgetWarnings: string[];
+      durationMs: number;
+    }
+  | {
+      ok: false;
+      requestId: string;
+      workflowId: CareerWorkflowId;
+      provider: LlmProviderId;
+      model: string;
+      errorCode: string;
+      message: string;
+      durationMs: number;
+    };
 
 /** The typed surface exposed to the renderer as `window.keet` (via preload). */
 export interface KeetApi {
@@ -76,6 +114,19 @@ export interface KeetApi {
       data: Uint8Array;
       mimeType?: string;
     }) => Promise<DocumentExtractionResult>;
+  };
+  career: {
+    get: () => Promise<CareerProfile>;
+    save: (profile: CareerProfile) => Promise<CareerProfile>;
+    reset: () => Promise<CareerProfile>;
+    onChanged: (cb: (profile: CareerProfile) => void) => () => void;
+    runWorkflow: (req: CareerWorkflowApiRequest) => Promise<CareerWorkflowApiResult>;
+    cancelWorkflow: (requestId: string) => void;
+    exportFile: (req: {
+      suggestedName: string;
+      content: string;
+      format: "md" | "html" | "txt" | "json";
+    }) => Promise<{ cancelled: boolean; fileName?: string; error?: string }>;
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;

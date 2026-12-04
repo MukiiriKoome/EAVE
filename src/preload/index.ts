@@ -1,6 +1,12 @@
 import { clipboard, contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AppWindowEvent, type OverlaySyncPayload } from "@shared/ipc";
+import type { CareerProfile } from "@shared/career";
 import type { CvPickAndExtractResponse, DocumentExtractionResult } from "@shared/cvImport";
+import type {
+  CareerWorkflowApiRequest,
+  CareerWorkflowApiResult,
+  KeetApi,
+} from "@shared/api";
 import type {
   RendererSettings,
   SettingsPatch,
@@ -16,7 +22,6 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
 } from "@shared/types";
-import type { KeetApi } from "@shared/api";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: IpcRendererEvent, payload: T): void => cb(payload);
@@ -83,6 +88,17 @@ const api: KeetApi = {
       ipcRenderer.invoke(IPC.cvPickAndExtract),
     extractBuffer: (req): Promise<DocumentExtractionResult> =>
       ipcRenderer.invoke(IPC.cvExtractBuffer, req),
+  },
+  career: {
+    get: (): Promise<CareerProfile> => ipcRenderer.invoke(IPC.careerGet),
+    save: (profile: CareerProfile): Promise<CareerProfile> =>
+      ipcRenderer.invoke(IPC.careerSave, profile),
+    reset: (): Promise<CareerProfile> => ipcRenderer.invoke(IPC.careerReset),
+    onChanged: (cb) => subscribe<CareerProfile>(IPC.careerChanged, cb),
+    runWorkflow: (req: CareerWorkflowApiRequest): Promise<CareerWorkflowApiResult> =>
+      ipcRenderer.invoke(IPC.careerRunWorkflow, req),
+    cancelWorkflow: (requestId: string) => ipcRenderer.send(IPC.careerCancelWorkflow, requestId),
+    exportFile: (req) => ipcRenderer.invoke(IPC.careerExportFile, req),
   },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),

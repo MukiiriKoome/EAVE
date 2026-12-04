@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import {
   dialog,
@@ -9,6 +9,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
+import type { CareerProfile } from "@shared/career";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { sanitizeErrorText } from "@shared/feedback";
@@ -18,6 +19,8 @@ import {
   sanitizeSettingsPatch,
   validateBenchmarkRequest,
   validateBooleanArg,
+  validateCareerExportPayload,
+  validateCareerWorkflowPayload,
   validateCvBufferPayload,
   validateLlmRequest,
   validateOverlaySyncPayload,
@@ -26,6 +29,14 @@ import {
   validateSttRequest,
 } from "@shared/ipcValidation";
 import { extractResumeDocument } from "./documents/extractDocument";
+import {
+  getCareerProfile,
+  registerCareerControlWindowResolver,
+  registerCareerUserDataDirResolver,
+  resetCareerProfile,
+  saveCareerProfile,
+} from "./careerStore";
+import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
 import type { ApiKeyProvider } from "@shared/types";
 import {
   getOverlayRendererSettings,
@@ -37,9 +48,11 @@ import {
   setApiKey,
 } from "./settings";
 import {
+  getCachedModelInfo,
   generateRollingSummary,
   listProviderModels,
   runProviderBenchmark,
+  runProviderCompletion,
   streamAnswer,
   testLlmConnection,
 } from "./llm";
@@ -112,6 +125,8 @@ const activeLlm = new Map<
   { controller: AbortController; senderId: number; startedAt: number; sessionGeneration?: number }
 >();
 const activeSummaries = new Map<number, AbortController>();
+const activeCareerWorkflows = new Map<string, AbortController>();
+let latestCareerRequestId = "";
 const senderSessionGeneration = new Map<number, number>();
 const trackedSenders = new Set<number>();
 
@@ -141,6 +156,10 @@ export function abortAllActiveLlmStreams(): void {
     controller.abort();
   }
   activeSummaries.clear();
+  for (const [, controller] of activeCareerWorkflows.entries()) {
+    controller.abort();
+  }
+  activeCareerWorkflows.clear();
   benchmarkController?.abort();
   benchmarkController = null;
 }
@@ -149,6 +168,8 @@ export function registerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
   registerOverlayWindowResolver(getOverlayWindow);
+  registerCareerControlWindowResolver(getControlWindow);
+  registerCareerUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -604,6 +625,101 @@ export function registerIpc(): void {
         format: "unknown",
         errorCode: "extraction-failed",
         message: sanitizeErrorText(err) || "Could not inspect the selected document.",
+      };
+    }
+  });
+
+  // ---- career intelligence (control window ONLY — never exposed to overlay) ----
+  ipcMain.handle(IPC.careerGet, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return getCareerProfile();
+  });
+
+  ipcMain.handle(IPC.careerSave, (e, next: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    return saveCareerProfile(next as CareerProfile);
+  });
+
+  ipcMain.handle(IPC.careerReset, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return resetCareerProfile();
+  });
+
+  ipcMain.handle(IPC.careerRunWorkflow, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateCareerWorkflowPayload(raw);
+    const prev = activeCareerWorkflows.get(valid.requestId);
+    if (prev) prev.abort();
+
+    const controller = new AbortController();
+    activeCareerWorkflows.set(valid.requestId, controller);
+    latestCareerRequestId = valid.requestId;
+
+    const onDestroyed = (): void => controller.abort();
+    e.sender.once("destroyed", onDestroyed);
+
+    try {
+      return await runCareerWorkflowWithTransport({
+        settings: getSettings(),
+        careerProfile: getCareerProfile(),
+        request: valid,
+        callerSignal: controller.signal,
+        transport: (s, conv, maxTok, sig) => runProviderCompletion(s, conv, maxTok, sig, 36_000),
+        getModelInfo: getCachedModelInfo,
+        isCurrentRequest: () =>
+          !controller.signal.aborted &&
+          !e.sender.isDestroyed() &&
+          latestCareerRequestId === valid.requestId,
+      });
+    } finally {
+      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
+      if (activeCareerWorkflows.get(valid.requestId) === controller) {
+        activeCareerWorkflows.delete(valid.requestId);
+      }
+    }
+  });
+
+  ipcMain.on(IPC.careerCancelWorkflow, (e, requestId: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    if (typeof requestId === "string" && requestId) {
+      activeCareerWorkflows.get(requestId)?.abort();
+    }
+  });
+
+  ipcMain.handle(IPC.careerExportFile, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateCareerExportPayload(raw);
+    const control = getControlWindow();
+    const saveOpts = {
+      title: "Export Career Document",
+      defaultPath: `${valid.suggestedName}.${valid.format}`,
+      filters: [
+        {
+          name:
+            valid.format === "html"
+              ? "HTML Document"
+              : valid.format === "json"
+                ? "JSON Backup"
+                : valid.format === "txt"
+                  ? "Plain Text"
+                  : "Markdown Document",
+          extensions: [valid.format],
+        },
+      ],
+    };
+    const chosen = control
+      ? await dialog.showSaveDialog(control, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (chosen.canceled || !chosen.filePath) {
+      return { cancelled: true };
+    }
+    try {
+      writeFileSync(chosen.filePath, valid.content, "utf-8");
+      return { cancelled: false, fileName: basename(chosen.filePath) };
+    } catch (err) {
+      return {
+        cancelled: false,
+        error: sanitizeErrorText(err) || "Could not export file to disk.",
       };
     }
   });

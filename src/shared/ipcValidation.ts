@@ -25,6 +25,7 @@ import {
   VALID_COMMUNICATION_STYLES,
 } from "./profile";
 import { SUMMARY_MAX_BATCH_TURNS, validateRollingSummary } from "./summary";
+import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId } from "./careerWorkflows";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -995,4 +996,79 @@ export function validateCvBufferPayload(input: unknown): ValidatedCvBufferPayloa
       : undefined;
 
   return { fileName: safeName, data, mimeType };
+}
+
+export interface ValidatedCareerWorkflowPayload {
+  requestId: string;
+  workflowId: CareerWorkflowId;
+  activeResumeMarkdown?: string;
+  jobDescriptionText?: string;
+  targetRole?: string;
+  targetCompany?: string;
+  targetCountryOrMarket?: string;
+  userInstructions?: string;
+  extraInput?: string;
+  userConfirmedExternalSend?: boolean;
+}
+
+/** Validates Career Intelligence workflow IPC requests. */
+export function validateCareerWorkflowPayload(input: unknown): ValidatedCareerWorkflowPayload {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid career workflow payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const requestId = asBoundedString(clean.requestId, 128)?.trim();
+  if (!requestId) {
+    throw new Error("Missing workflow requestId.");
+  }
+  const workflowId = asBoundedString(clean.workflowId, 80)?.trim() as CareerWorkflowId | undefined;
+  if (!workflowId || !Object.prototype.hasOwnProperty.call(CAREER_WORKFLOW_CATALOG, workflowId)) {
+    throw new Error("Unknown career workflow identifier.");
+  }
+
+  const checkOptionalText = (key: string, maxLen: number): string | undefined => {
+    const val = clean[key];
+    if (val === undefined) return undefined;
+    if (typeof val !== "string" || val.length > maxLen) {
+      throw new Error(`Invalid or oversized career workflow field: ${key}.`);
+    }
+    return val;
+  };
+
+  return {
+    requestId,
+    workflowId,
+    activeResumeMarkdown: checkOptionalText("activeResumeMarkdown", 60_000),
+    jobDescriptionText: checkOptionalText("jobDescriptionText", 30_000),
+    targetRole: checkOptionalText("targetRole", 180),
+    targetCompany: checkOptionalText("targetCompany", 160),
+    targetCountryOrMarket: checkOptionalText("targetCountryOrMarket", 120),
+    userInstructions: checkOptionalText("userInstructions", 4_000),
+    extraInput: checkOptionalText("extraInput", 30_000),
+    userConfirmedExternalSend: asBoolean(clean.userConfirmedExternalSend),
+  };
+}
+
+export interface ValidatedCareerExportPayload {
+  suggestedName: string;
+  content: string;
+  format: "md" | "html" | "txt" | "json";
+}
+
+/** Validates file export requests from the Career Intelligence workspace. */
+export function validateCareerExportPayload(input: unknown): ValidatedCareerExportPayload {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid export payload.");
+  }
+  const rawName = asBoundedString(input.suggestedName, 180)?.trim() || "eave-career-export";
+  const safeName = rawName.split(/[/\\]/).pop()?.replace(/[^A-Za-z0-9._-]/g, "-") || "export";
+  const format =
+    input.format === "html" || input.format === "txt" || input.format === "json"
+      ? input.format
+      : "md";
+  const content = asBoundedString(input.content, 8 * 1024 * 1024);
+  if (content === undefined || content.length === 0) {
+    throw new Error("Nothing to export.");
+  }
+  return { suggestedName: safeName, content, format };
 }

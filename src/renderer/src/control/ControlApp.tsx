@@ -18,6 +18,7 @@ import {
 import { EaveBrandTile, EaveMark, useApplyTheme } from "../components/EaveBrand";
 import {
   ArrowLeft,
+  Briefcase,
   Check,
   ChevronDown,
   ICON_STROKE,
@@ -38,10 +39,11 @@ import {
   ToastViewport,
   Tooltip,
 } from "../components/ui";
+import { CareerWorkspace } from "../career/CareerWorkspace";
 import { LivePanel } from "./LivePanel";
 import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
 
-type View = "session" | "settings";
+type View = "session" | "career" | "settings";
 
 const MODE_ORDER: PersonaId[] = [
   "interview",
@@ -443,7 +445,7 @@ export function ControlApp(): JSX.Element {
       <header className="relative z-30 flex h-[54px] shrink-0 items-center gap-2 border-b border-line-subtle bg-bg-app px-3.5">
         {/* Left: Brand identity + Mode selector (or Settings back nav) */}
         <div className="flex min-w-0 items-center gap-2">
-          {view === "settings" ? (
+          {view !== "session" ? (
             <>
               <Button variant="ghost" size="sm" onClick={() => setView("session")}>
                 <ArrowLeft size={15} strokeWidth={ICON_STROKE} />
@@ -451,7 +453,7 @@ export function ControlApp(): JSX.Element {
               </Button>
               <span className="h-4 w-px bg-line-subtle" aria-hidden="true" />
               <span className="text-[14px] font-medium tracking-[-0.01em] text-ink-primary">
-                Settings
+                {view === "career" ? "Career" : "Settings"}
               </span>
             </>
           ) : (
@@ -655,6 +657,24 @@ export function ControlApp(): JSX.Element {
             </>
           )}
 
+          {/* Career Workspace button */}
+          {view !== "career" && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setSetupOpen(false);
+                setModeMenuOpen(false);
+                setView("career");
+              }}
+              title="Open Career Intelligence Workspace"
+              className="px-2.5"
+            >
+              <Briefcase size={14} strokeWidth={ICON_STROKE} />
+              <span>Career</span>
+            </Button>
+          )}
+
           {/* Overlay toggle */}
           <Tooltip label={`Overlay (${modKey}+\\)`}>
             <IconButton
@@ -743,6 +763,11 @@ export function ControlApp(): JSX.Element {
               feedback.resolveBannersByPrefix("ai:");
               feedback.info("Started a fresh session", "conversation:cleared");
             }}
+          />
+        ) : view === "career" ? (
+          <CareerWorkspace
+            onOpenAiSettings={() => openSettings("ai")}
+            onBackToSession={() => setView("session")}
           />
         ) : (
           <SettingsPanel

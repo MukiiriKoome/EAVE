@@ -33,6 +33,8 @@ import type {
   Settings,
   TestConnectionResult,
 } from "@shared/types";
+import type { CareerProfile } from "../../shared/career";
+import { getCareerProfile } from "../careerStore";
 import {
   markConnectionTestStart,
   markProviderRequestEnd,
@@ -62,6 +64,10 @@ const STREAM_TOTAL_TIMEOUT_MS = 120_000;
 const BENCHMARK_TIMEOUT_MS = 25_000;
 
 const testCoordinator = createProviderTestCoordinator();
+
+export function getCachedModelInfo(provider: LlmProviderId, model: string) {
+  return testCoordinator.getCachedModelInfo(provider, model);
+}
 
 const diagnosticsSink = {
   onTestStart: markConnectionTestStart,
@@ -534,6 +540,14 @@ async function executeTimedStream(opts: {
   }
 }
 
+function readCareerProfileSafely(): CareerProfile | null {
+  try {
+    return getCareerProfile();
+  } catch {
+    return null;
+  }
+}
+
 export async function streamAnswer(
   settings: Settings,
   req: LlmRequest,
@@ -543,7 +557,9 @@ export async function streamAnswer(
 ): Promise<void> {
   const provider = settings.llm.provider;
   const model = getProviderSelectedModel(settings.llm, provider);
-  const built = buildConversationWithSegments(settings, req);
+  const built = buildConversationWithSegments(settings, req, {
+    careerProfile: readCareerProfileSafely(),
+  });
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
   const profileFieldCount = countPopulatedProfileFields(settings.profile);
   const profilePresent = profileFieldCount > 0;
@@ -763,6 +779,47 @@ export async function runProviderBenchmark(
 }
 
 /**
+ * Runs a single non-streaming completion through Eave's configured provider & model
+ * across all 7 supported providers (Anthropic, Gemini, OpenAI, Groq, Fireworks, Ollama, OpenAI-compatible).
+ */
+export async function runProviderCompletion(
+  settings: Settings,
+  conversation: LlmConversation,
+  maxTokens: number,
+  callerSignal: AbortSignal,
+  maxChars = 32_000,
+): Promise<{ text: string; inputTokens: number | null; outputTokens: number | null }> {
+  const provider = settings.llm.provider;
+  const model = getProviderSelectedModel(settings.llm, provider);
+  let out = "";
+  let inputTokens: number | null = null;
+  let outputTokens: number | null = null;
+
+  const cb: AdapterCallbacks = {
+    onFirstByte: () => undefined,
+    onDelta: (delta) => {
+      if (out.length < maxChars) {
+        out += delta;
+      }
+    },
+    onUsage: (u) => {
+      if (u.inputTokens !== undefined && u.inputTokens !== null) inputTokens = u.inputTokens;
+      if (u.outputTokens !== undefined && u.outputTokens !== null) outputTokens = u.outputTokens;
+    },
+  };
+
+  if (provider === "anthropic") {
+    await streamAnthropic(settings, model, conversation, maxTokens, cb, callerSignal);
+  } else if (provider === "gemini") {
+    await streamGemini(settings, model, conversation, maxTokens, cb, callerSignal);
+  } else {
+    await streamOpenAiCompatible(settings, provider, model, conversation, maxTokens, cb, callerSignal);
+  }
+
+  return { text: out, inputTokens, outputTokens };
+}
+
+/**
  * Generates an incremental session rolling summary using the user's currently configured
  * provider and model without interfering with live answer streaming or logging content.
  */
@@ -771,31 +828,12 @@ export async function generateRollingSummary(
   req: RollingSummaryRequest,
   callerSignal: AbortSignal,
 ): Promise<RollingSummaryResult> {
-  const provider = settings.llm.provider;
-  const model = getProviderSelectedModel(settings.llm, provider);
-
   return generateRollingSummaryWithTransport({
     req,
     callerSignal,
     runCompletion: async (conversation, maxTokens, signal) => {
-      let out = "";
-      const cb: AdapterCallbacks = {
-        onFirstByte: () => undefined,
-        onDelta: (delta) => {
-          if (out.length < 8_192) {
-            out += delta;
-          }
-        },
-        onUsage: () => undefined,
-      };
-      if (provider === "anthropic") {
-        await streamAnthropic(settings, model, conversation, maxTokens, cb, signal);
-      } else if (provider === "gemini") {
-        await streamGemini(settings, model, conversation, maxTokens, cb, signal);
-      } else {
-        await streamOpenAiCompatible(settings, provider, model, conversation, maxTokens, cb, signal);
-      }
-      return out;
+      const res = await runProviderCompletion(settings, conversation, maxTokens, signal, 8_192);
+      return res.text;
     },
   });
 }

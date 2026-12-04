@@ -26,7 +26,7 @@ export interface TokenEstimate {
 export interface SystemContextBlock {
   key: string;
   content: string;
-  category?: "session" | "profile" | "summary" | "context";
+  category?: "session" | "profile" | "career" | "summary" | "context";
 }
 
 export interface ContextBudgetInput {
@@ -63,6 +63,9 @@ export interface ContextBudgetSuccess {
   profileIncluded: boolean;
   estimatedProfileTokens: number;
   profileReducedOrOmitted: boolean;
+  careerIncluded?: boolean;
+  estimatedCareerTokens?: number;
+  careerReducedOrOmitted?: boolean;
   summaryIncluded: boolean;
   estimatedSummaryTokens: number;
   summaryReducedOrOmitted: boolean;
@@ -530,12 +533,16 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
   let profileIncluded = false;
   let estimatedProfileTokens = 0;
   let profileReducedOrOmitted = false;
+  let careerIncluded = false;
+  let estimatedCareerTokens = 0;
+  let careerReducedOrOmitted = false;
   let summaryIncluded = false;
   let estimatedSummaryTokens = 0;
   let summaryReducedOrOmitted = false;
 
   for (const block of contextBlocks) {
     const isProfile = block.category === "profile";
+    const isCareer = block.category === "career";
     const isSummary = block.category === "summary";
     if (isSummary) {
       pendingSummaryReserve = 0;
@@ -545,11 +552,14 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       : contextAllocationBudget;
     const blockLabel = isSummary
       ? "conversation summary"
-      : block.key.replace(/^profile:|^session:|^summary:/, "");
+      : isCareer
+        ? "career memory"
+        : block.key.replace(/^profile:|^session:|^summary:|^career:/, "");
     if (availableForBlock <= 0) {
       truncatedSections.push(`context:${block.key}`);
       warnings.push(`Omitted saved ${blockLabel} context to fit within model limits.`);
       if (isProfile) profileReducedOrOmitted = true;
+      if (isCareer) careerReducedOrOmitted = true;
       if (isSummary) summaryReducedOrOmitted = true;
       continue;
     }
@@ -564,6 +574,10 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       if (isProfile) {
         profileIncluded = true;
         estimatedProfileTokens += Math.max(0, fullDelta);
+      }
+      if (isCareer) {
+        careerIncluded = true;
+        estimatedCareerTokens += Math.max(0, fullDelta);
       }
       if (isSummary) {
         summaryIncluded = true;
@@ -585,6 +599,10 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
             profileIncluded = true;
             estimatedProfileTokens += Math.max(0, fittedDelta);
           }
+          if (isCareer) {
+            careerIncluded = true;
+            estimatedCareerTokens += Math.max(0, fittedDelta);
+          }
           if (isSummary) {
             summaryIncluded = true;
             estimatedSummaryTokens += Math.max(0, fittedDelta);
@@ -594,11 +612,13 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       truncatedSections.push(`context:${block.key}`);
       warnings.push(`Shortened saved ${blockLabel} context to stay within model limits.`);
       if (isProfile) profileReducedOrOmitted = true;
+      if (isCareer) careerReducedOrOmitted = true;
       if (isSummary) summaryReducedOrOmitted = true;
     } else {
       truncatedSections.push(`context:${block.key}`);
       warnings.push(`Omitted saved ${blockLabel} context to stay within model limits.`);
       if (isProfile) profileReducedOrOmitted = true;
+      if (isCareer) careerReducedOrOmitted = true;
       if (isSummary) summaryReducedOrOmitted = true;
     }
   }
@@ -715,6 +735,9 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     profileIncluded,
     estimatedProfileTokens,
     profileReducedOrOmitted,
+    careerIncluded,
+    estimatedCareerTokens,
+    careerReducedOrOmitted,
     summaryIncluded,
     estimatedSummaryTokens,
     summaryReducedOrOmitted,

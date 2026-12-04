@@ -53,6 +53,15 @@ export const IPC = {
   cvPickAndExtract: "cv:pick-and-extract",
   cvExtractBuffer: "cv:extract-buffer",
 
+  // career intelligence (control window only — never overlay)
+  careerGet: "career:get",
+  careerSave: "career:save",
+  careerReset: "career:reset",
+  careerChanged: "career:changed",
+  careerRunWorkflow: "career:run-workflow",
+  careerCancelWorkflow: "career:cancel-workflow",
+  careerExportFile: "career:export-file",
+
   // app
   appGetPlatform: "app:get-platform",
   appGetPrivacyStatus: "app:get-privacy-status",
