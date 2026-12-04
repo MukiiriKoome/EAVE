@@ -1,8 +1,8 @@
-import type { KeetApi } from "@shared/api";
+import type { EaveApi } from "@shared/api";
 
 declare global {
   interface Window {
-    keet: KeetApi;
+    eave: EaveApi;
   }
 }
 

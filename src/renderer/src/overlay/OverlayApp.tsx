@@ -66,14 +66,14 @@ export function OverlayApp(): JSX.Element {
   useApplyTheme(settings?.appearance?.theme);
 
   useEffect(() => {
-    const off = window.keet.overlay.onSync(setState);
-    window.keet.overlay.requestSync();
+    const off = window.eave.overlay.onSync(setState);
+    window.eave.overlay.requestSync();
     return off;
   }, []);
 
   useEffect(() => {
-    window.keet.settings.get().then(setSettings);
-    return window.keet.settings.onChanged((next) => {
+    window.eave.settings.get().then(setSettings);
+    return window.eave.settings.onChanged((next) => {
       setSettings(next);
       setLiveOpacity(null);
     });
@@ -85,7 +85,7 @@ export function OverlayApp(): JSX.Element {
       if (dragPointerId.current !== null) {
         dragPointerId.current = null;
         setDragging(false);
-        window.keet.overlay.dragEnd();
+        window.eave.overlay.dragEnd();
       }
     };
     window.addEventListener("blur", onBlur);
@@ -135,12 +135,12 @@ export function OverlayApp(): JSX.Element {
     dragPointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
-    window.keet.overlay.dragStart();
+    window.eave.overlay.dragStart();
   };
 
   const onHeaderPointerMove = (e: PointerEvent<HTMLElement>): void => {
     if (dragPointerId.current !== e.pointerId) return;
-    window.keet.overlay.dragMove();
+    window.eave.overlay.dragMove();
   };
 
   const onHeaderPointerUp = (e: PointerEvent<HTMLElement>): void => {
@@ -150,7 +150,7 @@ export function OverlayApp(): JSX.Element {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     setDragging(false);
-    window.keet.overlay.dragEnd();
+    window.eave.overlay.dragEnd();
   };
 
   const copyText = async (text: string, label = "Answer copied"): Promise<void> => {
@@ -167,7 +167,7 @@ export function OverlayApp(): JSX.Element {
     const clamped = Math.max(MIN_READABLE_OPACITY, Math.min(1, Number(value.toFixed(2))));
     setLiveOpacity(clamped);
     try {
-      const updated = await window.keet.settings.set({ overlay: { opacity: clamped } });
+      const updated = await window.eave.settings.set({ overlay: { opacity: clamped } });
       setSettings(updated);
     } catch (err) {
       setLiveOpacity(null);
@@ -180,9 +180,9 @@ export function OverlayApp(): JSX.Element {
 
   const setClickThroughMode = async (next: boolean): Promise<void> => {
     setControlsOpen(false);
-    window.keet.overlay.setClickThrough(next);
+    window.eave.overlay.setClickThrough(next);
     try {
-      const updated = await window.keet.settings.set({ overlay: { clickThrough: next } });
+      const updated = await window.eave.settings.set({ overlay: { clickThrough: next } });
       setSettings(updated);
       if (next) {
         feedback.info(`Click-through enabled (${modKey}+Shift+C to unlock)`, "overlay:click-through");
@@ -190,7 +190,7 @@ export function OverlayApp(): JSX.Element {
         feedback.info("Click-through disabled", "overlay:click-through");
       }
     } catch (err) {
-      window.keet.overlay.setClickThrough(!next);
+      window.eave.overlay.setClickThrough(!next);
       feedback.error(
         sanitizeErrorText(err) || "Couldn't save click-through setting.",
         "overlay:settings-error",
@@ -353,7 +353,7 @@ export function OverlayApp(): JSX.Element {
               <IconButton
                 size="xs"
                 variant="ghost"
-                onClick={() => window.keet.app.showControl()}
+                onClick={() => window.eave.app.showControl()}
                 aria-label="Open main Eave window"
               >
                 <AppWindow size={14} strokeWidth={ICON_STROKE} />
@@ -364,7 +364,7 @@ export function OverlayApp(): JSX.Element {
               <IconButton
                 size="xs"
                 variant="ghost"
-                onClick={() => window.keet.overlay.setVisible(false)}
+                onClick={() => window.eave.overlay.setVisible(false)}
                 aria-label="Hide overlay"
               >
                 <X size={14} strokeWidth={ICON_STROKE} />
@@ -391,7 +391,7 @@ export function OverlayApp(): JSX.Element {
                 variant="ghost"
                 size="sm"
                 disabled={state.answering}
-                onClick={() => window.keet.overlay.triggerAnswer()}
+                onClick={() => window.eave.overlay.triggerAnswer()}
                 className="h-6 px-2 text-[11.5px]"
               >
                 <Zap size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />

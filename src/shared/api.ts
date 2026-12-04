@@ -12,8 +12,8 @@ import type {
 } from "./types";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
-/** The typed surface exposed to the renderer as `window.keet` (via preload). */
-export interface KeetApi {
+/** The typed surface exposed to the renderer as `window.eave` (via preload). */
+export interface EaveApi {
   settings: {
     get: () => Promise<RendererSettings>;
     set: (partial: SettingsPatch) => Promise<RendererSettings>;

@@ -4,7 +4,13 @@ import {
   formatAudioFeedback,
   type FormattedFeedback,
 } from "../../../shared/feedback";
-import { concatFloat32, resampleTo16k, rms } from "./audioUtils";
+import { createAudioTap, type AudioTap } from "./audioWorklet";
+import { VadSegmenter } from "./vad";
+
+export interface UtteranceMeta {
+  utteranceId: string;
+  final: boolean;
+}
 
 export interface AudioEngineOptions {
   micEnabled: boolean;
@@ -12,25 +18,20 @@ export interface AudioEngineOptions {
   micDeviceId?: string;
   vadThreshold: number;
   silenceMs: number;
-  /** Fired with a finalized utterance, already resampled to 16 kHz mono. */
-  onUtterance: (speaker: Speaker, samples16k: Float32Array) => void;
+  emitPartials?: boolean;
+  /** Fired with a partial or finalized utterance, already resampled to 16 kHz mono. */
+  onUtterance: (speaker: Speaker, samples16k: Float32Array, meta: UtteranceMeta) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
   onError?: (message: string) => void;
   onFeedback?: (fb: FormattedFeedback) => void;
 }
 
-const MIN_UTTERANCE_SEC = 0.35;
-const MAX_UTTERANCE_SEC = 15;
-
 interface Channel {
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
-  processor: ScriptProcessorNode;
+  tap: AudioTap;
   sink: GainNode;
-  collecting: boolean;
-  buffer: Float32Array[];
-  bufferLen: number;
-  lastVoiceTs: number;
+  vad: VadSegmenter;
 }
 
 /** Shared helper for opening the selected (or default) microphone stream. */
@@ -80,15 +81,16 @@ export async function listMicrophoneDevices(): Promise<MediaDeviceInfo[]> {
 }
 
 /**
- * Lightweight single-source diagnostic probe reusing the exact same capture helpers
- * and RMS metering as AudioEngine. Lets users verify Mic and Call Audio independently.
+ * Lightweight single-source diagnostic probe using AudioWorklet-based RMS metering.
+ * Lets users verify Mic and Call Audio independently off the main thread.
  */
 export class AudioProbe {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  private processor: ScriptProcessorNode | null = null;
+  private tap: AudioTap | null = null;
   private sink: GainNode | null = null;
+  private runId = 0;
 
   async start(
     kind: "microphone" | "system",
@@ -99,11 +101,17 @@ export class AudioProbe {
     },
   ): Promise<{ label: string }> {
     this.stop();
+    const myRun = ++this.runId;
 
     const stream =
       kind === "microphone"
         ? await openMicrophoneStream(opts.micDeviceId)
         : await openSystemAudioStream();
+
+    if (this.runId !== myRun) {
+      stream.getTracks().forEach((t) => t.stop());
+      return { label: "" };
+    }
 
     this.stream = stream;
     const track = stream.getAudioTracks()[0];
@@ -114,24 +122,39 @@ export class AudioProbe {
       };
     }
 
-    this.ctx = new AudioContext();
-    if (this.ctx.state === "suspended") await this.ctx.resume();
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+    if (ctx.state === "suspended") await ctx.resume();
 
-    this.source = this.ctx.createMediaStreamSource(stream);
-    this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
-    this.sink = this.ctx.createGain();
-    this.sink.gain.value = 0;
+    if (this.runId !== myRun) {
+      this.stop();
+      return { label: "" };
+    }
+
+    const source = ctx.createMediaStreamSource(stream);
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    this.source = source;
+    this.sink = sink;
 
     let detected = false;
-    this.processor.onaudioprocess = (e): void => {
-      const level = rms(e.inputBuffer.getChannelData(0));
-      if (level > 0.008) detected = true;
-      opts.onLevel(level, detected);
-    };
+    const tap = await createAudioTap(ctx, source, sink, {
+      frameSize: 2048,
+      emitSamples: false,
+      onFrame: (level) => {
+        if (this.runId !== myRun) return;
+        if (level > 0.008) detected = true;
+        opts.onLevel(level, detected);
+      },
+    });
 
-    this.source.connect(this.processor);
-    this.processor.connect(this.sink);
-    this.sink.connect(this.ctx.destination);
+    if (this.runId !== myRun) {
+      tap.disconnect();
+      return { label: "" };
+    }
+
+    this.tap = tap;
+    sink.connect(ctx.destination);
 
     return {
       label: track?.label || (kind === "microphone" ? "Default microphone" : "System call audio"),
@@ -139,10 +162,10 @@ export class AudioProbe {
   }
 
   stop(): void {
+    this.runId += 1;
     try {
-      if (this.processor) this.processor.onaudioprocess = null;
+      this.tap?.disconnect();
       this.source?.disconnect();
-      this.processor?.disconnect();
       this.sink?.disconnect();
       this.stream?.getTracks().forEach((t) => {
         t.onended = null;
@@ -151,8 +174,8 @@ export class AudioProbe {
     } catch {
       /* ignore */
     }
+    this.tap = null;
     this.source = null;
-    this.processor = null;
     this.sink = null;
     this.stream = null;
     this.ctx?.close().catch(() => undefined);
@@ -161,26 +184,34 @@ export class AudioProbe {
 }
 
 /**
- * Captures the microphone ("you") and system/loopback audio ("them"), runs a
- * simple energy-based VAD on each, and emits one 16 kHz mono utterance whenever a
- * speaker pauses. Provider-agnostic: the emitted samples feed any STT engine.
+ * Captures the microphone ("you") and system/loopback audio ("them") via AudioWorklet,
+ * segments speech with VadSegmenter, and emits 16 kHz mono partial & final utterances.
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private channels: Channel[] = [];
+  private stopped = false;
 
   constructor(private opts: AudioEngineOptions) {}
 
   async start(): Promise<void> {
-    this.ctx = new AudioContext();
-    if (this.ctx.state === "suspended") {
-      await this.ctx.resume();
+    this.stopped = false;
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+    if (ctx.state === "suspended") {
+      await ctx.resume();
     }
-    const rate = this.ctx.sampleRate;
+    if (this.stopped) return;
+
+    const rate = ctx.sampleRate;
 
     if (this.opts.micEnabled) {
       try {
         const mic = await openMicrophoneStream(this.opts.micDeviceId);
+        if (this.stopped) {
+          mic.getTracks().forEach((t) => t.stop());
+          return;
+        }
         mic.getAudioTracks().forEach((t) => {
           t.onended = () => {
             const fb = formatAudioFeedback("mic-disconnected");
@@ -188,7 +219,7 @@ export class AudioEngine {
             this.opts.onError?.(fb.message);
           };
         });
-        this.addChannel("you", mic, rate);
+        await this.addChannel("you", mic, rate);
       } catch (err) {
         const fb = formatAudioFeedback(classifyAudioError("microphone", err));
         this.opts.onFeedback?.(fb);
@@ -196,9 +227,13 @@ export class AudioEngine {
       }
     }
 
-    if (this.opts.systemEnabled) {
+    if (this.opts.systemEnabled && !this.stopped) {
       try {
         const audioOnly = await openSystemAudioStream();
+        if (this.stopped) {
+          audioOnly.getTracks().forEach((t) => t.stop());
+          return;
+        }
         audioOnly.getAudioTracks().forEach((t) => {
           t.onended = () => {
             const fb = formatAudioFeedback("system-disconnected");
@@ -206,7 +241,7 @@ export class AudioEngine {
             this.opts.onError?.(fb.message);
           };
         });
-        this.addChannel("them", audioOnly, rate);
+        await this.addChannel("them", audioOnly, rate);
       } catch (err) {
         const fb = formatAudioFeedback(classifyAudioError("system", err));
         this.opts.onFeedback?.(fb);
@@ -214,7 +249,7 @@ export class AudioEngine {
       }
     }
 
-    if (this.channels.length === 0) {
+    if (!this.stopped && this.channels.length === 0) {
       this.stop();
       const fb = formatAudioFeedback("no-audio-sources");
       this.opts.onFeedback?.(fb);
@@ -222,66 +257,62 @@ export class AudioEngine {
     }
   }
 
-  private addChannel(speaker: Speaker, stream: MediaStream, rate: number): void {
-    if (!this.ctx) return;
-    const source = this.ctx.createMediaStreamSource(stream);
-    const processor = this.ctx.createScriptProcessor(4096, 1, 1);
-    const sink = this.ctx.createGain();
+  private async addChannel(speaker: Speaker, stream: MediaStream, rate: number): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || this.stopped) return;
+
+    const source = ctx.createMediaStreamSource(stream);
+    const sink = ctx.createGain();
     sink.gain.value = 0;
 
-    const ch: Channel = {
-      stream,
-      source,
-      processor,
-      sink,
-      collecting: false,
-      buffer: [],
-      bufferLen: 0,
-      lastVoiceTs: 0,
-    };
+    const vad = new VadSegmenter({
+      sampleRate: rate,
+      vadThreshold: this.opts.vadThreshold,
+      silenceMs: this.opts.silenceMs,
+      emitPartials: this.opts.emitPartials,
+      onSegment: (seg) => {
+        if (this.stopped) return;
+        this.opts.onUtterance(speaker, seg.samples16k, {
+          utteranceId: seg.utteranceId,
+          final: seg.final,
+        });
+      },
+    });
 
-    processor.onaudioprocess = (e): void => {
-      const input = e.inputBuffer.getChannelData(0);
-      const level = rms(input);
-      this.opts.onLevel?.(speaker, level);
-      const now = performance.now();
+    const tap = await createAudioTap(ctx, source, sink, {
+      frameSize: 4096,
+      emitSamples: true,
+      onFrame: (level, samples) => {
+        if (this.stopped) return;
+        this.opts.onLevel?.(speaker, level);
+        if (samples) {
+          vad.push(samples, level, performance.now());
+        }
+      },
+    });
 
-      if (level > this.opts.vadThreshold) {
-        ch.collecting = true;
-        ch.lastVoiceTs = now;
-        ch.buffer.push(new Float32Array(input));
-        ch.bufferLen += input.length;
-        if (ch.bufferLen / rate >= MAX_UTTERANCE_SEC) this.flush(speaker, ch, rate);
-      } else if (ch.collecting) {
-        ch.buffer.push(new Float32Array(input));
-        ch.bufferLen += input.length;
-        if (now - ch.lastVoiceTs >= this.opts.silenceMs) this.flush(speaker, ch, rate);
-      }
-    };
+    if (this.stopped || this.ctx !== ctx) {
+      tap.disconnect();
+      source.disconnect();
+      sink.disconnect();
+      stream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      return;
+    }
 
-    source.connect(processor);
-    processor.connect(sink);
-    sink.connect(this.ctx.destination);
-    this.channels.push(ch);
-  }
-
-  private flush(speaker: Speaker, ch: Channel, rate: number): void {
-    const { buffer, bufferLen } = ch;
-    ch.buffer = [];
-    ch.bufferLen = 0;
-    ch.collecting = false;
-    if (bufferLen / rate < MIN_UTTERANCE_SEC) return;
-    const merged = concatFloat32(buffer);
-    const samples16k = resampleTo16k(merged, rate);
-    this.opts.onUtterance(speaker, samples16k);
+    sink.connect(ctx.destination);
+    this.channels.push({ stream, source, tap, sink, vad });
   }
 
   stop(): void {
+    this.stopped = true;
     for (const ch of this.channels) {
       try {
-        ch.processor.onaudioprocess = null;
+        ch.vad.reset();
+        ch.tap.disconnect();
         ch.source.disconnect();
-        ch.processor.disconnect();
         ch.sink.disconnect();
         ch.stream.getTracks().forEach((t) => {
           t.onended = null;

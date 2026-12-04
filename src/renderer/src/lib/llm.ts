@@ -11,19 +11,19 @@ export interface AnswerHandlers {
  * request and detaches the listeners.
  */
 export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
-  const offToken = window.keet.llm.onToken((t) => {
+  const offToken = window.eave.llm.onToken((t) => {
     if (t.requestId === req.requestId) h.onToken(t.delta);
   });
-  const offEnd = window.keet.llm.onEnd((e) => {
+  const offEnd = window.eave.llm.onEnd((e) => {
     if (e.requestId !== req.requestId) return;
     offToken();
     offEnd();
     if (e.error) h.onError(e.error);
     else h.onDone();
   });
-  window.keet.llm.start(req);
+  window.eave.llm.start(req);
   return () => {
-    window.keet.llm.cancel(req.requestId);
+    window.eave.llm.cancel(req.requestId);
     offToken();
     offEnd();
   };

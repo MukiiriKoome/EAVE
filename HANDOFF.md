@@ -1,78 +1,96 @@
-# Keet — Engineering Handoff
+# Eave — Engineering Handoff
 
-_Last updated: 2026-09-03_
+_Last updated: 2026-12-04_
 
-Running maintainer log. Kept factual and skimmable; rewrite it each session.
+Running maintainer log. Kept factual and skimmable; update when architecture or feature scope changes.
 
-## What Keet is
+## What Eave is
 
-An open-source, local-first, real-time meeting and interview copilot. It captures the other party's audio on a call (Zoom / Meet / Teams), transcribes it live, and shows AI-generated answers and notes in a stealth, always-on-top overlay that is excluded from screen sharing. It is a privacy-respecting, MIT-licensed alternative to closed products (Parakeet AI, Cluely / Final Round AI).
+An open-source, local-first, real-time meeting and interview copilot (originally started as Keet and rebranded to **Eave**, `com.eave.app`). It captures your microphone (**You**) and system/call audio (**Them**) separately, transcribes speech live, and streams structured AI answers in both a focused desktop workspace and a floating always-on-top assistant overlay. Audio, transcripts, and encrypted API keys stay on the user's machine; requests go only to the AI/STT provider explicitly chosen.
 
-**Goal:** a flagship OSS repo aiming for GitHub stars. Positioning is a best-of-breed superset that merges the strongest ideas from NexQ, Natively, and Meetily, with NVIDIA Parakeet ASR as the flagship local STT engine on the roadmap ("the open Parakeet, powered by the real Parakeet"). Local-first and bring-your-own-key throughout: audio and keys stay on the user's machine.
+## Current state
 
-Repo: `github.com/eeshsaxena/keet`. License: MIT. Author: Eesh Saxena.
+Implemented on Electron 33 + `electron-vite` 2 + React 18 + TypeScript 5.7 + Tailwind CSS 3 + Zustand 5.
 
-## Current state (v0.1 MVP)
+Implemented feature scope:
 
-**Pushed public + CI green (2026-09-03).** Repo live at https://github.com/eeshsaxena/keet, `main` @ 71d3fb8. GitHub Actions CI (npm ci → typecheck → lint → build on Node 20) passes on a clean checkout. `npm run typecheck` / `lint` / `build` all green locally too; the build bundles the ONNX wasm locally (~21 MB), so local Whisper works offline once the model is fetched. NOT yet runtime-tested end to end (needs a real call + mic/screen permission on the user's machine).
-
-Full v0.1 MVP is IMPLEMENTED (not just scaffolded) on Electron + electron-vite + React + TypeScript + Tailwind. Stack pinned in `package.json`: Electron 33, electron-vite 2, React 18, TypeScript 5.7, Tailwind 3, zustand 5, `@anthropic-ai/sdk`, `openai`, `@huggingface/transformers` (transformers.js).
-
-Implemented feature scope for v0.1:
-
-- Cross-platform desktop app (Windows / macOS / Linux) with two windows: Control panel and stealth Overlay.
-- Stealth overlay: transparent, frameless, always-on-top, hidden from taskbar; adjustable opacity + font size; optional click-through; content-protection to exclude it from screen share / recording (best-effort, Electron `setContentProtection`).
-- Dual-channel audio capture: mic ("you") + system / loopback ("them"), separated so the transcript is speaker-labeled.
-- Energy-based VAD segmenting speech into utterances and flushing them to STT.
-- Pluggable local-first STT: local Whisper via transformers.js (default, no key, downloads model on first use), Groq (`whisper-large-v3-turbo`), OpenAI. (`webspeech` exists in the type but is NOT wired — moved to roadmap.)
-- Pluggable BYOK LLM with streaming answers: Anthropic Claude (default), OpenAI, Ollama (local), any OpenAI-compatible endpoint (LiteLLM / OpenRouter / LM Studio).
-- Live transcript (you vs. them) + streaming AI answer in the overlay.
-- Persona modes: interview, meeting, sales, lecture, coding, custom.
-- Context injection: role, resume, job description, freeform extra context.
-- Auto-answer on end-of-speech (optional "questions only" filter) + manual "answer now".
-- Answer styles: concise / detailed.
-- Local settings + API-key storage in the app user-data dir; keys held in the main process, never in the renderer / DOM.
+- **Two-window desktop architecture**:
+  - **Control window** (`src/renderer/control.html`): Asymmetric split workspace (`LivePanel.tsx`) prioritizing the Suggested Answer (`65ch` reading width, streaming caret, copyable code blocks, **Copy**, **Shorter**, **Regenerate**, expandable **Previous answers** history, and **Try Eave** manual composer), 10-section **Settings** (`SettingsPanel.tsx`), **Before you start** readiness popover (`SetupPopover.tsx`), and 3-step **Onboarding** (`OnboardingModal.tsx`).
+  - **Floating assistant overlay** (`src/renderer/overlay.html`, `OverlayApp.tsx`): Frameless, transparent, always-on-top (`screen-saver` level), `skipTaskbar`, display-clamped bounds persistence (`src/shared/overlayBounds.ts`), pointer-capture drag, inline surface opacity slider (`72%–100%`), click-through mode with recovery notice, smart auto-scroll + **Latest** jump pill, and synced **Previous answers**.
+- **System tray & global shortcuts**:
+  - Programmatic 22×22 RGBA tray icon and menu (`src/main/tray.ts`).
+  - Global shortcuts (`src/main/index.ts`): `Ctrl/Cmd + \` (toggle overlay), `Ctrl/Cmd + Enter` (answer now), `Ctrl/Cmd + Shift + C` (toggle click-through), `Ctrl/Cmd + Shift + H` (panic hide/restore all windows without stopping capture).
+- **Audio capture, off-thread VAD, and progressive STT**:
+  - Off-main-thread `AudioWorkletNode` capture & RMS metering (`src/renderer/src/lib/audioWorklet.ts`, with `ScriptProcessorNode` fallback if `audioWorklet` is unavailable) for both `AudioEngine` and `AudioProbe` (`src/renderer/src/lib/audio.ts`).
+  - Energy-based `VadSegmenter` (`src/renderer/src/lib/vad.ts`) emitting progressive `final: false` partial utterances during continuous local-Whisper speech and `final: true` utterances on pause/max-length.
+  - Pluggable STT: **Local Whisper** in a renderer Web Worker via `@huggingface/transformers` (default, offline after first model fetch), **Groq** (`whisper-large-v3-turbo`), and **OpenAI** (`whisper-1`, `gpt-4o-transcribe`).
+- **Multi-provider BYOK LLM streaming**:
+  - **Google Gemini** (`@google/genai`, `gemini-2.5-flash` default + live model discovery via `ai.models.list()`).
+  - **Anthropic Claude** (`@anthropic-ai/sdk`), **OpenAI** (`openai`), **Ollama** (local), and **OpenAI-compatible** endpoints.
+  - 6 conversation modes (**Interview**, **Meeting**, **Sales**, **Coding**, **Lecture**, **Custom**) + Role, Resume, Job Description, and Additional Context injection (`src/main/llm/prompt.ts`).
+- **Security, unified feedback & honest capture privacy**:
+  - API keys encrypted at rest via Electron `safeStorage` in `src/main/settings.ts` (with legacy `keet`/`Keet` `userData` migration) and never sent to renderers (`RendererSettings` exposes only masked `apiKeyStatus` hints).
+  - Unified error sanitization (`redactSecrets`, `sanitizeErrorText`, 3-part `formatProviderError` / `formatSttError` / `formatAudioFeedback` in `src/shared/feedback.ts`) + deduplicated toast/banner store (`src/renderer/src/lib/feedbackService.ts`).
+  - Honest OS-level screen-capture exclusion reporting (`src/main/platform.ts`): `supported` on Windows 10 2004+/11 (`WDA_EXCLUDEFROMCAPTURE`), `partial` on older Windows and macOS (`NSWindowSharingNone` vs. ScreenCaptureKit), and `unsupported` on Linux Wayland/X11 full-desktop shares.
 
 ## Repo layout
 
-```
+```text
 src/
-  main/       Node/Electron main: settings + keys, LLM providers (streaming
-              over IPC), cloud STT, window creation + stealth flags. Secrets only here.
-  preload/    contextBridge: typed, minimal `window.keet` (settings, llm, stt,
-              window control). No logic.
-  renderer/   React: control panel + overlay, audio capture (mic + system
-              loopback via getDisplayMedia / desktopCapturer), VAD + WAV encode,
-              local STT worker (transformers.js).
-  shared/     Cross-process contract, committed:
-                types.ts     - Settings, provider unions, transcript, LLM/STT shapes
-                ipc.ts       - Centralized IPC channel names
-                branding.ts  - APP_NAME / APP_TAGLINE / APP_ID (single source of truth)
+  main/
+    index.ts        App lifecycle, single-instance lock, media/display permissions, global shortcuts
+    windows.ts      Control & Overlay BrowserWindow management, bounds clamping, panic hide
+    ipc.ts          IPC handlers, LLM abort tracking, Control -> Overlay state relay
+    settings.ts     Atomic settings.json persistence, safeStorage key encryption, migrations
+    platform.ts     Platform capture-protection capability detection
+    tray.ts         Programmatic system tray icon and menu
+    llm/
+      index.ts      Streaming LLM clients (Anthropic, Gemini, OpenAI/Ollama/Compatible) + tests/discovery
+      prompt.ts     6-mode prompt builder, style guidance, and context injection
+    stt/
+      index.ts      Cloud STT (OpenAI, Groq) multipart WAV transcription
+  preload/
+    index.ts        contextBridge exposing typed `window.eave` (`EaveApi`) + clipboard helper
+    index.d.ts      Global `Window.eave` type declaration
+  renderer/
+    control.html / overlay.html
+    src/
+      store.ts      Zustand session store (`EaveState`)
+      control/      `ControlApp.tsx`, `LivePanel.tsx`, `SettingsPanel.tsx`
+      overlay/      `OverlayApp.tsx`
+      components/   `AnswerMarkdown.tsx`, `AudioCheck.tsx`, `EaveBrand.tsx`, `OnboardingModal.tsx`, `SetupPopover.tsx`, `ui.tsx`, `icons.tsx`
+      lib/          `audio.ts`, `audioWorklet.ts`, `audioUtils.ts`, `vad.ts`, `pipeline.ts`, `stt.ts`, `localWhisperClient.ts`, `localWhisper.worker.ts`, `llm.ts`, `questions.ts`, `readiness.ts`, `feedbackService.ts`, `md.ts`, `clipboard.ts`
+  shared/
+    types.ts        Shared Settings, provider unions, transcript, LLM/STT contracts
+    ipc.ts          Centralized `IPC` channel names and `OverlaySyncPayload`
+    api.ts          `EaveApi` preload interface
+    branding.ts     `APP_NAME`, `APP_TAGLINE`, `APP_ID`
+    feedback.ts     Secret redaction, error formatting, inline field validators
+    overlayBounds.ts Display-aware overlay bounds clamping
+tests/
+  core.test.ts      Node test runner unit suite bundled via esbuild
+docs/               Phase 1–6 implementation reviews, privacy audits, and screenshots
 ```
 
-Config in place at repo root: `electron.vite.config.ts`, `tailwind.config.cjs`, `postcss.config.cjs`, `tsconfig.json` (+ `tsconfig.node.json`, `tsconfig.web.json`), `.gitignore`, `LICENSE`.
+## How to run & verify
 
-## How to run
+Requirements: **Node >= 20**.
 
 ```bash
-npm install
-npm run dev
+npm ci --onnxruntime-node-install-cuda=skip   # or `npm install` when CUDA binary download isn't needed
+npm run dev                                   # Launch electron-vite dev
+npm run typecheck                             # Check node + web tsconfigs
+npm run lint                                  # Run ESLint
+npm test                                      # Bundle & run tests/core.test.ts
+npm run build                                 # Production build (electron-vite)
+npm run package[:win|:mac|:linux]             # Build OS installer (electron-builder)
 ```
 
-Node >= 20 required. Other scripts: `npm run build` (electron-vite production build), `npm run typecheck` (node + web), `npm run lint`, `npm run package[:win|:mac|:linux]` (electron-builder installers).
+## Known limitations & roadmap
 
-## Known limitations
+- **macOS system-audio capture** requires a virtual audio device (e.g., BlackHole) for call loopback; Windows uses WASAPI loopback out of the box; Linux relies on PipeWire/PulseAudio monitor permissions.
+- **Local Whisper** downloads the selected Hugging Face ONNX model on first use and caches it locally afterwards.
+- **Cloud STT** (`groq`, `openai`) remains batch-per-utterance; true WebSocket cloud streaming (Deepgram / AssemblyAI) and native streaming local ASR (NVIDIA Parakeet via `sherpa-onnx`) remain on the roadmap.
+- **Screen-capture exclusion** is OS-dependent (best-effort on macOS ScreenCaptureKit and unavailable for full-monitor shares on Linux Wayland/X11; see `src/main/platform.ts`).
 
-- **macOS system-audio capture is limited** and may require a virtual audio device (e.g. BlackHole). Windows uses WASAPI loopback and works out of the box; Linux depends on the loopback setup.
-- **Local Whisper downloads a model on first use** (transformers.js). First run needs network and disk; offline after that.
-- **STT today is batch-per-utterance** (flushed by VAD), not true streaming. Sub-second streaming (Parakeet / sherpa-onnx, Deepgram / AssemblyAI) is roadmap.
-- **Content-protection is best-effort** via `setContentProtection`; effectiveness varies by OS and capture method.
-
-## Next steps (prioritized, from the roadmap)
-
-1. **Wire NVIDIA Parakeet streaming STT via sherpa-onnx** — flagship local engine, true streaming, ~4x faster than Whisper. Add a `parakeet` STT provider with model download/caching and partial-result streaming into the transcript. Highest-impact item.
-2. **True streaming cloud STT** — Deepgram / AssemblyAI websockets for sub-500ms latency, BYOK.
-3. **Local RAG** — sqlite-vec store over resume + uploaded docs (PDF/DOCX/MD) with a profile-intelligence router that classifies each question and picks sources; fully local.
-4. **Post-call notes** — summary, action items, decisions, follow-up email; export to MD / JSON / text.
-
-Full roadmap with rationale: `ROADMAP.md`. See also `README.md` (positioning, architecture, config) and `CONTRIBUTING.md` (dev setup, conventions, provider-addition guide).
+See `ROADMAP.md` for longer-term features (Parakeet streaming STT, local RAG, post-call notes, speaker diarization) and `docs/` for detailed phase verification logs.

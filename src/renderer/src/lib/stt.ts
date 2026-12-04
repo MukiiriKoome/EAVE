@@ -16,7 +16,7 @@ export async function transcribeUtterance(
 
   if (provider === "openai" || provider === "groq") {
     const wav = encodeWav16(samples16k, 16000);
-    const res = await window.keet.stt.transcribe({ provider, model, language, wav });
+    const res = await window.eave.stt.transcribe({ provider, model, language, wav });
     if (res.error) throw new Error(res.error);
     return res.text;
   }

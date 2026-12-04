@@ -183,14 +183,14 @@ export function SettingsPanel({
   }, [initialSection]);
 
   useEffect(() => {
-    window.keet.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
+    window.eave.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
   }, []);
 
   const refreshGeminiModels = async (notify = false): Promise<void> => {
     setLoadingModels(true);
     setGeminiModelsNote(null);
     try {
-      const res = await window.keet.llm.listModels("gemini");
+      const res = await window.eave.llm.listModels("gemini");
       if (res.models.length > 0) setGeminiModels(res.models);
       setGeminiModelsLive(res.live);
       if (res.error) {
@@ -221,7 +221,7 @@ export function SettingsPanel({
     opts?: { toast?: string; dedupeKey?: string; tone?: "success" | "info" },
   ): Promise<boolean> => {
     try {
-      const next = await window.keet.settings.set(patch);
+      const next = await window.eave.settings.set(patch);
       setSettings(next);
       feedback.resolveBanner("settings:save-failed");
       if (opts?.toast) {
@@ -294,7 +294,7 @@ export function SettingsPanel({
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await window.keet.llm.test();
+      const res = await window.eave.llm.test();
       setTestResult(res);
       if (res.ok) {
         feedback.resolveBannersByPrefix("ai:");
@@ -315,7 +315,7 @@ export function SettingsPanel({
   const handleResetAll = async (): Promise<void> => {
     setResetting(true);
     try {
-      const next = await window.keet.settings.reset();
+      const next = await window.eave.settings.reset();
       setSettings(next);
       setTestResult(null);
       setModelError(null);
@@ -564,7 +564,7 @@ export function SettingsPanel({
                     checked={settings.overlay.clickThrough}
                     onChange={(v) => {
                       void savePatch({ overlay: { clickThrough: v } });
-                      window.keet.overlay.setClickThrough(v);
+                      window.eave.overlay.setClickThrough(v);
                     }}
                   />
                 </SettingGroup>
@@ -625,7 +625,7 @@ export function SettingsPanel({
                     checked={settings.overlay.contentProtection}
                     onChange={(v) => {
                       void savePatch({ overlay: { contentProtection: v } });
-                      window.keet.overlay.setContentProtection(v);
+                      window.eave.overlay.setContentProtection(v);
                     }}
                   />
                   <ToggleRow
@@ -634,7 +634,7 @@ export function SettingsPanel({
                     checked={settings.overlay.protectMainWindow}
                     onChange={(v) => {
                       void savePatch({ overlay: { protectMainWindow: v } });
-                      window.keet.app.setMainContentProtection(v);
+                      window.eave.app.setMainContentProtection(v);
                     }}
                   />
                   <ToggleRow
@@ -650,7 +650,7 @@ export function SettingsPanel({
                       checked={settings.overlay.neverStealFocus}
                       onChange={(v) => {
                         void savePatch({ overlay: { neverStealFocus: v } });
-                        window.keet.overlay.setFocusable(!v);
+                        window.eave.overlay.setFocusable(!v);
                       }}
                     />
                   ) : (
@@ -666,7 +666,7 @@ export function SettingsPanel({
                       checked={settings.overlay.hideFromDock}
                       onChange={(v) => {
                         void savePatch({ overlay: { hideFromDock: v } });
-                        window.keet.overlay.setHideFromDock(v);
+                        window.eave.overlay.setHideFromDock(v);
                       }}
                     />
                   )}
@@ -1667,7 +1667,7 @@ function SecureKeyField({
     setFieldError(null);
     setSaving(true);
     try {
-      const next = await window.keet.settings.setApiKey(provider, draft.trim());
+      const next = await window.eave.settings.setApiKey(provider, draft.trim());
       onSaved(next);
       setDraft("");
       setShowDraft(false);
@@ -1687,7 +1687,7 @@ function SecureKeyField({
   const disconnect = async (): Promise<void> => {
     setSaving(true);
     try {
-      const next = await window.keet.settings.setApiKey(provider, "");
+      const next = await window.eave.settings.setApiKey(provider, "");
       onSaved(next);
       setDraft("");
       setShowDraft(false);
@@ -1715,7 +1715,7 @@ function SecureKeyField({
             {keyUrl && keyUrlLabel && (
               <button
                 type="button"
-                onClick={() => window.keet.app.openExternal(keyUrl)}
+                onClick={() => window.eave.app.openExternal(keyUrl)}
                 className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-accent-text transition-colors hover:text-accent ${FOCUS_RING}`}
               >
                 <span>{keyUrlLabel}</span>

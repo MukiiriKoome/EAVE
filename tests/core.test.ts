@@ -5,7 +5,12 @@ import { useStore } from "../src/renderer/src/store";
 import { looksLikeQuestion } from "../src/renderer/src/lib/questions";
 import { concatFloat32, encodeWav16, resampleTo16k, rms } from "../src/renderer/src/lib/audioUtils";
 import { sanitizeTranscriptText } from "../src/renderer/src/lib/pipeline";
-import { formatProviderLabel, isAiReady } from "../src/renderer/src/lib/readiness";
+import {
+  formatProviderLabel,
+  isAiReady,
+  shouldAutoOpenOnboarding,
+} from "../src/renderer/src/lib/readiness";
+import { VadSegmenter, type VadSegment } from "../src/renderer/src/lib/vad";
 import { buildPrompt } from "../src/main/llm/prompt";
 import { detectPlatformCapabilities } from "../src/main/platform";
 import {
@@ -567,4 +572,103 @@ test("clampOverlayBounds keeps overlay reachable across display boundaries and m
   const oversized = clampOverlayBounds({ x: 50, y: 50, width: 1200, height: 900 }, [smallDisplay]);
   assert.equal(oversized.width, 800);
   assert.equal(oversized.height, 600);
+});
+
+test("shouldAutoOpenOnboarding opens only for unconfigured first-run users", () => {
+  const base = makeSettings("interview");
+  const mk = (overrides?: Partial<RendererSettings>): RendererSettings => ({
+    ...base,
+    apiKeyStatus: {
+      anthropic: { configured: false, hint: "" },
+      openai: { configured: false, hint: "" },
+      gemini: { configured: false, hint: "" },
+      groq: { configured: false, hint: "" },
+      "openai-compatible": { configured: false, hint: "" },
+    },
+    onboarding: { completed: false, skipped: false },
+    ...overrides,
+  });
+
+  // Unconfigured first run -> auto-open
+  assert.equal(shouldAutoOpenOnboarding(mk()), true);
+
+  // Already configured provider -> do not auto-open
+  const configured = mk();
+  configured.apiKeyStatus.anthropic = { configured: true, hint: "••••1234" };
+  assert.equal(shouldAutoOpenOnboarding(configured), false);
+
+  // Completed or skipped -> do not auto-open even if unconfigured
+  assert.equal(shouldAutoOpenOnboarding(mk({ onboarding: { completed: true, skipped: false } })), false);
+  assert.equal(shouldAutoOpenOnboarding(mk({ onboarding: { completed: false, skipped: true } })), false);
+});
+
+test("VadSegmenter emits progressive partial segments and finalizes cleanly on silence", () => {
+  const segments: VadSegment[] = [];
+  const vad = new VadSegmenter({
+    sampleRate: 16000,
+    vadThreshold: 0.02,
+    silenceMs: 300,
+    emitPartials: true,
+    minUtteranceSec: 0.2,
+    maxUtteranceSec: 5,
+    minPartialSec: 0.4,
+    partialIntervalMs: 400,
+    onSegment: (seg) => segments.push(seg),
+  });
+
+  const frame = new Float32Array(3200).fill(0.1); // 0.2s per frame at 16 kHz
+  const silent = new Float32Array(3200).fill(0);
+
+  // Leading silence is ignored
+  vad.push(silent, 0, 0);
+  assert.equal(segments.length, 0);
+
+  // 0.6s continuous speech -> crosses minPartialSec (0.4s) & partialIntervalMs (400ms)
+  vad.push(frame, 0.1, 200);
+  vad.push(frame, 0.1, 400);
+  vad.push(frame, 0.1, 650);
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].final, false);
+  const partialId = segments[0].utteranceId;
+
+  // Silence gap >= 300ms finalizes the same utteranceId
+  vad.push(silent, 0, 800);
+  vad.push(silent, 0, 1000);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[1].final, true);
+  assert.equal(segments[1].utteranceId, partialId);
+  assert.ok(segments[1].samples16k.length >= 16000);
+});
+
+test("store upsertTranscript updates partial entries in place and removeTranscript cleans up", () => {
+  const st = useStore.getState();
+  st.clearConversation();
+
+  st.upsertTranscript({
+    id: "utt-1",
+    speaker: "them",
+    text: "Tell me about",
+    ts: 1000,
+    final: false,
+  });
+  assert.equal(useStore.getState().transcript.length, 1);
+  assert.equal(useStore.getState().transcript[0].final, false);
+
+  // Finalizing same utteranceId updates in place without duplicating
+  st.upsertTranscript({
+    id: "utt-1",
+    speaker: "them",
+    text: "Tell me about your distributed systems work.",
+    ts: 1500,
+    final: true,
+  });
+  assert.equal(useStore.getState().transcript.length, 1);
+  assert.equal(useStore.getState().transcript[0].final, true);
+  assert.equal(
+    useStore.getState().transcript[0].text,
+    "Tell me about your distributed systems work.",
+  );
+
+  st.removeTranscript("utt-1");
+  assert.equal(useStore.getState().transcript.length, 0);
 });

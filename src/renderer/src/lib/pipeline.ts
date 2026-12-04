@@ -10,7 +10,7 @@ import {
   formatSttError,
   type FormattedFeedback,
 } from "../../../shared/feedback";
-import { AudioEngine } from "./audio";
+import { AudioEngine, type UtteranceMeta } from "./audio";
 import { transcribeUtterance } from "./stt";
 import { requestAnswer } from "./llm";
 import { looksLikeQuestion } from "./questions";
@@ -19,6 +19,7 @@ import { warmupLocalWhisper } from "./localWhisperClient";
 export interface PipelineCallbacks {
   getSettings: () => RendererSettings;
   onTranscript: (e: TranscriptEntry) => void;
+  onTranscriptRemove?: (id: string) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
   onTranscribing?: (active: boolean) => void;
   onStatus: (s: string) => void;
@@ -48,6 +49,9 @@ export class Pipeline {
   private engine: AudioEngine | null = null;
   private starting = false;
   private activeTranscriptions = 0;
+  private inFlightPartials = new Set<string>();
+  private partialShownIds = new Set<string>();
+  private finalizedIds = new Set<string>();
   private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
   private history: ConversationTurn[] = [];
   private cancelAnswer: (() => void) | null = null;
@@ -72,6 +76,7 @@ export class Pipeline {
         micDeviceId: s.capture.micDeviceId,
         vadThreshold: s.capture.vadThreshold,
         silenceMs: s.capture.silenceMs,
+        emitPartials: isLocalWhisper,
         onUtterance: this.handleUtterance,
         onLevel: this.cb.onLevel,
         onError: this.cb.onError,
@@ -109,13 +114,56 @@ export class Pipeline {
     this.engine = null;
     this.starting = false;
     this.activeTranscriptions = 0;
+    this.inFlightPartials.clear();
+    this.partialShownIds.clear();
+    this.finalizedIds.clear();
     this.cb.onTranscribing?.(false);
     this.cancelAnswer?.();
     this.cancelAnswer = null;
     this.cb.onStatus("Ready when you are.");
   }
 
-  private handleUtterance = async (speaker: Speaker, samples: Float32Array): Promise<void> => {
+  private markFinalized(id: string): void {
+    this.finalizedIds.add(id);
+    if (this.finalizedIds.size > 50) {
+      const oldest = this.finalizedIds.values().next().value;
+      if (oldest) this.finalizedIds.delete(oldest);
+    }
+  }
+
+  private handleUtterance = async (
+    speaker: Speaker,
+    samples: Float32Array,
+    meta: UtteranceMeta = { utteranceId: crypto.randomUUID(), final: true },
+  ): Promise<void> => {
+    const { utteranceId, final } = meta;
+
+    if (!final) {
+      if (this.inFlightPartials.has(utteranceId) || this.finalizedIds.has(utteranceId)) {
+        return;
+      }
+      this.inFlightPartials.add(utteranceId);
+      try {
+        const raw = await transcribeUtterance(this.cb.getSettings(), speaker, samples);
+        const text = sanitizeTranscriptText(raw);
+        if (!text || !this.engine || this.finalizedIds.has(utteranceId)) return;
+        this.partialShownIds.add(utteranceId);
+        this.cb.onTranscript({
+          id: utteranceId,
+          speaker,
+          text,
+          ts: Date.now(),
+          final: false,
+        });
+      } catch {
+        // Ignore transient partial transcription errors; final utterance handles surfaced errors.
+      } finally {
+        this.inFlightPartials.delete(utteranceId);
+      }
+      return;
+    }
+
+    this.markFinalized(utteranceId);
     this.activeTranscriptions += 1;
     this.cb.onTranscribing?.(true);
 
@@ -124,6 +172,9 @@ export class Pipeline {
       const raw = await transcribeUtterance(this.cb.getSettings(), speaker, samples);
       text = sanitizeTranscriptText(raw);
     } catch (err) {
+      if (this.partialShownIds.delete(utteranceId)) {
+        this.cb.onTranscriptRemove?.(utteranceId);
+      }
       const provider = this.cb.getSettings().stt.provider;
       const fb = formatSttError(provider, err);
       this.cb.onFeedback?.(fb);
@@ -134,7 +185,12 @@ export class Pipeline {
       this.cb.onTranscribing?.(this.activeTranscriptions > 0);
     }
 
-    if (!text) return;
+    if (!text) {
+      if (this.partialShownIds.delete(utteranceId)) {
+        this.cb.onTranscriptRemove?.(utteranceId);
+      }
+      return;
+    }
 
     // Prevent repeated identical segments from the same speaker within 3.5 seconds.
     const now = Date.now();
@@ -144,11 +200,15 @@ export class Pipeline {
       this.lastUtterance.text.toLowerCase() === text.toLowerCase() &&
       now - this.lastUtterance.ts < 3500
     ) {
+      if (this.partialShownIds.delete(utteranceId)) {
+        this.cb.onTranscriptRemove?.(utteranceId);
+      }
       return;
     }
     this.lastUtterance = { speaker, text, ts: now };
+    this.partialShownIds.delete(utteranceId);
 
-    this.pushEntry(speaker, text);
+    this.pushEntry(speaker, text, utteranceId);
 
     const s = this.cb.getSettings();
     if (speaker === "them" && s.behavior.autoAnswer) {
@@ -156,9 +216,9 @@ export class Pipeline {
     }
   };
 
-  private pushEntry(speaker: Speaker, text: string): void {
+  private pushEntry(speaker: Speaker, text: string, id: string = crypto.randomUUID()): void {
     const entry: TranscriptEntry = {
-      id: crypto.randomUUID(),
+      id,
       speaker,
       text,
       ts: Date.now(),

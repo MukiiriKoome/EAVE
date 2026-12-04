@@ -54,6 +54,15 @@ export function isAiReady(settings: RendererSettings): { ready: boolean; reason:
     : { ready: false, reason: "Connect an AI provider to start generating responses." };
 }
 
+/** Returns true when first-run onboarding should open automatically. */
+export function shouldAutoOpenOnboarding(settings: RendererSettings): boolean {
+  return (
+    !settings.onboarding?.completed &&
+    !settings.onboarding?.skipped &&
+    !isAiReady(settings).ready
+  );
+}
+
 /** Compact human-readable model label for the answer metadata bar and setup popover. */
 export function formatProviderLabel(settings: RendererSettings): string {
   const { provider, model } = settings.llm;

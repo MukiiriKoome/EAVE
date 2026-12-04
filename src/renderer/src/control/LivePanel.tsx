@@ -290,9 +290,10 @@ export function LivePanel({
               <div className="space-y-3.5 pb-2">
                 {transcript.map((entry, idx) => {
                   const isThem = entry.speaker === "them";
-                  const isActiveQuestion = idx === activeQuestionIndex;
+                  const isPartial = !entry.final;
+                  const isActiveQuestion = !isPartial && idx === activeQuestionIndex;
                   const isPastQuestion =
-                    isThem && !isActiveQuestion && looksLikeQuestion(entry.text);
+                    !isPartial && isThem && !isActiveQuestion && looksLikeQuestion(entry.text);
 
                   return (
                     <article key={entry.id} className="transcript-item group">
@@ -301,7 +302,10 @@ export function LivePanel({
                           {isThem ? "Them" : "You"}
                         </span>
                         <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
-                        {isThem && !isActiveQuestion && (
+                        {isPartial && (
+                          <span className="text-[11px] text-accent-text opacity-85">Live…</span>
+                        )}
+                        {isThem && !isPartial && !isActiveQuestion && (
                           <button
                             type="button"
                             onClick={() => onAnswerText(entry.text)}
@@ -325,9 +329,11 @@ export function LivePanel({
                       ) : (
                         <p
                           className={`break-words text-[13.5px] leading-[1.58] ${
-                            isPastQuestion
-                              ? "border-l-2 border-accent-border pl-2.5 text-ink-secondary"
-                              : "text-ink-muted"
+                            isPartial
+                              ? "italic text-ink-muted/85"
+                              : isPastQuestion
+                                ? "border-l-2 border-accent-border pl-2.5 text-ink-secondary"
+                                : "text-ink-muted"
                           }`}
                         >
                           {entry.text}
@@ -709,21 +715,25 @@ function PreviousAnswerItem({
   );
 }
 
-function findLastThemIndex(transcript: { speaker: string }[]): number {
+function findLastThemIndex(transcript: { speaker: string; final?: boolean }[]): number {
   for (let i = transcript.length - 1; i >= 0; i--) {
-    if (transcript[i].speaker === "them") return i;
+    if (transcript[i].speaker === "them" && transcript[i].final !== false) return i;
   }
   return -1;
 }
 
 function findHighlightedQuestionIndex(
-  transcript: { speaker: string; text: string }[],
+  transcript: { speaker: string; text: string; final?: boolean }[],
   focusQuestion: string,
   lastThemIndex: number,
 ): number {
   if (focusQuestion) {
     for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i].speaker === "them" && transcript[i].text === focusQuestion) {
+      if (
+        transcript[i].speaker === "them" &&
+        transcript[i].final !== false &&
+        transcript[i].text === focusQuestion
+      ) {
         return i;
       }
     }

@@ -190,7 +190,7 @@ export function AudioCheck(): JSX.Element {
   const handleMicDeviceChange = async (deviceId: string): Promise<void> => {
     if (testingMic) stopMicTest();
     try {
-      const next = await window.keet.settings.set({ capture: { micDeviceId: deviceId } });
+      const next = await window.eave.settings.set({ capture: { micDeviceId: deviceId } });
       setSettings(next);
       setMicCheck({
         status: "not-configured",

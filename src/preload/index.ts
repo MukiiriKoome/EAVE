@@ -9,7 +9,7 @@ import type {
   LlmStreamEnd,
   SttTranscribeRequest,
 } from "@shared/types";
-import type { KeetApi } from "@shared/api";
+import type { EaveApi } from "@shared/api";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: IpcRendererEvent, payload: T): void => cb(payload);
@@ -17,7 +17,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-const api: KeetApi = {
+const api: EaveApi = {
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
     set: (partial: SettingsPatch) => ipcRenderer.invoke(IPC.settingsSet, partial),
@@ -70,4 +70,4 @@ const api: KeetApi = {
   },
 };
 
-contextBridge.exposeInMainWorld("keet", api);
+contextBridge.exposeInMainWorld("eave", api);

@@ -14,6 +14,7 @@ import {
   isAiReady,
   PERSONA_DESCRIPTIONS,
   PERSONA_LABELS,
+  shouldAutoOpenOnboarding,
 } from "../lib/readiness";
 import { EaveBrandTile, EaveMark, useApplyTheme } from "../components/EaveBrand";
 import {
@@ -101,7 +102,7 @@ export function ControlApp(): JSX.Element {
 
   useEffect(() => {
     if (!settings) return;
-    if (!settings.onboarding?.completed && !settings.onboarding?.skipped && !isAiReady(settings)) {
+    if (shouldAutoOpenOnboarding(settings)) {
       setOnboardingOpen(true);
     }
   }, [settings]);
@@ -118,7 +119,7 @@ export function ControlApp(): JSX.Element {
 
   // Load + subscribe settings.
   useEffect(() => {
-    window.keet.settings
+    window.eave.settings
       .get()
       .then(setSettings)
       .catch((err) => {
@@ -129,7 +130,7 @@ export function ControlApp(): JSX.Element {
           message: `${sanitizeErrorText(err) || "Eave couldn't read saved preferences."} Defaults are active for this session.`,
         });
       });
-    return window.keet.settings.onChanged(setSettings);
+    return window.eave.settings.onChanged(setSettings);
   }, [setSettings]);
 
   // Auto-resolve missing-provider banners once an AI provider is configured.
@@ -141,8 +142,8 @@ export function ControlApp(): JSX.Element {
 
   // Subtle deduplicated feedback for window visibility events (overlay toggle, main restore).
   useEffect(() => {
-    if (!window.keet.app.onWindowEvent) return;
-    return window.keet.app.onWindowEvent((event) => {
+    if (!window.eave.app.onWindowEvent) return;
+    return window.eave.app.onWindowEvent((event) => {
       if (event === "overlay-hidden") {
         feedback.info("Floating overlay hidden", "window:overlay");
       } else if (event === "overlay-shown") {
@@ -163,9 +164,10 @@ export function ControlApp(): JSX.Element {
           throw new Error("Settings not loaded yet");
         })(),
       onTranscript: (e) => {
-        st().addTranscript(e);
-        if (e.speaker === "them") setLastFocus(e.text);
+        st().upsertTranscript(e);
+        if (e.final && e.speaker === "them") setLastFocus(e.text);
       },
+      onTranscriptRemove: (id) => st().removeTranscript(id),
       onLevel: (speaker, level) => st().setAudioLevel(speaker, level),
       onTranscribing: (active) => st().setTranscribing(active),
       onStatus: (s) => st().setStatus(s),
@@ -199,7 +201,7 @@ export function ControlApp(): JSX.Element {
   }, []);
 
   // Global "answer now" hotkey (Ctrl/Cmd+Enter) and overlay trigger.
-  useEffect(() => window.keet.hotkeys.onAnswer(() => pipelineRef.current?.answerLatest()), []);
+  useEffect(() => window.eave.hotkeys.onAnswer(() => pipelineRef.current?.answerLatest()), []);
 
   // Mirror UI state to the floating assistant overlay.
   const transcript = useStore((s) => s.transcript);
@@ -208,8 +210,9 @@ export function ControlApp(): JSX.Element {
   const previousAnswers = useStore((s) => s.previousAnswers);
 
   useEffect(() => {
-    const lastThem = [...transcript].reverse().find((t) => t.speaker === "them")?.text ?? "";
-    window.keet.overlay.push({
+    const lastThem =
+      [...transcript].reverse().find((t) => t.speaker === "them" && t.final)?.text ?? "";
+    window.eave.overlay.push({
       listening,
       transcribing,
       status,
@@ -257,10 +260,10 @@ export function ControlApp(): JSX.Element {
     try {
       await pipelineRef.current?.start();
       setListening(true);
-      window.keet.overlay.setVisible(true);
+      window.eave.overlay.setVisible(true);
       // Only hide the main window if the user explicitly opted into autoHideMainOnListen.
       if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
-        window.keet.app.hideControl();
+        window.eave.app.hideControl();
       }
     } catch (e) {
       const msg = sanitizeErrorText(e) || formatAudioFeedback("no-audio-sources").message;
@@ -280,7 +283,7 @@ export function ControlApp(): JSX.Element {
   const handleModeChange = async (persona: PersonaId): Promise<void> => {
     setModeMenuOpen(false);
     try {
-      const next = await window.keet.settings.set({ context: { persona } });
+      const next = await window.eave.settings.set({ context: { persona } });
       setSettings(next);
       feedback.info(`Mode: ${PERSONA_LABELS[persona]}`, "mode:changed");
     } catch (err) {
@@ -292,9 +295,9 @@ export function ControlApp(): JSX.Element {
   };
 
   const disableClickThrough = async (): Promise<void> => {
-    window.keet.overlay.setClickThrough(false);
+    window.eave.overlay.setClickThrough(false);
     try {
-      const next = await window.keet.settings.set({ overlay: { clickThrough: false } });
+      const next = await window.eave.settings.set({ overlay: { clickThrough: false } });
       setSettings(next);
       feedback.info("Overlay unlocked", "overlay:unlock");
     } catch (err) {
@@ -562,7 +565,7 @@ export function ControlApp(): JSX.Element {
             <IconButton
               size="sm"
               variant="bordered"
-              onClick={() => window.keet.overlay.toggle()}
+              onClick={() => window.eave.overlay.toggle()}
               aria-label="Toggle floating assistant"
             >
               <PictureInPicture2 size={16} strokeWidth={ICON_STROKE} />

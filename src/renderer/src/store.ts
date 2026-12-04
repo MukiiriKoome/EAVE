@@ -43,7 +43,7 @@ const INITIAL_SYSTEM_CHECK: SourceCheckState = {
   sourceLabel: "",
 };
 
-interface KeetState {
+interface EaveState {
   settings: RendererSettings | null;
   listening: boolean;
   transcribing: boolean;
@@ -74,6 +74,8 @@ interface KeetState {
   setMicCheck: (patch: Partial<SourceCheckState>) => void;
   setSystemCheck: (patch: Partial<SourceCheckState>) => void;
   addTranscript: (e: TranscriptEntry) => void;
+  upsertTranscript: (e: TranscriptEntry) => void;
+  removeTranscript: (id: string) => void;
   clearConversation: () => void;
   startAnswer: (meta?: AnswerStartMeta) => void;
   appendAnswer: (delta: string) => void;
@@ -81,7 +83,7 @@ interface KeetState {
   setAnswer: (text: string) => void;
 }
 
-export const useStore = create<KeetState>()((set) => ({
+export const useStore = create<EaveState>()((set) => ({
   settings: null,
   listening: false,
   transcribing: false,
@@ -111,6 +113,16 @@ export const useStore = create<KeetState>()((set) => ({
   setMicCheck: (patch) => set((st) => ({ micCheck: { ...st.micCheck, ...patch } })),
   setSystemCheck: (patch) => set((st) => ({ systemCheck: { ...st.systemCheck, ...patch } })),
   addTranscript: (e) => set((st) => ({ transcript: [...st.transcript, e].slice(-200) })),
+  upsertTranscript: (e) =>
+    set((st) => {
+      const idx = st.transcript.findIndex((item) => item.id === e.id);
+      if (idx === -1) return { transcript: [...st.transcript, e].slice(-200) };
+      const next = st.transcript.slice();
+      next[idx] = e;
+      return { transcript: next };
+    }),
+  removeTranscript: (id) =>
+    set((st) => ({ transcript: st.transcript.filter((item) => item.id !== id) })),
   clearConversation: () =>
     set({
       transcript: [],
