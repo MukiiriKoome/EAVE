@@ -26,6 +26,7 @@ import {
   PictureInPicture2,
   SlidersHorizontal,
   Square,
+  ShieldCheck,
 } from "../components/icons";
 import { SetupPopover } from "../components/SetupPopover";
 import { OnboardingModal } from "../components/OnboardingModal";
@@ -462,8 +463,8 @@ export function ControlApp(): JSX.Element {
                 </span>
               </div>
 
-              {/* Conversation Mode Dropdown */}
-              <div className="relative">
+              {/* Conversation Mode Dropdown - improved with clear active state */}
+              <div className="relative ml-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -474,15 +475,19 @@ export function ControlApp(): JSX.Element {
                   aria-expanded={modeMenuOpen}
                   aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
                   title={PERSONA_DESCRIPTIONS[activeMode]}
-                  className={`inline-flex h-[30px] items-center gap-1.5 rounded-lg border border-line bg-bg-surface px-2.5 text-[13px] text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
+                  className={`inline-flex h-[32px] items-center gap-2 rounded-lg border bg-bg-surface px-3 text-[13px] font-medium transition-colors ${FOCUS_RING} ${
+                    modeMenuOpen
+                      ? "border-accent bg-accent-tint text-accent-text"
+                      : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
+                  }`}
                 >
                   <ActiveModeIcon
                     size={14}
                     strokeWidth={ICON_STROKE}
-                    className="shrink-0 text-ink-secondary"
+                    className={`shrink-0 ${modeMenuOpen ? "text-accent-text" : "text-ink-secondary"}`}
                     aria-hidden="true"
                   />
-                  <span className="truncate">{PERSONA_LABELS[activeMode]}</span>
+                  <span className="truncate max-w-[140px]">{PERSONA_LABELS[activeMode]}</span>
                   <ChevronDown
                     size={13}
                     strokeWidth={ICON_STROKE}
@@ -573,8 +578,9 @@ export function ControlApp(): JSX.Element {
 
         <div className="flex-1" />
 
-        {/* Right: Setup readiness pill, utility controls, and primary listening CTA */}
+        {/* Right: Status cluster, utility controls, and primary listening CTA */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {/* Click-through unlock banner (only when active) */}
           {settings.overlay.clickThrough && (
             <Button
               variant="secondary"
@@ -583,60 +589,86 @@ export function ControlApp(): JSX.Element {
               className="border-state-warning-border bg-state-warning-soft text-state-warning hover:border-state-warning"
               title={`Overlay is ignoring clicks. Click to unlock (${modKey}+Shift+C).`}
             >
+              <ShieldCheck size={13} strokeWidth={ICON_STROKE} className="mr-1" aria-hidden="true" />
               Unlock overlay
             </Button>
           )}
 
           {view === "session" && (
-            <div className="relative">
-              <button
-                type="button"
-                id="eave-setup-chip"
-                onClick={() => {
-                  setModeMenuOpen(false);
-                  setSetupOpen((o) => !o);
-                }}
-                aria-expanded={setupOpen}
-                aria-haspopup="dialog"
-                className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border border-line bg-bg-surface px-2.5 text-[12.5px] text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    allReady ? "bg-state-success" : "bg-state-warning"
+            <>
+              {/* Setup readiness status - improved with clearer states */}
+              <div className="relative">
+                <button
+                  type="button"
+                  id="eave-setup-chip"
+                  onClick={() => {
+                    setModeMenuOpen(false);
+                    setSetupOpen((o) => !o);
+                  }}
+                  aria-expanded={setupOpen}
+                  aria-haspopup="dialog"
+                  className={`inline-flex h-[32px] items-center gap-2 rounded-full border bg-bg-surface px-3 text-[12.5px] font-medium transition-colors ${FOCUS_RING} ${
+                    allReady
+                      ? "border-state-success-border bg-state-success-soft text-state-success"
+                      : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
                   }`}
-                  aria-hidden="true"
-                />
-                <span>{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
-                <ChevronDown
-                  size={13}
-                  strokeWidth={ICON_STROKE}
-                  className={`text-ink-muted transition-transform duration-150 ${
-                    setupOpen ? "rotate-180" : ""
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      allReady ? "bg-state-success" : "bg-state-warning"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={ICON_STROKE}
+                    className={`text-ink-muted transition-transform duration-150 ${
+                      setupOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
 
-              <SetupPopover
-                open={setupOpen}
-                onClose={() => setSetupOpen(false)}
-                onOpenSettings={openSettings}
-                onOpenOnboarding={() => setOnboardingOpen(true)}
-              />
-            </div>
+                <SetupPopover
+                  open={setupOpen}
+                  onClose={() => setSetupOpen(false)}
+                  onOpenSettings={openSettings}
+                  onOpenOnboarding={() => setOnboardingOpen(true)}
+                />
+              </div>
+
+              {/* AI Connection status indicator */}
+              <div
+                className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors sm:flex ${
+                  readiness.ready
+                    ? "border-state-success-border bg-state-success-soft text-state-success"
+                    : "border-state-warning-border bg-state-warning-soft text-state-warning"
+                }`}
+                title={readiness.reason}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{
+                  backgroundColor: readiness.ready ? "var(--color-state-success)" : "var(--color-state-warning)"
+                }} aria-hidden="true" />
+                <span>{readiness.ready ? "AI connected" : "AI needed"}</span>
+              </div>
+            </>
           )}
 
+          {/* Overlay toggle */}
           <Tooltip label={`Overlay (${modKey}+\\)`}>
             <IconButton
               size="sm"
               variant="bordered"
               onClick={() => window.keet.overlay.toggle()}
               aria-label="Toggle floating assistant"
+              aria-pressed={false}
             >
               <PictureInPicture2 size={16} strokeWidth={ICON_STROKE} />
             </IconButton>
           </Tooltip>
 
+          {/* Settings button */}
           {view !== "settings" && (
             <Tooltip label="Settings">
               <IconButton
@@ -654,15 +686,21 @@ export function ControlApp(): JSX.Element {
             <div className="ml-0.5 flex items-center gap-1.5" aria-live="polite">
               {listening ? (
                 <>
+                  {/* Live status indicator with clear visual states */}
                   <div
-                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-2.5 py-1.5 text-[12px] font-medium text-state-success sm:flex"
+                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-3 py-1.5 text-[12px] font-medium text-state-success sm:flex"
                     title={status}
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-state-success animate-pulse-soft" />
-                    <span>{transcribing ? "Transcribing…" : "Listening"}</span>
+                    <span className="flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-state-success animate-pulse-soft" aria-hidden="true" />
+                      <span>{transcribing ? "Transcribing…" : "Listening"}</span>
+                    </span>
                     <LiveAcousticBars />
                   </div>
-                  <Button variant="secondary" size="md" onClick={stop}>
+                  <Button variant="secondary" size="md" onClick={stop} className="px-3">
                     <Square size={13} strokeWidth={ICON_STROKE} className="fill-current" />
                     <span>Stop</span>
                   </Button>

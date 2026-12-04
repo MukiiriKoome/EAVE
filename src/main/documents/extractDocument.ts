@@ -1,0 +1,158 @@
+import { basename } from "node:path";
+import {
+  detectCvFormat,
+  MAX_CV_EXTRACTED_CHARS,
+  MAX_CV_FILE_BYTES,
+  type CvExtractionWarning,
+  type DocumentExtractionResult,
+} from "../../shared/cvImport";
+import { extractDocxBuffer } from "./docxParser";
+import { EncryptedPdfError, extractPdfBuffer, MalformedPdfError } from "./pdfParser";
+import { extractTxtBuffer } from "./txtParser";
+
+export interface ExtractResumeInput {
+  fileName: string;
+  buffer: Buffer | Uint8Array;
+  mimeType?: string;
+}
+
+/**
+ * Validates and extracts text locally from a CV/resume document (PDF, DOCX, or TXT).
+ * Never uploads document contents externally and never logs document text or PII.
+ */
+export async function extractResumeDocument(
+  input: ExtractResumeInput,
+): Promise<DocumentExtractionResult> {
+  const safeName = basename(input.fileName.trim()) || "resume";
+  const format = detectCvFormat(safeName, input.mimeType);
+  if (!format) {
+    return {
+      ok: false,
+      fileName: safeName,
+      format: "unknown",
+      errorCode: "unsupported-format",
+      message: "Unsupported file format. Please choose a PDF (.pdf), Word (.docx), or plain text (.txt) file.",
+    };
+  }
+
+  const buf = Buffer.isBuffer(input.buffer) ? input.buffer : Buffer.from(input.buffer);
+  if (buf.length === 0) {
+    return {
+      ok: false,
+      fileName: safeName,
+      format,
+      errorCode: "empty-file",
+      message: `"${safeName}" is empty. Choose a file with resume or CV text.`,
+    };
+  }
+
+  if (buf.length > MAX_CV_FILE_BYTES) {
+    const limitMb = Math.round(MAX_CV_FILE_BYTES / (1024 * 1024));
+    return {
+      ok: false,
+      fileName: safeName,
+      format,
+      errorCode: "file-too-large",
+      message: `"${safeName}" exceeds the ${limitMb} MB local import limit.`,
+    };
+  }
+
+  const warnings: CvExtractionWarning[] = [];
+  let rawText = "";
+  let pageCount: number | undefined;
+  let isLikelyScanned = false;
+
+  try {
+    if (format === "txt") {
+      const res = extractTxtBuffer(buf);
+      rawText = res.text;
+    } else if (format === "docx") {
+      const res = extractDocxBuffer(buf);
+      rawText = res.text;
+    } else {
+      const res = await extractPdfBuffer(buf);
+      rawText = res.text;
+      pageCount = res.pageCount;
+      isLikelyScanned = res.isLikelyScanned;
+    }
+  } catch (err) {
+    if (err instanceof EncryptedPdfError) {
+      return {
+        ok: false,
+        fileName: safeName,
+        format,
+        errorCode: "encrypted-pdf",
+        message: err.message,
+      };
+    }
+    if (err instanceof MalformedPdfError) {
+      return {
+        ok: false,
+        fileName: safeName,
+        format,
+        errorCode: "malformed-file",
+        message: err.message,
+      };
+    }
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : `Could not extract text from "${safeName}".`;
+    return {
+      ok: false,
+      fileName: safeName,
+      format,
+      errorCode: msg.toLowerCase().includes("malformed") ? "malformed-file" : "extraction-failed",
+      message: msg,
+    };
+  }
+
+  let text = rawText.trim();
+  if (!text) {
+    if (format === "pdf" && isLikelyScanned) {
+      return {
+        ok: false,
+        fileName: safeName,
+        format,
+        errorCode: "no-extractable-text",
+        isLikelyScanned: true,
+        message:
+          "This PDF appears to be scanned or image-only and contains no selectable text. Export a text-based PDF, DOCX, or TXT file instead.",
+      };
+    }
+    return {
+      ok: false,
+      fileName: safeName,
+      format,
+      errorCode: "no-extractable-text",
+      message: `No readable text was found inside "${safeName}".`,
+    };
+  }
+
+  if (text.length > MAX_CV_EXTRACTED_CHARS) {
+    text = text.slice(0, MAX_CV_EXTRACTED_CHARS).trimEnd();
+    warnings.push({
+      code: "truncated-text",
+      message: `Document text was capped at ${MAX_CV_EXTRACTED_CHARS.toLocaleString()} characters.`,
+    });
+  }
+
+  if (isLikelyScanned) {
+    warnings.push({
+      code: "scanned-pdf",
+      message:
+        "Very little text was detected in this PDF — it may contain scanned pages. Review the extracted fields carefully or use a text-based PDF/DOCX.",
+    });
+  }
+
+  return {
+    ok: true,
+    fileName: safeName,
+    format,
+    text,
+    charCount: text.length,
+    pageCount,
+    isLikelyScanned,
+    warnings,
+  };
+}

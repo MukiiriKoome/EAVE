@@ -47,6 +47,7 @@ import {
 } from "../lib/readiness";
 import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
+import { CvImportModal } from "../components/CvImportModal";
 import { HowEaveWorks } from "../components/HowEaveWorks";
 import { SecureKeyField } from "../components/SecureKeyField";
 import {
@@ -68,6 +69,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Upload,
   UserRound,
   Volume2,
 } from "../components/icons";
@@ -88,31 +90,77 @@ import {
 } from "../components/ui";
 
 export type SettingsSection =
+  // Workspace
   | "general"
   | "appearance"
+  // AI
   | "ai"
+  | "modes"
+  // Input
   | "audio"
   | "speech"
-  | "context"
-  | "modes"
+  // Context
+  | "profile"
+  | "session-context"
+  | "saved-context"
+  // Preferences
   | "behavior"
   | "privacy"
   | "shortcuts"
+  // Help
   | "how-it-works"
+  // Keys (legacy, shown when AI not ready)
   | "keys";
 
-const NAV_ITEMS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
-  { id: "general", label: "General", icon: SlidersHorizontal },
-  { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "ai", label: "AI providers", icon: Cpu },
-  { id: "audio", label: "Audio", icon: Volume2 },
-  { id: "speech", label: "Speech recognition", icon: AudioLines },
-  { id: "context", label: "Context & profile", icon: UserRound },
-  { id: "modes", label: "Conversation modes", icon: Sparkles },
-  { id: "behavior", label: "Assistant behaviour", icon: KeyRound },
-  { id: "privacy", label: "Privacy", icon: ShieldCheck },
-  { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
-  { id: "how-it-works", label: "How Eave works", icon: BookOpen },
+interface NavGroup {
+  label: string;
+  items: { id: SettingsSection; label: string; icon: LucideIcon; needsDot?: boolean }[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "general", label: "General", icon: SlidersHorizontal },
+      { id: "appearance", label: "Appearance", icon: Palette },
+    ],
+  },
+  {
+    label: "AI",
+    items: [
+      { id: "ai", label: "AI providers", icon: Cpu },
+      { id: "modes", label: "Conversation modes", icon: Sparkles },
+    ],
+  },
+  {
+    label: "Input",
+    items: [
+      { id: "audio", label: "Audio", icon: Volume2 },
+      { id: "speech", label: "Speech recognition", icon: AudioLines },
+    ],
+  },
+  {
+    label: "Context",
+    items: [
+      { id: "profile", label: "Profile", icon: UserRound },
+      { id: "session-context", label: "Session context", icon: Sparkles },
+      { id: "saved-context", label: "Saved context", icon: BookOpen },
+    ],
+  },
+  {
+    label: "Preferences",
+    items: [
+      { id: "behavior", label: "Assistant behaviour", icon: KeyRound },
+      { id: "privacy", label: "Privacy", icon: ShieldCheck },
+      { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+    ],
+  },
+  {
+    label: "Help",
+    items: [
+      { id: "how-it-works", label: "How Eave works", icon: BookOpen },
+    ],
+  },
 ];
 
 const PERSONA_ORDER: PersonaId[] = [
@@ -193,6 +241,7 @@ export function SettingsPanel({
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
   const [clearProfileDialogOpen, setClearProfileDialogOpen] = useState(false);
+  const [cvImportOpen, setCvImportOpen] = useState(false);
   const [profileDraft, setProfileDraft] = useState<UserProfile | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -378,6 +427,30 @@ export function SettingsPanel({
     }
   };
 
+  const handleConfirmCvImport = async (
+    nextProfile: UserProfile,
+    fileName: string,
+  ): Promise<void> => {
+    setSavingProfile(true);
+    try {
+      const normalized = normalizeUserProfile(nextProfile);
+      const ok = await savePatch(
+        { profile: normalized },
+        {
+          toast: `Imported CV details from ${fileName}`,
+          dedupeKey: "profile:cv-import",
+          tone: "success",
+        },
+      );
+      if (ok) {
+        setProfileDraft(null);
+        setCvImportOpen(false);
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const savedProfileFieldCount = countPopulatedProfileFields(savedProfile);
   const hasSessionContext =
     sessionContext.focus.trim().length > 0 || sessionContext.instructions.trim().length > 0;
@@ -390,48 +463,77 @@ export function SettingsPanel({
     settings.context.jobDescription,
     settings.context.extraContext,
   ].filter((v) => v.trim().length > 0).length;
-  const customPromptWarning = validateCustomPrompt(
-    settings.context.persona,
-    settings.context.customSystemPrompt,
-  );
 
   return (
     <div className="flex h-full bg-bg-app">
       {/* Left Settings Sidebar */}
-      <aside className="flex w-[224px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-3">
-        <nav className="space-y-0.5" aria-label="Settings sections">
-          {NAV_ITEMS.map((item) => {
-            const active = section === item.id;
-            const needsDot = !readiness.ready && (item.id === "keys" || item.id === "ai");
-            const Icon = item.icon;
-            return (
+      <aside className="flex w-[240px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-3">
+        <nav className="space-y-3" aria-label="Settings sections">
+          {NAV_GROUPS.map((group, groupIndex) => (
+            <div key={group.label} className="space-y-1">
+              <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                {group.label}
+              </div>
+              {group.items.map((item) => {
+                const active = section === item.id;
+                const needsDot = !readiness.ready && (item.id === "keys" || item.id === "ai");
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setSection(item.id)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${FOCUS_RING} ${
+                      active
+                        ? "bg-accent-tint font-medium text-accent-text"
+                        : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                    }`}
+                  >
+                    <Icon
+                      size={15}
+                      strokeWidth={ICON_STROKE}
+                      className={`shrink-0 ${active ? "text-accent-text" : "text-ink-muted"}`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {needsDot && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning"
+                        aria-label="Needs configuration"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+              {groupIndex < NAV_GROUPS.length - 1 && (
+                <div className="border-t border-line-subtle my-1" />
+              )}
+            </div>
+          ))}
+
+          {/* Legacy keys section (shown when AI not ready) */}
+          {!readiness.ready && (
+            <div className="pt-2 border-t border-line-subtle">
+              <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                Setup
+              </div>
               <button
-                key={item.id}
                 type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => setSection(item.id)}
+                aria-current={section === "keys" ? "page" : undefined}
+                onClick={() => setSection("keys")}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${FOCUS_RING} ${
-                  active
+                  section === "keys"
                     ? "bg-accent-tint font-medium text-accent-text"
                     : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
                 }`}
               >
-                <Icon
-                  size={15}
-                  strokeWidth={ICON_STROKE}
-                  className={`shrink-0 ${active ? "text-accent-text" : "text-ink-muted"}`}
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {needsDot && (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning"
-                    aria-label="Needs configuration"
-                  />
-                )}
+                <KeyRound size={15} strokeWidth={ICON_STROKE} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">API keys</span>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning" aria-label="Needs configuration" />
               </button>
-            );
-          })}
+            </div>
+          )}
         </nav>
 
         <div className="mt-auto border-t border-line-subtle px-2 pt-3 text-[11.5px] text-ink-muted">
@@ -1032,6 +1134,25 @@ export function SettingsPanel({
                     );
                   })}
                 </div>
+                {settings.context.persona === "custom" && (
+                  <div className="pt-3.5">
+                    <Field
+                      label="Custom system instructions"
+                      hint="Replaces the built-in mode instructions whenever Custom mode is active."
+                      warning={validateCustomPrompt(
+                        settings.context.persona,
+                        settings.context.customSystemPrompt,
+                      )}
+                    >
+                      <DebouncedTextArea
+                        value={settings.context.customSystemPrompt}
+                        onCommit={(v) => void savePatch({ context: { customSystemPrompt: v } })}
+                        rows={3}
+                        placeholder="Describe how Eave should respond…"
+                      />
+                    </Field>
+                  </div>
+                )}
               </SectionShell>
             )}
 
@@ -1075,25 +1196,36 @@ export function SettingsPanel({
               </SectionShell>
             )}
 
-            {section === "context" && (
+            {section === "profile" && (
               <SectionShell
-                title="Context and profile"
-                description="Separate what Eave remembers permanently about you from temporary details for only your current conversation."
+                title="Persistent Profile"
+                description="Your long-term background, saved locally and reused across sessions. Only fields relevant to your active conversation mode reach the AI provider."
               >
                 <SettingGroup
-                  title={`Persistent profile · Saved across sessions${savedProfileFieldCount > 0 ? ` · ${savedProfileFieldCount} saved` : ""}`}
+                  title={`Saved across sessions${savedProfileFieldCount > 0 ? ` · ${savedProfileFieldCount} field${savedProfileFieldCount !== 1 ? "s" : ""} populated` : ""}`}
                   action={
-                    savedProfileFieldCount > 0 || profileDirty ? (
+                    <div className="flex items-center gap-1.5">
                       <Button
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
-                        className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
-                        onClick={() => setClearProfileDialogOpen(true)}
+                        className="h-6 px-2.5 text-[11.5px]"
+                        onClick={() => setCvImportOpen(true)}
                       >
-                        <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                        <span>Clear profile</span>
+                        <Upload size={12} strokeWidth={ICON_STROKE} />
+                        <span>Import CV / Resume</span>
                       </Button>
-                    ) : undefined
+                      {(savedProfileFieldCount > 0 || profileDirty) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                          onClick={() => setClearProfileDialogOpen(true)}
+                        >
+                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                          <span>Clear profile</span>
+                        </Button>
+                      )}
+                    </div>
                   }
                 >
                   <div className="space-y-4 py-3.5">
@@ -1102,6 +1234,16 @@ export function SettingsPanel({
                       compact
                       title="Long-term background (local & mode-filtered)"
                       message="Saved locally on disk and reused across sessions until you edit or clear it. Only fields relevant to your active mode reach the AI provider. Transcripts and generated answers are never auto-saved here, and profile details are withheld from the floating overlay."
+                      action={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setCvImportOpen(true)}
+                        >
+                          <Upload size={13} strokeWidth={ICON_STROKE} />
+                          <span>Import CV / Resume</span>
+                        </Button>
+                      }
                     />
 
                     <div className="space-y-1.5">
@@ -1309,24 +1451,28 @@ export function SettingsPanel({
                     </div>
                   </div>
                 </SettingGroup>
+              </SectionShell>
+            )}
 
+            {section === "session-context" && (
+              <SectionShell
+                title="Session Context"
+                description="Temporary details for your current conversation only. Cleared automatically when you end or start a new session, or restart the app."
+              >
                 <SettingGroup
-                  title="Current session context · Temporary"
+                  title="Current session · Temporary"
                   action={
-                    <div className="flex items-center gap-2">
-                      <StatusPill tone="neutral">Cleared on new session</StatusPill>
-                      {hasSessionContext && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
-                          onClick={() => clearSessionContext()}
-                        >
-                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                          <span>Clear session</span>
-                        </Button>
-                      )}
-                    </div>
+                    hasSessionContext ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                        onClick={() => clearSessionContext()}
+                      >
+                        <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                        <span>Clear session</span>
+                      </Button>
+                    ) : undefined
                   }
                 >
                   <div className="space-y-3.5 py-3.5">
@@ -1387,81 +1533,14 @@ export function SettingsPanel({
                     </div>
                   </div>
                 </SettingGroup>
+              </SectionShell>
+            )}
 
-                <SettingGroup title="Conversation mode">
-                  <div className="grid grid-cols-1 gap-2 py-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {PERSONA_ORDER.map((id) => {
-                      const active = settings.context.persona === id;
-                      const ModeIcon = MODE_ICONS[id];
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            void savePatch(
-                              { context: { persona: id } },
-                              {
-                                toast: `Mode: ${PERSONA_LABELS[id]}`,
-                                dedupeKey: "mode:changed",
-                                tone: "info",
-                              },
-                            )
-                          }
-                          className={`rounded-xl border p-3 text-left transition-colors ${FOCUS_RING} ${
-                            active
-                              ? "border-accent bg-accent-tint"
-                              : "border-line-subtle bg-bg-surface hover:border-line hover:bg-bg-elevated"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <ModeIcon
-                              size={15}
-                              strokeWidth={ICON_STROKE}
-                              className={active ? "text-accent-text" : "text-ink-muted"}
-                              aria-hidden="true"
-                            />
-                            {active && (
-                              <Check
-                                size={13}
-                                strokeWidth={2}
-                                className="text-accent-text"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </div>
-                          <div
-                            className={`mt-2 text-[12.5px] font-medium ${
-                              active ? "text-accent-text" : "text-ink-primary"
-                            }`}
-                          >
-                            {PERSONA_LABELS[id]}
-                          </div>
-                          <div className="mt-0.5 text-[11px] leading-snug text-ink-muted">
-                            {PERSONA_DESCRIPTIONS[id]}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {settings.context.persona === "custom" && (
-                    <div className="pb-3.5">
-                      <Field
-                        label="Custom system instructions"
-                        hint="Replaces the built-in mode instructions whenever Custom mode is active."
-                        warning={customPromptWarning}
-                      >
-                        <DebouncedTextArea
-                          value={settings.context.customSystemPrompt}
-                          onCommit={(v) => void savePatch({ context: { customSystemPrompt: v } })}
-                          rows={3}
-                          placeholder="Describe how Eave should respond…"
-                        />
-                      </Field>
-                    </div>
-                  )}
-                </SettingGroup>
-
+            {section === "saved-context" && (
+              <SectionShell
+                title="Saved Context Notes"
+                description="Reusable context snippets sent to the AI when permitted by your active conversation mode. Deduplicated against your Persistent Profile."
+              >
                 <Disclosure
                   summary={
                     <div className="flex w-full items-center justify-between gap-2">
@@ -1598,6 +1677,14 @@ export function SettingsPanel({
       </div>
 
       {/* Confirmation dialog for clearing persistent user profile */}
+      <CvImportModal
+        open={cvImportOpen}
+        existingProfile={activeProfileDraft}
+        saving={savingProfile}
+        onClose={() => setCvImportOpen(false)}
+        onConfirmSave={handleConfirmCvImport}
+      />
+
       <Dialog
         open={clearProfileDialogOpen}
         onClose={() => setClearProfileDialogOpen(false)}

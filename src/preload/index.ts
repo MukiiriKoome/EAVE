@@ -1,5 +1,6 @@
 import { clipboard, contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AppWindowEvent, type OverlaySyncPayload } from "@shared/ipc";
+import type { CvPickAndExtractResponse, DocumentExtractionResult } from "@shared/cvImport";
 import type {
   RendererSettings,
   SettingsPatch,
@@ -76,6 +77,12 @@ const api: KeetApi = {
   },
   hotkeys: {
     onAnswer: (cb) => subscribe<void>(IPC.hotkeyAnswer, () => cb()),
+  },
+  documents: {
+    pickAndExtract: (): Promise<CvPickAndExtractResponse> =>
+      ipcRenderer.invoke(IPC.cvPickAndExtract),
+    extractBuffer: (req): Promise<DocumentExtractionResult> =>
+      ipcRenderer.invoke(IPC.cvExtractBuffer, req),
   },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),

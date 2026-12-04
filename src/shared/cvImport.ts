@@ -1,0 +1,959 @@
+import {
+  looksLikeSecretValue,
+  normalizeUserProfile,
+  PROFILE_FIELD_LIMITS,
+  PROFILE_TOTAL_MAX_CHARS,
+} from "./profile";
+import type { UserProfile } from "./types";
+
+export const MAX_CV_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_CV_EXTRACTED_CHARS = 150_000;
+export const SUPPORTED_CV_EXTENSIONS = [".pdf", ".docx", ".txt"] as const;
+
+export type CvDocumentFormat = "pdf" | "docx" | "txt";
+
+export type CvExtractionErrorCode =
+  | "unsupported-format"
+  | "file-too-large"
+  | "empty-file"
+  | "malformed-file"
+  | "encrypted-pdf"
+  | "no-extractable-text"
+  | "extraction-failed";
+
+export interface CvExtractionWarning {
+  code:
+    | "scanned-pdf"
+    | "truncated-text"
+    | "partial-extraction"
+    | "secret-stripped"
+    | "profile-truncated";
+  message: string;
+}
+
+export interface DocumentExtractionSuccess {
+  ok: true;
+  fileName: string;
+  format: CvDocumentFormat;
+  text: string;
+  charCount: number;
+  pageCount?: number;
+  isLikelyScanned: boolean;
+  warnings: CvExtractionWarning[];
+}
+
+export interface DocumentExtractionFailure {
+  ok: false;
+  fileName: string;
+  format: CvDocumentFormat | "unknown";
+  errorCode: CvExtractionErrorCode;
+  message: string;
+  isLikelyScanned?: boolean;
+}
+
+export type DocumentExtractionResult = DocumentExtractionSuccess | DocumentExtractionFailure;
+
+export interface CvPickAndExtractResponse {
+  cancelled: boolean;
+  fileName?: string;
+  result?: DocumentExtractionResult;
+}
+
+export interface ParsedCvExperience {
+  title: string;
+  company: string;
+  dateRange: string;
+  location: string;
+  bullets: string[];
+  rawHeader: string;
+}
+
+export interface ParsedCvEducation {
+  institution: string;
+  degree: string;
+  dateRange: string;
+  details: string;
+}
+
+export interface ParsedCvProject {
+  name: string;
+  description: string;
+  technologies: string[];
+  url?: string;
+}
+
+export interface ParsedCvStructure {
+  fullName: string;
+  headline: string;
+  email: string;
+  phone: string;
+  location: string;
+  links: string[];
+  summary: string;
+  experience: ParsedCvExperience[];
+  skills: string[];
+  education: ParsedCvEducation[];
+  certifications: string[];
+  projects: ParsedCvProject[];
+  publicationsAndAwards: string[];
+  languages: string[];
+  ongoingCue: string;
+  detectedSections: string[];
+  rawTextLength: number;
+}
+
+export type CvProfileFieldKey =
+  | "role"
+  | "background"
+  | "skills"
+  | "ongoingContext"
+  | "notes";
+
+export type CvFieldStatus = "extracted" | "missing" | "unchanged" | "conflict";
+export type CvFieldMergeMode = "replace" | "merge";
+
+export interface CvFieldProposal {
+  field: CvProfileFieldKey;
+  label: string;
+  proposedValue: string;
+  currentValue: string;
+  status: CvFieldStatus;
+  accepted: boolean;
+  mergeMode: CvFieldMergeMode;
+  secretStripped: boolean;
+  truncatedToFit: boolean;
+  sourceNotes: string[];
+}
+
+export interface CvProfileImportProposal {
+  fileName: string;
+  format: CvDocumentFormat;
+  parsed: ParsedCvStructure;
+  fields: Record<CvProfileFieldKey, CvFieldProposal>;
+  warnings: CvExtractionWarning[];
+  extractedCount: number;
+  missingCount: number;
+}
+
+export const CV_PROFILE_FIELD_LABELS: Record<CvProfileFieldKey, string> = {
+  role: "Role or occupation",
+  background: "Professional background",
+  skills: "Skills & areas of expertise",
+  ongoingContext: "Ongoing professional context",
+  notes: "Custom profile notes",
+};
+
+const CV_PROFILE_FIELD_ORDER: readonly CvProfileFieldKey[] = [
+  "role",
+  "background",
+  "skills",
+  "ongoingContext",
+  "notes",
+];
+
+/** Determines document format from filename extension or optional MIME type. */
+export function detectCvFormat(fileName: string, mimeType?: string): CvDocumentFormat | null {
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (lower.endsWith(".docx")) return "docx";
+  if (lower.endsWith(".txt")) return "txt";
+  const mime = (mimeType ?? "").trim().toLowerCase();
+  if (mime === "application/pdf") return "pdf";
+  if (
+    mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ) {
+    return "docx";
+  }
+  if (mime === "text/plain") return "txt";
+  return null;
+}
+
+const SECTION_HEADING_MAP: Array<{ section: string; patterns: RegExp[] }> = [
+  {
+    section: "summary",
+    patterns: [
+      /^(?:professional\s+)?summary$/i,
+      /^(?:career\s+)?(?:profile|overview|objective|about(?:\s+me)?)$/i,
+      /^executive\s+summary$/i,
+    ],
+  },
+  {
+    section: "experience",
+    patterns: [
+      /^(?:work|professional|relevant|employment)\s+experience$/i,
+      /^experience$/i,
+      /^(?:work|employment)\s+history$/i,
+      /^career\s+history$/i,
+      /^(?:positions|appointments)$/i,
+    ],
+  },
+  {
+    section: "skills",
+    patterns: [
+      /^(?:technical\s+|core\s+|key\s+)?skills(?:\s*(?:&|and)\s*(?:expertise|competencies|tools|technologies))?$/i,
+      /^(?:core\s+)?competencies$/i,
+      /^(?:tech(?:nical)?\s+stack|technologies|tools(?:\s+&\s+technologies)?)$/i,
+      /^areas\s+of\s+expertise$/i,
+    ],
+  },
+  {
+    section: "education",
+    patterns: [
+      /^education(?:\s*(?:&|and)\s*(?:training|qualifications))?$/i,
+      /^academic\s+(?:background|qualifications|credentials)$/i,
+    ],
+  },
+  {
+    section: "certifications",
+    patterns: [
+      /^(?:certifications?|licenses?(?:\s*(?:&|and)\s*certifications?)?|accreditations?)$/i,
+      /^professional\s+(?:development|credentials)$/i,
+    ],
+  },
+  {
+    section: "projects",
+    patterns: [
+      /^(?:selected\s+|key\s+|notable\s+)?projects$/i,
+      /^(?:open\s+source|portfolio)$/i,
+    ],
+  },
+  {
+    section: "publications",
+    patterns: [
+      /^(?:publications?|papers?|patents?|presentations?|talks)$/i,
+      /^(?:honors?|awards?(?:\s*(?:&|and)\s*honors?)?|recognitions?)$/i,
+    ],
+  },
+  {
+    section: "languages",
+    patterns: [/^languages?$/i],
+  },
+];
+
+function cleanHeadingLine(line: string): string {
+  return line
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^\*\*|\*\*$/g, "")
+    .replace(/[:\-–—_]+$/, "")
+    .trim();
+}
+
+function classifyHeading(line: string): string | null {
+  const cleaned = cleanHeadingLine(line);
+  if (!cleaned || cleaned.length > 56 || cleaned.split(/\s+/).length > 6) {
+    return null;
+  }
+  for (const entry of SECTION_HEADING_MAP) {
+    if (entry.patterns.some((p) => p.test(cleaned))) {
+      return entry.section;
+    }
+  }
+  return null;
+}
+
+const DATE_RANGE_REGEX =
+  /\b(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:19|20)\d{2})\s*(?:[-–—to]{1,3}|\/)\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:19|20)\d{2}|Present|Current|Now)\b/i;
+
+function normalizeExtractedLine(line: string): string {
+  return line
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+}
+
+function isBulletLine(line: string): boolean {
+  return /^(?:[-*•▪◦‣–—]|\d+[.)])\s+/.test(line);
+}
+
+function stripBulletPrefix(line: string): string {
+  return line.replace(/^(?:[-*•▪◦‣–—]|\d+[.)])\s+/, "").trim();
+}
+
+function splitSkillLine(line: string): string[] {
+  const cleaned = stripBulletPrefix(line).replace(
+    /^(?:languages|frameworks|tools|cloud|databases|platforms|core skills|technical skills|skills)\s*:\s*/i,
+    "",
+  );
+  return cleaned
+    .split(/[,|•·;/]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.length <= 64);
+}
+
+function extractUrls(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>()]+|(?:linkedin\.com\/in|github\.com)\/[^\s<>()]+/gi);
+  if (!matches) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of matches) {
+    const clean = m.replace(/[.,;:]+$/, "");
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out.slice(0, 8);
+}
+
+function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
+  const entries: ParsedCvExperience[] = [];
+  let current: ParsedCvExperience | null = null;
+
+  const pushCurrent = (): void => {
+    if (!current) return;
+    if (current.title || current.company || current.bullets.length > 0) {
+      entries.push(current);
+    }
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (isBulletLine(line)) {
+      const bullet = stripBulletPrefix(line);
+      if (bullet) {
+        if (!current) {
+          current = {
+            title: "",
+            company: "",
+            dateRange: "",
+            location: "",
+            bullets: [],
+            rawHeader: "",
+          };
+        }
+        current.bullets.push(bullet);
+      }
+      continue;
+    }
+
+    const dateMatch = line.match(DATE_RANGE_REGEX);
+    const hasSep = /\s(?:\||—|–|-|at|@|,)\s/i.test(line);
+    const looksLikeRoleHeader =
+      Boolean(dateMatch) ||
+      (hasSep && line.length <= 120 && !/[.!?]$/.test(line)) ||
+      (current !== null && current.bullets.length > 0 && line.length <= 96 && !/[.!?]$/.test(line));
+
+    if (looksLikeRoleHeader) {
+      // Check if previous line was a role title without date and this line just adds company/dates
+      if (
+        current &&
+        current.bullets.length === 0 &&
+        !current.dateRange &&
+        dateMatch &&
+        line.length <= 96
+      ) {
+        current.dateRange = dateMatch[0].trim();
+        const withoutDate = line.replace(dateMatch[0], "").replace(/[|,\-–—]+$/g, "").trim();
+        if (withoutDate && !current.company) {
+          current.company = withoutDate;
+        }
+        continue;
+      }
+
+      pushCurrent();
+      const dateRange = dateMatch ? dateMatch[0].trim() : "";
+      const withoutDate = dateMatch
+        ? line.replace(dateMatch[0], "").replace(/\(\s*\)|[|,\-–—]+$/g, "").trim()
+        : line;
+      let title = withoutDate;
+      let company = "";
+      const atMatch = withoutDate.match(/^(.+?)\s+(?:at|@)\s+(.+)$/i);
+      const pipeParts = withoutDate.split(/\s*(?:\||—|–)\s*/).filter(Boolean);
+      if (atMatch) {
+        title = atMatch[1].trim();
+        company = atMatch[2].trim();
+      } else if (pipeParts.length >= 2) {
+        title = pipeParts[0].trim();
+        company = pipeParts[1].trim();
+      } else if (withoutDate.includes(",")) {
+        const commaParts = withoutDate.split(",").map((p) => p.trim()).filter(Boolean);
+        if (commaParts.length >= 2 && commaParts[0].length <= 60) {
+          title = commaParts[0];
+          company = commaParts[1];
+        }
+      }
+      current = {
+        title,
+        company,
+        dateRange,
+        location: "",
+        bullets: [],
+        rawHeader: line,
+      };
+      continue;
+    }
+
+    if (!current) {
+      current = {
+        title: line.slice(0, 120),
+        company: "",
+        dateRange: "",
+        location: "",
+        bullets: [],
+        rawHeader: line,
+      };
+    } else if (!current.company && !current.bullets.length && line.length <= 96) {
+      current.company = line;
+    } else {
+      current.bullets.push(line);
+    }
+  }
+
+  pushCurrent();
+  return entries.slice(0, 20);
+}
+
+function parseEducationSection(lines: string[]): ParsedCvEducation[] {
+  const out: ParsedCvEducation[] = [];
+  let pending: ParsedCvEducation | null = null;
+
+  const flush = (): void => {
+    if (pending && (pending.institution || pending.degree)) {
+      out.push(pending);
+    }
+    pending = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = stripBulletPrefix(rawLine.trim());
+    if (!line) continue;
+    const dateMatch = line.match(DATE_RANGE_REGEX) ?? line.match(/\b(?:19|20)\d{2}\b/);
+    const dateRange = dateMatch ? dateMatch[0].trim() : "";
+    const withoutDate = dateRange ? line.replace(dateRange, "").replace(/[|,\-–—]+$/g, "").trim() : line;
+
+    const degreePattern =
+      /\b(?:B\.?Sc?\.?|B\.?A\.?|M\.?Sc?\.?|M\.?A\.?|M\.?B\.?A\.?|Ph\.?D\.?|B\.?Eng\.?|M\.?Eng\.?|Bachelor|Master|Doctor|Associate|Diploma|Degree)\b/i;
+    const schoolPattern = /\b(?:University|College|Institute|School|Academy|Polytechnic)\b/i;
+    const looksDegree = degreePattern.test(withoutDate);
+    const looksSchool = schoolPattern.test(withoutDate);
+
+    if (looksSchool || looksDegree || !pending) {
+      if (pending && !pending.degree && looksDegree && !looksSchool) {
+        pending.degree = withoutDate;
+        if (!pending.dateRange && dateRange) pending.dateRange = dateRange;
+        continue;
+      }
+      if (pending && !pending.institution && looksSchool && !looksDegree) {
+        pending.institution = withoutDate;
+        if (!pending.dateRange && dateRange) pending.dateRange = dateRange;
+        continue;
+      }
+      flush();
+      const parts = withoutDate.split(/\s*(?:\||—|–|,)\s*/).filter(Boolean);
+      const schoolPart = parts.find((p) => schoolPattern.test(p));
+      const degreePart = parts.find((p) => degreePattern.test(p) && p !== schoolPart);
+      const institution =
+        schoolPart ?? (parts.length >= 2 && looksDegree ? parts[1] : parts[0] ?? withoutDate);
+      const degree =
+        degreePart ??
+        (parts.length >= 2 && schoolPart
+          ? parts.find((p) => p !== schoolPart) ?? ""
+          : looksDegree
+            ? parts[0] ?? withoutDate
+            : parts[1] ?? "");
+      const remaining = parts.filter((p) => p !== institution && p !== degree);
+      pending = {
+        institution,
+        degree,
+        dateRange,
+        details: remaining.join(", "),
+      };
+    } else {
+      pending.details = pending.details ? `${pending.details}; ${withoutDate}` : withoutDate;
+    }
+  }
+  flush();
+  return out.slice(0, 10);
+}
+
+function parseProjectsSection(lines: string[]): ParsedCvProject[] {
+  const out: ParsedCvProject[] = [];
+  let current: ParsedCvProject | null = null;
+  const flush = (): void => {
+    if (current && current.name) out.push(current);
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const url = extractUrls(line)[0];
+    if (isBulletLine(line) && current) {
+      const desc = stripBulletPrefix(line);
+      current.description = current.description ? `${current.description} ${desc}` : desc;
+      if (url && !current.url) current.url = url;
+      continue;
+    }
+    const colonIdx = line.indexOf(":");
+    const sepMatch = line.match(/^(.{2,64}?)\s*(?:\||—|–)\s*(.+)$/);
+    if (colonIdx > 1 && colonIdx < 54 && !line.startsWith("http")) {
+      flush();
+      current = {
+        name: line.slice(0, colonIdx).trim(),
+        description: line.slice(colonIdx + 1).trim(),
+        technologies: [],
+        url,
+      };
+    } else if (sepMatch) {
+      flush();
+      current = {
+        name: sepMatch[1].trim(),
+        description: sepMatch[2].trim(),
+        technologies: [],
+        url,
+      };
+    } else if (!current || (line.length <= 72 && !/[.!?]$/.test(line))) {
+      flush();
+      current = {
+        name: stripBulletPrefix(line),
+        description: "",
+        technologies: [],
+        url,
+      };
+    } else {
+      current.description = current.description
+        ? `${current.description} ${stripBulletPrefix(line)}`
+        : stripBulletPrefix(line);
+    }
+  }
+  flush();
+  return out.slice(0, 12);
+}
+
+/**
+ * Deterministically parses plain extracted resume/CV text into structured sections.
+ * Never invents facts or calls external services.
+ */
+export function parseResumeText(rawText: string): ParsedCvStructure {
+  const normalizedLines = rawText
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map(normalizeExtractedLine);
+
+  const headerLines: string[] = [];
+  const sectionBuckets = new Map<string, string[]>();
+  const detectedSections: string[] = [];
+  let activeSection: string | null = null;
+
+  for (let i = 0; i < normalizedLines.length; i++) {
+    const line = normalizedLines[i];
+    if (!line) {
+      if (activeSection) {
+        const list = sectionBuckets.get(activeSection);
+        if (list && list[list.length - 1] !== "") list.push("");
+      }
+      continue;
+    }
+
+    const heading = classifyHeading(line);
+    if (heading) {
+      activeSection = heading;
+      if (!sectionBuckets.has(heading)) {
+        sectionBuckets.set(heading, []);
+        detectedSections.push(heading);
+      }
+      continue;
+    }
+
+    if (activeSection === null) {
+      headerLines.push(line);
+    } else {
+      sectionBuckets.get(activeSection)!.push(line);
+    }
+  }
+
+  const allText = normalizedLines.join("\n");
+  const email = allText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? "";
+  const phone =
+    allText.match(/(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?\d{3,4}[\s.-]?\d{3,4}/)?.[0]?.trim() ??
+    "";
+  const links = extractUrls(allText);
+
+  let fullName = "";
+  let headline = "";
+  let location = "";
+  const looseSummaryLines: string[] = [];
+
+  for (const hLine of headerLines) {
+    const isContactOnly =
+      (email && hLine.includes(email)) ||
+      (phone && hLine.includes(phone)) ||
+      /^https?:\/\//i.test(hLine) ||
+      /linkedin\.com|github\.com/i.test(hLine);
+
+    if (!fullName && !isContactOnly && hLine.length <= 64 && !/[.!?]$/.test(hLine)) {
+      const parts = hLine.split(/\s*[|—–]\s*/).filter(Boolean);
+      fullName = parts[0] ?? hLine;
+      if (parts.length > 1 && !headline) {
+        headline = parts.slice(1).join(" · ");
+      }
+      continue;
+    }
+
+    if (
+      !headline &&
+      !isContactOnly &&
+      hLine.length <= 96 &&
+      !/[.!?]$/.test(hLine) &&
+      !/^\d/.test(hLine)
+    ) {
+      headline = hLine;
+      continue;
+    }
+
+    if (
+      !location &&
+      isContactOnly &&
+      /[A-Za-z]+,\s*[A-Za-z]{2,}/.test(hLine)
+    ) {
+      const locMatch = hLine.match(/\b([A-Za-z .-]+,\s*[A-Za-z]{2,})\b/);
+      if (locMatch) location = locMatch[1].trim();
+    }
+
+    if (!isContactOnly && hLine.length > 25) {
+      looseSummaryLines.push(hLine);
+    }
+  }
+
+  const summaryLines = sectionBuckets.get("summary") ?? looseSummaryLines;
+  const summary = summaryLines.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+
+  const experience = parseExperienceSection(sectionBuckets.get("experience") ?? []);
+  if (!headline && experience.length > 0 && experience[0].title) {
+    headline = experience[0].title;
+  }
+
+  const rawSkills: string[] = [];
+  const skillSet = new Set<string>();
+  for (const line of sectionBuckets.get("skills") ?? []) {
+    if (!line.trim()) continue;
+    for (const token of splitSkillLine(line)) {
+      const key = token.toLowerCase();
+      if (!skillSet.has(key)) {
+        skillSet.add(key);
+        rawSkills.push(token);
+      }
+    }
+  }
+
+  const education = parseEducationSection(sectionBuckets.get("education") ?? []);
+  const certifications = (sectionBuckets.get("certifications") ?? [])
+    .filter(Boolean)
+    .map(stripBulletPrefix)
+    .slice(0, 20);
+  const projects = parseProjectsSection(sectionBuckets.get("projects") ?? []);
+  const publicationsAndAwards = (sectionBuckets.get("publications") ?? [])
+    .filter(Boolean)
+    .map(stripBulletPrefix)
+    .slice(0, 20);
+  const languages = (sectionBuckets.get("languages") ?? [])
+    .filter(Boolean)
+    .flatMap(splitSkillLine)
+    .slice(0, 12);
+
+  let ongoingCue = "";
+  const currentRole = experience.find((exp) =>
+    /\b(?:present|current|now)\b/i.test(exp.dateRange),
+  );
+  if (currentRole) {
+    const roleLabel = [currentRole.title, currentRole.company].filter(Boolean).join(" at ");
+    ongoingCue = roleLabel
+      ? `Currently working as ${roleLabel}${currentRole.dateRange ? ` (${currentRole.dateRange})` : ""}.`
+      : "";
+  }
+
+  return {
+    fullName,
+    headline,
+    email,
+    phone,
+    location,
+    links,
+    summary,
+    experience,
+    skills: rawSkills.slice(0, 80),
+    education,
+    certifications,
+    projects,
+    publicationsAndAwards,
+    languages,
+    ongoingCue,
+    detectedSections,
+    rawTextLength: rawText.length,
+  };
+}
+
+function truncateCleanly(
+  value: string,
+  maxLen: number,
+): { text: string; truncated: boolean } {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLen) return { text: trimmed, truncated: false };
+  const slice = trimmed.slice(0, Math.max(0, maxLen - 1));
+  const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(". "));
+  const cut = lastBreak > maxLen * 0.6 ? slice.slice(0, lastBreak) : slice;
+  return { text: `${cut.trimEnd()}…`, truncated: true };
+}
+
+function redactSecretLines(value: string): { text: string; secretStripped: boolean } {
+  if (!value.trim()) return { text: "", secretStripped: false };
+  if (!looksLikeSecretValue(value)) return { text: value, secretStripped: false };
+  const safeLines = value
+    .split("\n")
+    .filter((line) => !looksLikeSecretValue(line))
+    .join("\n")
+    .trim();
+  return { text: safeLines, secretStripped: true };
+}
+
+function formatExperienceForProfile(experience: ParsedCvExperience[]): string {
+  return experience
+    .map((exp) => {
+      const header = [
+        exp.title,
+        exp.company ? `@ ${exp.company}` : "",
+        exp.dateRange ? `(${exp.dateRange})` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const bullets = exp.bullets.slice(0, 6).map((b) => `- ${b}`);
+      return [header, ...bullets].filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function formatNotesFromCv(parsed: ParsedCvStructure): string {
+  const blocks: string[] = [];
+  if (parsed.education.length > 0) {
+    const eduLines = parsed.education.map((e) =>
+      [e.degree, e.institution, e.dateRange].filter(Boolean).join(" — "),
+    );
+    blocks.push(`Education:\n${eduLines.join("\n")}`);
+  }
+  if (parsed.certifications.length > 0) {
+    blocks.push(`Certifications:\n${parsed.certifications.join("; ")}`);
+  }
+  if (parsed.projects.length > 0) {
+    const projLines = parsed.projects
+      .slice(0, 6)
+      .map((p) => (p.description ? `${p.name}: ${p.description}` : p.name));
+    blocks.push(`Notable Projects:\n${projLines.join("\n")}`);
+  }
+  if (parsed.publicationsAndAwards.length > 0) {
+    blocks.push(
+      `Publications & Awards:\n${parsed.publicationsAndAwards.slice(0, 5).join("; ")}`,
+    );
+  }
+  if (parsed.languages.length > 0) {
+    blocks.push(`Languages: ${parsed.languages.join(", ")}`);
+  }
+  return blocks.join("\n\n");
+}
+
+/**
+ * Maps parsed CV structure into Eave's Persistent `UserProfile` fields with
+ * per-field status, diff against existing profile, secret checks, and budget limits.
+ */
+export function buildUserProfileProposalFromCv(
+  extraction: Pick<DocumentExtractionSuccess, "fileName" | "format" | "warnings">,
+  parsed: ParsedCvStructure,
+  existingInput: UserProfile,
+): CvProfileImportProposal {
+  const existing = normalizeUserProfile(existingInput);
+  const warnings: CvExtractionWarning[] = [...extraction.warnings];
+
+  const roleRaw = parsed.headline || parsed.experience[0]?.title || "";
+  const backgroundParts: string[] = [];
+  if (parsed.summary) backgroundParts.push(parsed.summary);
+  if (parsed.experience.length > 0) {
+    backgroundParts.push(formatExperienceForProfile(parsed.experience));
+  }
+  const backgroundRaw = backgroundParts.join("\n\n");
+  const skillsRaw = parsed.skills.join(", ");
+  const ongoingRaw = parsed.ongoingCue;
+  const notesRaw = formatNotesFromCv(parsed);
+
+  const rawByField: Record<CvProfileFieldKey, { value: string; notes: string[] }> = {
+    role: {
+      value: roleRaw,
+      notes: roleRaw ? ["Extracted from CV headline / latest role"] : [],
+    },
+    background: {
+      value: backgroundRaw,
+      notes: [
+        ...(parsed.summary ? ["Includes professional summary"] : []),
+        ...(parsed.experience.length > 0
+          ? [`Includes ${parsed.experience.length} experience ${parsed.experience.length === 1 ? "entry" : "entries"}`]
+          : []),
+      ],
+    },
+    skills: {
+      value: skillsRaw,
+      notes: parsed.skills.length > 0 ? [`${parsed.skills.length} skills extracted`] : [],
+    },
+    ongoingContext: {
+      value: ongoingRaw,
+      notes: ongoingRaw ? ["Inferred from current/present role"] : [],
+    },
+    notes: {
+      value: notesRaw,
+      notes: [
+        ...(parsed.education.length > 0 ? ["Education"] : []),
+        ...(parsed.certifications.length > 0 ? ["Certifications"] : []),
+        ...(parsed.projects.length > 0 ? ["Projects"] : []),
+        ...(parsed.publicationsAndAwards.length > 0 ? ["Publications/Awards"] : []),
+      ],
+    },
+  };
+
+  // Respect combined 12,000-character limit across the five text fields.
+  const fields = {} as Record<CvProfileFieldKey, CvFieldProposal>;
+  let remainingTotal = PROFILE_TOTAL_MAX_CHARS;
+  let extractedCount = 0;
+  let missingCount = 0;
+  let anySecretStripped = false;
+  let anyTruncated = false;
+
+  const budgetOrder: readonly CvProfileFieldKey[] = [
+    "role",
+    "skills",
+    "background",
+    "ongoingContext",
+    "notes",
+  ];
+
+  const prepared: Record<
+    CvProfileFieldKey,
+    { text: string; secretStripped: boolean; truncated: boolean; notes: string[] }
+  > = {
+    role: { text: "", secretStripped: false, truncated: false, notes: [] },
+    background: { text: "", secretStripped: false, truncated: false, notes: [] },
+    skills: { text: "", secretStripped: false, truncated: false, notes: [] },
+    ongoingContext: { text: "", secretStripped: false, truncated: false, notes: [] },
+    notes: { text: "", secretStripped: false, truncated: false, notes: [] },
+  };
+
+  for (const field of budgetOrder) {
+    const source = rawByField[field];
+    const safe = redactSecretLines(source.value);
+    const maxAllowed = Math.min(PROFILE_FIELD_LIMITS[field], Math.max(0, remainingTotal));
+    const fitted = maxAllowed > 0 ? truncateCleanly(safe.text, maxAllowed) : { text: "", truncated: safe.text.length > 0 };
+    remainingTotal = Math.max(0, remainingTotal - fitted.text.length);
+    if (safe.secretStripped) anySecretStripped = true;
+    if (fitted.truncated) anyTruncated = true;
+    prepared[field] = {
+      text: fitted.text,
+      secretStripped: safe.secretStripped,
+      truncated: fitted.truncated,
+      notes: source.notes,
+    };
+  }
+
+  for (const field of CV_PROFILE_FIELD_ORDER) {
+    const item = prepared[field];
+    const currentValue = existing[field];
+    const proposedValue = item.text;
+    let status: CvFieldStatus;
+    if (!proposedValue) {
+      status = "missing";
+      missingCount += 1;
+    } else if (
+      currentValue &&
+      currentValue.trim().toLowerCase() === proposedValue.trim().toLowerCase()
+    ) {
+      status = "unchanged";
+      extractedCount += 1;
+    } else if (currentValue && currentValue.trim().length > 0) {
+      status = "conflict";
+      extractedCount += 1;
+    } else {
+      status = "extracted";
+      extractedCount += 1;
+    }
+
+    fields[field] = {
+      field,
+      label: CV_PROFILE_FIELD_LABELS[field],
+      proposedValue,
+      currentValue,
+      status,
+      accepted: Boolean(proposedValue) && status !== "unchanged",
+      mergeMode: currentValue.trim().length > 0 && field !== "role" ? "merge" : "replace",
+      secretStripped: item.secretStripped,
+      truncatedToFit: item.truncated,
+      sourceNotes: item.notes,
+    };
+  }
+
+  if (anySecretStripped) {
+    warnings.push({
+      code: "secret-stripped",
+      message: "Credential-like tokens found in the document were stripped for safety.",
+    });
+  }
+  if (anyTruncated) {
+    warnings.push({
+      code: "profile-truncated",
+      message: `Long sections were trimmed to fit within the ${PROFILE_TOTAL_MAX_CHARS.toLocaleString()}-character persistent profile limit.`,
+    });
+  }
+
+  return {
+    fileName: extraction.fileName,
+    format: extraction.format,
+    parsed,
+    fields,
+    warnings,
+    extractedCount,
+    missingCount,
+  };
+}
+
+/**
+ * Applies user-reviewed CV field proposals onto an existing `UserProfile` cleanly,
+ * enforcing field limits, total character cap, and secret rejection.
+ */
+export function applyCvProfileProposal(
+  existingInput: UserProfile,
+  fields: Record<CvProfileFieldKey, Pick<CvFieldProposal, "proposedValue" | "accepted" | "mergeMode">>,
+): UserProfile {
+  const base = normalizeUserProfile(existingInput);
+  const next: UserProfile = { ...base };
+
+  for (const key of CV_PROFILE_FIELD_ORDER) {
+    const item = fields[key];
+    if (!item || !item.accepted) continue;
+    const candidate = item.proposedValue.trim();
+    if (!candidate) continue;
+
+    if (item.mergeMode === "merge" && base[key].trim().length > 0) {
+      if (key === "skills") {
+        const existingTokens = base[key]
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const existingLower = new Set(existingTokens.map((s) => s.toLowerCase()));
+        const extraTokens = candidate
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s && !existingLower.has(s.toLowerCase()));
+        next[key] = [...existingTokens, ...extraTokens]
+          .join(", ")
+          .slice(0, PROFILE_FIELD_LIMITS[key]);
+      } else {
+        const sep = key === "role" ? " / " : "\n\n";
+        next[key] = `${base[key].trim()}${sep}${candidate}`.slice(0, PROFILE_FIELD_LIMITS[key]);
+      }
+    } else {
+      next[key] = candidate.slice(0, PROFILE_FIELD_LIMITS[key]);
+    }
+  }
+
+  return normalizeUserProfile(next);
+}

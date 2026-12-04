@@ -18,6 +18,7 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
 } from "./types";
+import type { CvPickAndExtractResponse, DocumentExtractionResult } from "./cvImport";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
 /** The typed surface exposed to the renderer as `window.keet` (via preload). */
@@ -67,6 +68,14 @@ export interface KeetApi {
   };
   hotkeys: {
     onAnswer: (cb: () => void) => () => void;
+  };
+  documents: {
+    pickAndExtract: () => Promise<CvPickAndExtractResponse>;
+    extractBuffer: (req: {
+      fileName: string;
+      data: Uint8Array;
+      mimeType?: string;
+    }) => Promise<DocumentExtractionResult>;
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;

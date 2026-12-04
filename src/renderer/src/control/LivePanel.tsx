@@ -16,6 +16,9 @@ import {
   ChevronDown,
   Copy,
   ICON_STROKE,
+  Loader2,
+  Mic,
+  MicOff,
   RefreshCw,
   Trash2,
   Zap,
@@ -67,27 +70,30 @@ function LiveChannelIndicators({
   const speakingMic = micEnabled && micLevel > 0.014;
   const speakingSys = systemEnabled && systemLevel > 0.014;
   return (
-    <span className="inline-flex items-center gap-2 text-[11.5px] text-ink-muted">
+    <span className="inline-flex items-center gap-2 text-[11.5px] text-ink-muted" aria-live="polite" aria-atomic="true">
       {systemEnabled && (
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1.5" title="System / call audio">
           <span
-            className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 ${
-              speakingSys ? "bg-state-success" : "bg-ink-muted/45"
+            className={`h-2 w-2 rounded-full transition-colors duration-100 flex-shrink-0 ${
+              speakingSys ? "bg-state-success animate-pulse-soft" : "bg-ink-muted/45"
             }`}
             aria-hidden="true"
           />
-          <span>Them</span>
+          <span className="text-[12px] font-medium">{speakingSys ? "Them speaking" : "Them"}</span>
         </span>
       )}
       {micEnabled && (
-        <span className="inline-flex items-center gap-1">
-          <span
-            className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 ${
-              speakingMic ? "bg-state-success" : "bg-ink-muted/45"
-            }`}
-            aria-hidden="true"
-          />
-          <span>You</span>
+        <span className="inline-flex items-center gap-1.5" title="Microphone">
+          <Mic size={13} strokeWidth={1.8} className={`shrink-0 transition-colors duration-100 ${
+            speakingMic ? "text-state-success animate-pulse-soft" : "text-ink-muted"
+          }`} aria-hidden="true" />
+          <span className="text-[12px] font-medium">{speakingMic ? "You speaking" : "You"}</span>
+        </span>
+      )}
+      {!micEnabled && !systemEnabled && (
+        <span className="inline-flex items-center gap-1.5 text-ink-muted">
+          <MicOff size={13} strokeWidth={1.8} aria-hidden="true" />
+          <span className="text-[12px]">No audio sources</span>
         </span>
       )}
     </span>
@@ -119,7 +125,7 @@ export function LivePanel({
   const activeFocusRole = useStore((s) => s.activeFocusRole);
   const activeFocusSource = useStore((s) => s.activeFocusSource);
   const activeProviderLabel = useStore((s) => s.activeProviderLabel);
-  const answerDurationMs = useStore((s) => s.answerDurationMs);
+  const error = useStore((s) => s.error);
   const previousAnswers = useStore((s) => s.previousAnswers);
 
   const [manualInput, setManualInput] = useState("");
@@ -227,11 +233,34 @@ export function LivePanel({
 
   const providerName =
     activeProviderLabel || (settings ? formatProviderLabel(settings) : "");
+
+  // answerMeta for display in right pane header
   const answerMeta = answering
     ? "Writing…"
     : answer && providerName
-      ? `${providerName}${answerDurationMs ? ` · ${(answerDurationMs / 1000).toFixed(1)} s` : ""}`
+      ? providerName
       : "";
+
+  // Determine AI generation state
+  const aiGenerationState = answering
+    ? (answer ? "streaming" : "thinking")
+    : (answer ? "done" : (error ? "failed" : "idle"));
+
+  // Determine session state label
+  const getSessionStateLabel = (): string => {
+    if (sessionState === "active") return listening ? "Live session" : "Session active";
+    if (sessionState === "ended") return "Session ended";
+    return "No session";
+  };
+
+  // Determine transcription state label
+  const getTranscriptionStateLabel = (): {label: string; tone: "success" | "accent" | "warning"} => {
+    if (listening && transcribing) return { label: "Transcribing…", tone: "accent" };
+    if (listening && !transcribing) return { label: "Listening", tone: "success" };
+    return { label: "Idle", tone: "success" };
+  };
+
+  const transcriptionState = getTranscriptionStateLabel();
 
   return (
     <div className="flex h-full flex-col bg-bg-app">
@@ -248,13 +277,52 @@ export function LivePanel({
           <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-3.5">
             <div className="flex items-center gap-2">
               <h2 className="text-[12px] font-medium text-ink-muted">Conversation</h2>
-              {sessionState === "active" && (
-                <span className="rounded-full bg-bg-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
-                  {listening ? "Live session" : "Session active"}
+
+              {/* Session state pill */}
+              {sessionState !== "idle" && (
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  listening
+                    ? "bg-state-success-soft text-state-success"
+                    : sessionState === "active"
+                      ? "bg-accent-tint text-accent-text"
+                      : "bg-bg-subtle text-ink-secondary"
+                }`}>
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    listening ? "bg-state-success animate-pulse-soft" :
+                    sessionState === "active" ? "bg-accent-text" : "bg-ink-muted"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{getSessionStateLabel()}</span>
                 </span>
               )}
+
+              {/* Transcription state indicator */}
+              {listening && (
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  transcriptionState.tone === "accent"
+                    ? "bg-accent-tint text-accent-text"
+                    : "bg-state-success-soft text-state-success"
+                }`}>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      transcriptionState.tone === "accent"
+                        ? "bg-accent-text animate-pulse-soft"
+                        : "bg-state-success"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{transcriptionState.label}</span>
+                </span>
+              )}
+
+              {/* Rolling summary status */}
               {sessionState === "active" && rollingSummaryStatus === "updating" && (
-                <span className="text-[10.5px] text-ink-muted">Maintaining context…</span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                  <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+                  <span>Maintaining context…</span>
+                </span>
               )}
               {sessionState === "active" &&
                 (rollingSummaryStatus === "updated" ||
@@ -264,21 +332,28 @@ export function LivePanel({
                     onClick={() =>
                       setSummaryOpenSessionId(summaryOpen ? null : sessionId)
                     }
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${FOCUS_RING} ${
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${FOCUS_RING} ${
                       rollingSummaryStatus === "unavailable"
                         ? "bg-state-warning/15 text-state-warning"
-                        : "bg-bg-subtle text-ink-secondary hover:text-ink-primary"
+                        : "bg-accent-tint text-accent-text hover:bg-accent-soft"
                     }`}
                   >
-                    {rollingSummaryStatus === "unavailable"
-                      ? "Summary unavailable"
-                      : "Context summarized"}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        rollingSummaryStatus === "unavailable" ? "bg-state-warning" : "bg-accent-text"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{rollingSummaryStatus === "unavailable" ? "Summary unavailable" : "Context summarized"}</span>
                   </button>
                 )}
               {sessionState === "active" &&
                 rollingSummaryStatus === "unavailable" &&
                 !rollingSummary && (
-                  <span className="text-[10.5px] text-state-warning">Summary unavailable</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-state-warning/15 px-2 py-0.5 text-[11px] font-medium text-state-warning">
+                    <span className="h-1.5 w-1.5 rounded-full bg-state-warning" aria-hidden="true" />
+                    <span>Summary unavailable</span>
+                  </span>
                 )}
             </div>
             <div className="flex items-center gap-1">
@@ -513,6 +588,43 @@ export function LivePanel({
                   Latest
                 </span>
               )}
+
+              {/* AI Generation State Indicator */}
+              {(() => {
+                if (aiGenerationState === "thinking") {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-text" aria-live="polite">
+                      <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+                      <span>Thinking…</span>
+                    </span>
+                  );
+                }
+                if (aiGenerationState === "streaming") {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-text" aria-live="polite">
+                      <span className="h-1.5 w-1.5 rounded-full bg-accent-text animate-pulse-soft" aria-hidden="true" />
+                      <span>Generating…</span>
+                    </span>
+                  );
+                }
+                if (aiGenerationState === "failed") {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-state-error/15 px-2 py-0.5 text-[11px] font-medium text-state-error" aria-live="assertive">
+                      <span className="h-1.5 w-1.5 rounded-full bg-state-error" aria-hidden="true" />
+                      <span>Failed</span>
+                    </span>
+                  );
+                }
+                if (aiGenerationState === "done") {
+                  return null;
+                }
+                return (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted" aria-live="polite">
+                    <span className="h-1.5 w-1.5 rounded-full bg-ink-muted" aria-hidden="true" />
+                    <span>Ready</span>
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-2.5" aria-live="polite">
@@ -652,9 +764,67 @@ export function LivePanel({
               <div className="mx-auto flex h-full w-full max-w-[436px] flex-col justify-center pb-8">
                 <EmptyState
                   icon={<EaveMark size={20} />}
-                  title="Ask, or start listening"
-                  description="Answers appear here as the conversation unfolds."
+                  title={sessionState === "active" ? (listening ? "Live session in progress" : "Session active") : "Ask, or start listening"}
+                  description={sessionState === "active"
+                    ? (listening
+                        ? "Transcript and answers will appear here as the conversation unfolds."
+                        : "Start listening or ask a question to begin.")
+                    : "Answers appear here as the conversation unfolds."}
                 >
+                  {/* Status indicators when no answer yet */}
+                  <div className="mt-4 space-y-3">
+                    {/* Session state indicator */}
+                    <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-medium ${
+                      sessionState === "active"
+                        ? (listening ? "bg-state-success-soft text-state-success" : "bg-accent-tint text-accent-text")
+                        : "bg-bg-subtle text-ink-secondary"
+                    }`}>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          sessionState === "active"
+                            ? (listening ? "bg-state-success animate-pulse-soft" : "bg-accent-text")
+                            : "bg-ink-muted"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{getSessionStateLabel()}</span>
+                    </div>
+
+                    {/* AI readiness indicator */}
+                    <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-medium ${
+                      readiness.ready
+                        ? "bg-state-success-soft text-state-success"
+                        : "bg-state-warning-soft text-state-warning"
+                    }`}>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          readiness.ready ? "bg-state-success" : "bg-state-warning"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{readiness.ready ? "AI provider connected" : readiness.reason}</span>
+                    </div>
+
+                    {/* Audio sources indicator */}
+                    <div className="inline-flex items-center gap-2 rounded-full bg-bg-subtle px-3 py-1.5 text-[12px] font-medium text-ink-secondary">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          settings?.capture.micEnabled ? "bg-state-success" : "bg-ink-muted"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>Mic: {settings?.capture.micEnabled ? "Enabled" : "Disabled"}</span>
+                      <span className="w-px h-4 bg-line mx-1" aria-hidden="true" />
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          settings?.capture.systemEnabled ? "bg-state-success" : "bg-ink-muted"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>Call: {settings?.capture.systemEnabled ? "Enabled" : "Disabled"}</span>
+                    </div>
+                  </div>
+
                   <div className="mt-4 space-y-2">
                     {EXAMPLE_QUESTIONS.map((q) => (
                       <button

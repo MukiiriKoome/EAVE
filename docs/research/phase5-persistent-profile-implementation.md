@@ -133,3 +133,21 @@ Verified clean execution after final edits (`npm run typecheck`, `npm run lint`,
 
 - Automated tests execute in Node with mocked transports and store harnesses rather than launching live Electron windows with disk I/O (`app.getPath("userData")`) or live provider HTTP streams.
 - Interactive end-to-end verification in the running Electron app (`Settings -> Context & profile`, saving/clearing persistent profile across app restarts, overlay IPC inspection confirming empty profile in overlay window, and live provider answer formatting across modes) still warrants a manual smoke pass.
+
+---
+
+## 11. Stage 3 Addition: Local CV / Resume Import (`src/main/documents/*`, `src/shared/cvImport.ts`)
+
+Stage 3 adds an **Import CV / Resume** workflow inside **Settings -> Context -> Persistent Profile**:
+
+- **Supported Formats:** Text-based **PDF (`.pdf`)**, Microsoft Word **DOCX (`.docx`)**, and plain text **TXT (`.txt`)** via both drag-and-drop and the native file picker (max 10 MB per document, 150,000 extracted characters).
+- **Local-First Privacy Guarantees:**
+  - All file reading, ZIP/XML unpacking, PDF stream inflation/CMap decoding, section extraction, and field mapping run locally inside Electron's main process (`src/main/documents/extractDocument.ts`).
+  - Document contents are never uploaded to external AI providers during Persistent Profile import, never written to diagnostics or logs, and never exposed to the stealth floating overlay (`IPC.cvPickAndExtract` and `IPC.cvExtractBuffer` restrict callers strictly to `["control"]`).
+  - Credential patterns detected by `looksLikeSecretValue()` are stripped with explicit warnings, and nothing is written to `UserProfile` until the user explicitly confirms inside the review modal (`CvImportModal.tsx`).
+- **Review & Merge Behaviour:**
+  - Maps detected headline/latest role, summary + work experience, skills, current-role context, and additional credentials (education, certifications, projects, publications/awards, languages) into `UserProfile` within the 12,000-character persistent profile budget.
+  - Highlights extracted vs. missing vs. conflicting fields against the currently saved profile, lets users edit, accept/skip, or choose **Append / Merge** vs. **Replace** per field, and preserves existing profile state unchanged on Cancel.
+- **Extraction Limitations:**
+  - Encrypted / password-protected PDFs are rejected clearly (`encrypted-pdf`).
+  - Scanned or image-only PDFs with little or no selectable text are flagged (`isLikelyScanned` / `no-extractable-text`) without OCR rather than silently failing or uploading files to a cloud OCR service.

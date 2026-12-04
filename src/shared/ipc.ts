@@ -49,6 +49,10 @@ export const IPC = {
   // global hotkeys (main -> control renderer)
   hotkeyAnswer: "hotkey:answer",
 
+  // document / CV extraction (control window only)
+  cvPickAndExtract: "cv:pick-and-extract",
+  cvExtractBuffer: "cv:extract-buffer",
+
   // app
   appGetPlatform: "app:get-platform",
   appGetPrivacyStatus: "app:get-privacy-status",

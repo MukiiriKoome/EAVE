@@ -1,4 +1,7 @@
+import { readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import {
+  dialog,
   ipcMain,
   shell,
   app,
@@ -6,6 +9,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
+import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { sanitizeErrorText } from "@shared/feedback";
 import {
@@ -14,12 +18,14 @@ import {
   sanitizeSettingsPatch,
   validateBenchmarkRequest,
   validateBooleanArg,
+  validateCvBufferPayload,
   validateLlmRequest,
   validateOverlaySyncPayload,
   validateRollingSummaryRequest,
   validateSessionGeneration,
   validateSttRequest,
 } from "@shared/ipcValidation";
+import { extractResumeDocument } from "./documents/extractDocument";
 import type { ApiKeyProvider } from "@shared/types";
 import {
   getOverlayRendererSettings,
@@ -520,6 +526,86 @@ export function registerIpc(): void {
     if (!isTrustedSender(e, ["overlay", "control"])) return;
     const control = getControlWindow();
     if (control && !control.isDestroyed()) control.webContents.send(IPC.hotkeyAnswer);
+  });
+
+  // ---- documents / CV extraction (control window ONLY — never exposed to overlay) ----
+  ipcMain.handle(IPC.cvPickAndExtract, async (e) => {
+    assertTrustedSender(e, ["control"]);
+    const control = getControlWindow();
+    const pickerOpts = {
+      title: "Import CV or Resume",
+      properties: ["openFile" as const],
+      filters: [
+        { name: "CV / Resume Documents", extensions: ["pdf", "docx", "txt"] },
+        { name: "PDF Documents", extensions: ["pdf"] },
+        { name: "Word Documents", extensions: ["docx"] },
+        { name: "Plain Text", extensions: ["txt"] },
+      ],
+    };
+    const picked = control
+      ? await dialog.showOpenDialog(control, pickerOpts)
+      : await dialog.showOpenDialog(pickerOpts);
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { cancelled: true };
+    }
+    const filePath = picked.filePaths[0];
+    const fileName = basename(filePath);
+    try {
+      const stats = statSync(filePath);
+      if (stats.size > MAX_CV_FILE_BYTES) {
+        const limitMb = Math.round(MAX_CV_FILE_BYTES / (1024 * 1024));
+        return {
+          cancelled: false,
+          fileName,
+          result: {
+            ok: false,
+            fileName,
+            format: "unknown",
+            errorCode: "file-too-large",
+            message: `"${fileName}" exceeds the ${limitMb} MB local import limit.`,
+          },
+        };
+      }
+      const buffer = readFileSync(filePath);
+      const result = await extractResumeDocument({ fileName, buffer });
+      return { cancelled: false, fileName, result };
+    } catch (err) {
+      return {
+        cancelled: false,
+        fileName,
+        result: {
+          ok: false,
+          fileName,
+          format: "unknown",
+          errorCode: "extraction-failed",
+          message: sanitizeErrorText(err) || `Could not read "${fileName}".`,
+        },
+      };
+    }
+  });
+
+  ipcMain.handle(IPC.cvExtractBuffer, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    try {
+      const valid = validateCvBufferPayload(raw);
+      return await extractResumeDocument({
+        fileName: valid.fileName,
+        buffer: valid.data,
+        mimeType: valid.mimeType,
+      });
+    } catch (err) {
+      const safeName =
+        typeof raw === "object" && raw !== null && typeof (raw as { fileName?: unknown }).fileName === "string"
+          ? basename((raw as { fileName: string }).fileName) || "resume"
+          : "resume";
+      return {
+        ok: false,
+        fileName: safeName,
+        format: "unknown",
+        errorCode: "extraction-failed",
+        message: sanitizeErrorText(err) || "Could not inspect the selected document.",
+      };
+    }
   });
 
   // ---- app ----

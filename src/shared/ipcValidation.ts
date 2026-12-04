@@ -953,3 +953,46 @@ export function buildContentSecurityPolicy(isDev: boolean, devOrigin?: string): 
     "frame-ancestors 'none'",
   ].join("; ");
 }
+
+export interface ValidatedCvBufferPayload {
+  fileName: string;
+  data: Uint8Array;
+  mimeType?: string;
+}
+
+/** Validates drag-and-drop / buffer CV extraction IPC payloads. */
+export function validateCvBufferPayload(input: unknown): ValidatedCvBufferPayload {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid document payload.");
+  }
+  const rawName = typeof input.fileName === "string" ? input.fileName.trim() : "";
+  const safeName = rawName.split(/[/\\]/).pop()?.trim() ?? "";
+  if (!safeName || safeName.length > 260) {
+    throw new Error("Invalid document filename.");
+  }
+
+  let data: Uint8Array;
+  if (input.data instanceof Uint8Array) {
+    data = input.data;
+  } else if (input.data instanceof ArrayBuffer) {
+    data = new Uint8Array(input.data);
+  } else if (ArrayBuffer.isView(input.data)) {
+    data = new Uint8Array(input.data.buffer, input.data.byteOffset, input.data.byteLength);
+  } else {
+    throw new Error("Invalid document byte buffer.");
+  }
+
+  if (data.byteLength === 0) {
+    throw new Error("The selected document is empty.");
+  }
+  if (data.byteLength > 10 * 1024 * 1024) {
+    throw new Error("Document exceeds the 10 MB local import limit.");
+  }
+
+  const mimeType =
+    typeof input.mimeType === "string" && input.mimeType.length <= 160
+      ? input.mimeType.trim()
+      : undefined;
+
+  return { fileName: safeName, data, mimeType };
+}
