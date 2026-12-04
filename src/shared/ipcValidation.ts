@@ -896,6 +896,74 @@ export function isAllowedExternalUrl(rawUrl: unknown): boolean {
   }
 }
 
+export interface AppNavigationOptions {
+  isDev: boolean;
+  devOrigin?: string;
+  /** Normalized `file://` URL prefix of the bundled renderer dir, e.g. `file:///.../out/renderer/`. */
+  allowedFileRoot?: string;
+}
+
+/**
+ * Validates in-window top-level navigation targets so `controlWindow` and
+ * `overlayWindow` cannot navigate to external web origins, arbitrary local
+ * files, or `javascript:`/`data:` URLs.
+ */
+export function isAllowedAppNavigationUrl(rawUrl: unknown, opts: AppNavigationOptions): boolean {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    if (!opts.isDev || !opts.devOrigin) return false;
+    try {
+      const devUrl = new URL(opts.devOrigin);
+      if (devUrl.protocol !== "http:" && devUrl.protocol !== "https:") return false;
+      return parsed.origin === devUrl.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  if (parsed.protocol === "file:") {
+    if (!opts.allowedFileRoot) return false;
+    let normalizedRoot: string;
+    try {
+      const rootUrl = new URL(opts.allowedFileRoot);
+      if (rootUrl.protocol !== "file:") return false;
+      normalizedRoot = rootUrl.href.endsWith("/") ? rootUrl.href : `${rootUrl.href}/`;
+    } catch {
+      return false;
+    }
+    // Reject encoded traversal before/after URL resolution.
+    if (/(?:^|\/)\.\.(?:\/|$)/i.test(decodeURIComponent(parsed.pathname))) {
+      return false;
+    }
+    const cleanFileUrl = new URL(parsed.href);
+    cleanFileUrl.search = "";
+    cleanFileUrl.hash = "";
+    const baseHref = cleanFileUrl.href;
+    if (!baseHref.startsWith(normalizedRoot)) return false;
+    return (
+      parsed.pathname.endsWith("/control.html") ||
+      parsed.pathname.endsWith("/overlay.html") ||
+      parsed.pathname.endsWith("/index.html")
+    );
+  }
+
+  return false;
+}
+
 /**
  * Builds an Electron renderer Content-Security-Policy header value.
  * Production mode omits `'unsafe-eval'` while allowing `'wasm-unsafe-eval'`, `blob:`

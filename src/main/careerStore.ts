@@ -19,6 +19,7 @@ import {
 } from "../shared/career";
 import { IPC } from "../shared/ipc";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
+import { safeSendToWebContents } from "./safeIpc";
 
 let cache: CareerProfile | null = null;
 let overridePathForTests: string | null = null;
@@ -71,14 +72,23 @@ function tryReadCareerJson(filePath: string): Record<string, unknown> | null {
 function persistCareerProfile(profile: CareerProfile): void {
   const target = getCareerFilePath();
   if (existsSync(target)) {
-    try {
-      copyFileSync(target, `${target}.bak`);
-    } catch {
-      // Best-effort backup prior to atomic swap.
+    // Only refresh `.bak` if primary parses as a valid plain object so a corrupt primary never clobbers the last good backup.
+    if (tryReadCareerJson(target)) {
+      try {
+        copyFileSync(target, `${target}.bak`);
+        chmodSync(`${target}.bak`, 0o600);
+      } catch {
+        // Best-effort backup prior to atomic swap.
+      }
     }
   }
   const tmp = `${target}.tmp`;
   writeFileSync(tmp, JSON.stringify(profile, null, 2), { encoding: "utf-8", mode: 0o600 });
+  try {
+    chmodSync(tmp, 0o600);
+  } catch {
+    // Non-POSIX filesystems ignore POSIX mode bits.
+  }
   renameSync(tmp, target);
   try {
     chmodSync(target, 0o600);
@@ -91,7 +101,7 @@ function broadcastCareerToControl(profile: CareerProfile): void {
   try {
     const control = resolveControlWindow?.();
     if (control && !control.isDestroyed()) {
-      control.webContents.send(IPC.careerChanged, profile);
+      safeSendToWebContents(control.webContents, IPC.careerChanged, profile);
     }
   } catch {
     // Ignore broadcast when running outside Electron main window lifecycle (e.g., tests).
@@ -103,6 +113,14 @@ export function getCareerProfile(): CareerProfile {
   if (cache) return cache;
   const target = getCareerFilePath();
   const primary = tryReadCareerJson(target);
+  if (!primary && existsSync(target)) {
+    try {
+      copyFileSync(target, `${target}.corrupt`);
+      chmodSync(`${target}.corrupt`, 0o600);
+    } catch {
+      // Best-effort snapshot of corrupt primary file.
+    }
+  }
   const raw = primary ?? tryReadCareerJson(`${target}.bak`);
 
   if (!raw) {

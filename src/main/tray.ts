@@ -2,6 +2,7 @@ import { Menu, Tray, app, nativeTheme } from "electron";
 import { APP_NAME } from "@shared/branding";
 import { IPC } from "@shared/ipc";
 import { getTrayIconImage } from "./appIcon";
+import { safeSendToWebContents } from "./safeIpc";
 import {
   getControlWindow,
   showControlWindow,
@@ -43,7 +44,7 @@ export function createTray(): Tray {
     },
     {
       label: "Answer Now",
-      click: () => getControlWindow()?.webContents.send(IPC.hotkeyAnswer),
+      click: () => safeSendToWebContents(getControlWindow()?.webContents, IPC.hotkeyAnswer),
     },
     { type: "separator" },
     {

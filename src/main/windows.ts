@@ -1,8 +1,10 @@
 import { app, BrowserWindow, screen, shell } from "electron";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { APP_NAME } from "@shared/branding";
 import { sanitizeErrorText } from "@shared/feedback";
 import { IPC, type AppWindowEvent } from "@shared/ipc";
+import { isAllowedAppNavigationUrl, isAllowedExternalUrl } from "@shared/ipcValidation";
 import {
   clampOverlayBounds,
   clampWindowBounds,
@@ -20,6 +22,7 @@ import {
 import type { PrivacyRuntimeStatus, ShortcutRegistrationStatus } from "@shared/types";
 import { getAppIconPath } from "./appIcon";
 import { getPlatformInfo } from "./platform";
+import { safeSendToWebContents } from "./safeIpc";
 import { getSettings, saveSettings } from "./settings";
 
 const CONTROL_MIN_WIDTH = 760;
@@ -37,6 +40,42 @@ let shortcutStatuses: ShortcutRegistrationStatus[] = [];
 
 const preload = join(__dirname, "../preload/index.js");
 const isDev = !!process.env.ELECTRON_RENDERER_URL;
+const rawRendererRoot = pathToFileURL(join(__dirname, "../renderer")).href;
+const ALLOWED_RENDERER_FILE_ROOT = rawRendererRoot.endsWith("/")
+  ? rawRendererRoot
+  : `${rawRendererRoot}/`;
+
+function getDevOrigin(): string | undefined {
+  if (!isDev || !process.env.ELECTRON_RENDERER_URL) return undefined;
+  try {
+    return new URL(process.env.ELECTRON_RENDERER_URL).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function attachWindowNavigationGuards(win: BrowserWindow): void {
+  // Open validated HTTP/HTTPS external URLs in the OS browser, never inside Electron.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  // Prevent top-level navigation away from Eave's bundled or dev renderer pages.
+  win.webContents.on("will-navigate", (event, url) => {
+    if (
+      !isAllowedAppNavigationUrl(url, {
+        isDev,
+        devOrigin: getDevOrigin(),
+        allowedFileRoot: ALLOWED_RENDERER_FILE_ROOT,
+      })
+    ) {
+      event.preventDefault();
+    }
+  });
+}
 
 function loadRoute(win: BrowserWindow, htmlFile: string): void {
   if (isDev) {
@@ -95,7 +134,7 @@ export function broadcastPrivacyStatus(): void {
   const status = getPrivacyRuntimeStatus();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
-      win.webContents.send(IPC.appPrivacyStatusChanged, status);
+      safeSendToWebContents(win.webContents, IPC.appPrivacyStatusChanged, status);
     }
   }
 }
@@ -180,20 +219,23 @@ export function setOverlayVisibleOnAllWorkspaces(enabled: boolean): void {
 }
 
 export function createControlWindow(): BrowserWindow {
+  const appIconPath = getAppIconPath();
   controlWindow = new BrowserWindow({
     width: 1120,
     height: 760,
     minWidth: CONTROL_MIN_WIDTH,
     minHeight: CONTROL_MIN_HEIGHT,
     title: APP_NAME,
-    icon: getAppIconPath(),
+    ...(appIconPath ? { icon: appIconPath } : {}),
     backgroundColor: "#101218",
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload,
       contextIsolation: true,
-      sandbox: false,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
       // Keep audio capture, VAD, and local Whisper running smoothly when the user
       // chooses to hide or minimize the main window during a live call.
       backgroundThrottling: false,
@@ -239,11 +281,7 @@ export function createControlWindow(): BrowserWindow {
     }
   });
 
-  // Open target=_blank / window.open links in the OS browser, never in-app.
-  controlWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: "deny" };
-  });
+  attachWindowNavigationGuards(controlWindow);
 
   loadRoute(controlWindow, "control.html");
   return controlWindow;
@@ -297,6 +335,7 @@ export function createOverlayWindow(): BrowserWindow {
   // frameless transparent windows, so keep the overlay focusable on Linux.
   const canUseNonFocusable = process.platform !== "linux";
 
+  const appIconPath = getAppIconPath();
   overlayWindow = new BrowserWindow({
     width: initialBounds.width,
     height: initialBounds.height,
@@ -305,7 +344,7 @@ export function createOverlayWindow(): BrowserWindow {
     x: initialBounds.x,
     y: initialBounds.y,
     title: APP_NAME,
-    icon: getAppIconPath(),
+    ...(appIconPath ? { icon: appIconPath } : {}),
     frame: false,
     transparent: true,
     resizable: true,
@@ -327,7 +366,9 @@ export function createOverlayWindow(): BrowserWindow {
     webPreferences: {
       preload,
       contextIsolation: true,
-      sandbox: false,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
     },
   });
 
@@ -380,6 +421,8 @@ export function createOverlayWindow(): BrowserWindow {
     overlayProtectionError = null;
     broadcastPrivacyStatus();
   });
+
+  attachWindowNavigationGuards(overlayWindow);
 
   loadRoute(overlayWindow, "overlay.html");
   return overlayWindow;
@@ -481,7 +524,7 @@ export function applyHideFromDock(hidden: boolean): void {
 
 function emitWindowEvent(event: AppWindowEvent): void {
   if (controlWindow && !controlWindow.isDestroyed()) {
-    controlWindow.webContents.send(IPC.appWindowEvent, event);
+    safeSendToWebContents(controlWindow.webContents, IPC.appWindowEvent, event);
   }
 }
 

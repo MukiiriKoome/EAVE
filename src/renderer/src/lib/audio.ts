@@ -94,6 +94,7 @@ export class AudioProbe {
   private processor: ScriptProcessorNode | null = null;
   private sink: GainNode | null = null;
   private trackRef: MediaStreamTrack | null = null;
+  private startSeq = 0;
 
   async start(
     kind: "microphone" | "system",
@@ -104,12 +105,21 @@ export class AudioProbe {
     },
   ): Promise<{ label: string }> {
     this.stop();
+    const seq = ++this.startSeq;
 
     try {
       const stream =
         kind === "microphone"
           ? await openMicrophoneStream(opts.micDeviceId)
           : await openSystemAudioStream();
+
+      if (seq !== this.startSeq) {
+        stream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+        return { label: "" };
+      }
 
       this.stream = stream;
       const track = stream.getAudioTracks()[0];
@@ -123,6 +133,9 @@ export class AudioProbe {
 
       this.ctx = new AudioContext();
       if (this.ctx.state === "suspended") await this.ctx.resume();
+      if (seq !== this.startSeq || !this.ctx) {
+        return { label: "" };
+      }
 
       this.source = this.ctx.createMediaStreamSource(stream);
       this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
@@ -150,6 +163,7 @@ export class AudioProbe {
   }
 
   stop(): void {
+    this.startSeq += 1;
     try {
       if (this.processor) this.processor.onaudioprocess = null;
       this.source?.disconnect();
@@ -186,6 +200,7 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private channels: Channel[] = [];
   private stopping = false;
+  private startSeq = 0;
   private onDeviceChange: (() => void) | null = null;
 
   constructor(private opts: AudioEngineOptions) {}
@@ -201,7 +216,15 @@ export class AudioEngine {
 
   async start(): Promise<void> {
     this.stop();
+    const seq = ++this.startSeq;
     this.stopping = false;
+
+    const releaseStream = (stream: MediaStream): void => {
+      stream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+    };
 
     try {
       const ctx = new AudioContext();
@@ -215,11 +238,16 @@ export class AudioEngine {
       if (ctx.state === "suspended") {
         await ctx.resume();
       }
+      if (this.stopping || seq !== this.startSeq) return;
       const rate = ctx.sampleRate;
 
       if (this.opts.micEnabled) {
         try {
           const mic = await openMicrophoneStream(this.opts.micDeviceId);
+          if (this.stopping || seq !== this.startSeq) {
+            releaseStream(mic);
+            return;
+          }
           const ch = this.addChannel("you", mic, rate);
           const tracks = mic.getAudioTracks();
           if (ch && tracks.length > 0) {
@@ -227,15 +255,22 @@ export class AudioEngine {
             tracks[0].onended = () => this.notifyDisconnect("you", ch);
           }
         } catch (err) {
+          if (this.stopping || seq !== this.startSeq) return;
           const fb = formatAudioFeedback(classifyAudioError("microphone", err));
           this.opts.onFeedback?.(fb);
           this.opts.onError?.(fb.message);
         }
       }
 
+      if (this.stopping || seq !== this.startSeq) return;
+
       if (this.opts.systemEnabled) {
         try {
           const audioOnly = await openSystemAudioStream();
+          if (this.stopping || seq !== this.startSeq) {
+            releaseStream(audioOnly);
+            return;
+          }
           const ch = this.addChannel("them", audioOnly, rate);
           const tracks = audioOnly.getAudioTracks();
           if (ch && tracks.length > 0) {
@@ -243,11 +278,14 @@ export class AudioEngine {
             tracks[0].onended = () => this.notifyDisconnect("them", ch);
           }
         } catch (err) {
+          if (this.stopping || seq !== this.startSeq) return;
           const fb = formatAudioFeedback(classifyAudioError("system", err));
           this.opts.onFeedback?.(fb);
           this.opts.onError?.(fb.message);
         }
       }
+
+      if (this.stopping || seq !== this.startSeq) return;
 
       if (this.channels.length === 0) {
         const fb = formatAudioFeedback("no-audio-sources");
@@ -337,6 +375,7 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.startSeq += 1;
     this.stopping = true;
     if (
       this.onDeviceChange &&

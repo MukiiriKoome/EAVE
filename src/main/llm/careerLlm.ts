@@ -184,7 +184,7 @@ export async function runCareerWorkflowWithTransport(opts: {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, Math.max(1_000, timeoutMs));
+  }, Math.max(10, timeoutMs));
 
   try {
     const res = await transport(
@@ -204,6 +204,20 @@ export async function runCareerWorkflowWithTransport(opts: {
         errorCode: "cancelled",
         errorCategory: "cancelled",
         message: "Superseded or cancelled before completion.",
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    if (timedOut) {
+      return {
+        ok: false,
+        requestId: request.requestId,
+        workflowId: request.workflowId,
+        provider,
+        model,
+        errorCode: "timeout",
+        errorCategory: "timeout",
+        message: "The career workflow timed out before finishing. Try again or switch to a faster model.",
         durationMs: Date.now() - startedAt,
       };
     }

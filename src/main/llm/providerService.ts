@@ -100,8 +100,8 @@ export function resolveOpenAiCompatibleTarget(
     }
     return {
       baseURL: rawUrl.replace(/\/$/, ""),
-      apiKey:
-        (settings.apiKeys["openai-compatible"] || settings.apiKeys.openai || "").trim() || "none",
+      // Never fall back to settings.apiKeys.openai for custom endpoints so OpenAI credentials cannot leak to third-party servers.
+      apiKey: (settings.apiKeys["openai-compatible"] || "").trim() || "none",
     };
   }
   return {

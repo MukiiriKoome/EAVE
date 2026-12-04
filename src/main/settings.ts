@@ -1,5 +1,6 @@
 import { app, BrowserWindow, safeStorage } from "electron";
 import {
+  chmodSync,
   copyFileSync,
   readFileSync,
   writeFileSync,
@@ -28,6 +29,7 @@ import {
   stripProfileForOverlay,
 } from "@shared/profile";
 import { getPlatformInfo } from "./platform";
+import { safeSendToWebContents } from "./safeIpc";
 
 const API_KEY_PROVIDERS: ApiKeyProvider[] = [
   "anthropic",
@@ -203,8 +205,18 @@ function persist(settings: Settings): void {
       }
     }
     const tmp = `${target}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8");
+    writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf-8", mode: 0o600 });
+    try {
+      chmodSync(tmp, 0o600);
+    } catch {
+      // Non-POSIX filesystems ignore POSIX mode bits.
+    }
     renameSync(tmp, target);
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      // Non-POSIX filesystems ignore POSIX mode bits.
+    }
   } catch (err) {
     console.error("Failed to persist settings:", err instanceof Error ? err.message : String(err));
     throw new Error(
@@ -239,7 +251,8 @@ function broadcast(settings: Settings): void {
   const overlayWin = resolveOverlayWindow?.();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
-      win.webContents.send(
+      safeSendToWebContents(
+        win.webContents,
         IPC.settingsChanged,
         overlayWin && win === overlayWin ? safeOverlay : safe,
       );

@@ -7,11 +7,12 @@ export async function transcribeUtterance(
   settings: RendererSettings,
   _speaker: Speaker,
   samples16k: Float32Array,
+  signal?: AbortSignal,
 ): Promise<string> {
   const { provider, model, language } = settings.stt;
 
   if (provider === "local-whisper") {
-    return localWhisperTranscribe(samples16k, model || "Xenova/whisper-base", language);
+    return localWhisperTranscribe(samples16k, model || "Xenova/whisper-base", language, signal);
   }
 
   if (provider === "openai" || provider === "groq") {

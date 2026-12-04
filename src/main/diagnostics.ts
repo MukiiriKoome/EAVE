@@ -1,5 +1,5 @@
 import { app } from "electron";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   appendRequestMetric,
@@ -25,6 +25,7 @@ import type {
   Settings,
   TestConnectionResult,
 } from "@shared/types";
+import { safeSendToWebContents } from "./safeIpc";
 import { getControlWindow } from "./windows";
 
 interface PersistedDiagnostics {
@@ -88,8 +89,18 @@ function persistStore(state: PersistedDiagnostics): void {
   try {
     const target = diagnosticsPath();
     const tmp = `${target}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
+    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
+    try {
+      chmodSync(tmp, 0o600);
+    } catch {
+      // Non-POSIX filesystems ignore POSIX mode bits.
+    }
     renameSync(tmp, target);
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      // Non-POSIX filesystems ignore POSIX mode bits.
+    }
   } catch (err) {
     console.warn("[diagnostics] failed to persist metrics:", err instanceof Error ? err.message : String(err));
   }
@@ -126,7 +137,7 @@ export function getDiagnosticsSnapshot(settings: Settings): DiagnosticsSnapshot 
 export function broadcastDiagnostics(settings: Settings): void {
   const control = getControlWindow();
   if (!control || control.isDestroyed()) return;
-  control.webContents.send(IPC.diagnosticsUpdated, getDiagnosticsSnapshot(settings));
+  safeSendToWebContents(control.webContents, IPC.diagnosticsUpdated, getDiagnosticsSnapshot(settings));
 }
 
 export function markProviderRequestStart(provider: LlmProviderId, settings: Settings): void {

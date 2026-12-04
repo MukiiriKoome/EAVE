@@ -37,6 +37,7 @@ import {
   saveCareerProfile,
 } from "./careerStore";
 import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
+import { safeSendToWebContents } from "./safeIpc";
 import type { ApiKeyProvider } from "@shared/types";
 import {
   getOverlayRendererSettings,
@@ -362,18 +363,20 @@ export function registerIpc(): void {
         validReq,
         (delta) => {
           if (isSessionValid()) {
-            sender.send(IPC.llmToken, { requestId: validReq.requestId, delta });
+            safeSendToWebContents(sender, IPC.llmToken, { requestId: validReq.requestId, delta });
           }
         },
         controller.signal,
         isSessionValid,
       );
-      if (isSessionValid()) sender.send(IPC.llmEnd, { requestId: validReq.requestId });
+      if (isSessionValid()) {
+        safeSendToWebContents(sender, IPC.llmEnd, { requestId: validReq.requestId });
+      }
     } catch (err) {
       const message = sanitizeErrorText(err);
       const suppressed = controller.signal.aborted || !isSessionValid();
       if (!sender.isDestroyed()) {
-        sender.send(IPC.llmEnd, {
+        safeSendToWebContents(sender, IPC.llmEnd, {
           requestId: validReq.requestId,
           error: suppressed ? undefined : message,
         });
@@ -533,20 +536,24 @@ export function registerIpc(): void {
     }
     lastOverlayPayload = valid;
     const overlay = getOverlayWindow();
-    if (overlay && !overlay.isDestroyed()) overlay.webContents.send(IPC.overlaySync, valid);
+    if (overlay && !overlay.isDestroyed()) {
+      safeSendToWebContents(overlay.webContents, IPC.overlaySync, valid);
+    }
   });
 
   ipcMain.on(IPC.overlayRequestSync, (e) => {
     if (!isTrustedSender(e, ["overlay", "control"])) return;
     if (lastOverlayPayload && !e.sender.isDestroyed()) {
-      e.sender.send(IPC.overlaySync, lastOverlayPayload);
+      safeSendToWebContents(e.sender, IPC.overlaySync, lastOverlayPayload);
     }
   });
 
   ipcMain.on(IPC.overlayTriggerAnswer, (e) => {
     if (!isTrustedSender(e, ["overlay", "control"])) return;
     const control = getControlWindow();
-    if (control && !control.isDestroyed()) control.webContents.send(IPC.hotkeyAnswer);
+    if (control && !control.isDestroyed()) {
+      safeSendToWebContents(control.webContents, IPC.hotkeyAnswer);
+    }
   });
 
   // ---- documents / CV extraction (control window ONLY — never exposed to overlay) ----
@@ -681,8 +688,16 @@ export function registerIpc(): void {
 
   ipcMain.on(IPC.careerCancelWorkflow, (e, requestId: unknown) => {
     if (!isTrustedSender(e, ["control"])) return;
-    if (typeof requestId === "string" && requestId) {
-      activeCareerWorkflows.get(requestId)?.abort();
+    if (typeof requestId !== "string") return;
+    const trimmed = requestId.trim();
+    if (!trimmed) return;
+    const controller = activeCareerWorkflows.get(trimmed);
+    if (controller) {
+      controller.abort();
+      activeCareerWorkflows.delete(trimmed);
+    }
+    if (latestCareerRequestId === trimmed) {
+      latestCareerRequestId = "";
     }
   });
 

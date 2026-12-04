@@ -3,9 +3,12 @@ import { join } from "node:path";
 import { app, nativeImage, nativeTheme } from "electron";
 
 function resolveResourceDir(...segments: string[]): string {
-  return app.isPackaged
-    ? join(process.resourcesPath, ...segments)
-    : join(app.getAppPath(), "build", ...segments);
+  if (app.isPackaged) {
+    return join(process.resourcesPath, ...segments);
+  }
+  const appRelative = join(app.getAppPath(), "build", ...segments);
+  if (existsSync(appRelative)) return appRelative;
+  return join(__dirname, "../../build", ...segments);
 }
 
 /**
@@ -13,10 +16,13 @@ function resolveResourceDir(...segments: string[]): string {
  * (`build/icon.png`) and packaged builds (`<resourcesPath>/icons/icon.png`).
  */
 export function getAppIconPath(): string | undefined {
-  const candidate = app.isPackaged
-    ? join(process.resourcesPath, "icons", "icon.png")
-    : join(app.getAppPath(), "build", "icon.png");
-  return existsSync(candidate) ? candidate : undefined;
+  const candidates = app.isPackaged
+    ? [join(process.resourcesPath, "icons", "icon.png")]
+    : [join(app.getAppPath(), "build", "icon.png"), join(__dirname, "../../build", "icon.png")];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 /** Loads Eave's main app icon as a NativeImage when available. */

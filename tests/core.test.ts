@@ -1,6 +1,7 @@
 import "./cvImport.test";
 import "./career.test";
 import "./careerLlm.test";
+import "./stage5Hardening.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";

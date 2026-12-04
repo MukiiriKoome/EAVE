@@ -169,6 +169,7 @@ async function streamAnthropic(
   cb.onFirstByte();
 
   for await (const event of stream) {
+    if (signal.aborted) break;
     if (event.type === "message_start" && event.message.usage) {
       cb.onUsage({
         inputTokens: event.message.usage.input_tokens,
@@ -261,6 +262,7 @@ async function streamOpenAiCompatible(
   cb.onFirstByte();
 
   for await (const chunk of stream) {
+    if (signal.aborted) break;
     if (chunk.usage) {
       cb.onUsage({
         inputTokens: chunk.usage.prompt_tokens ?? null,

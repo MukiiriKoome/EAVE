@@ -111,6 +111,7 @@ export function sanitizeTranscriptText(raw: string): string {
 const MAX_PIPELINE_HISTORY = 40;
 const MAX_REQUEST_HISTORY_TURNS = 14;
 const MAX_SESSION_TRANSITIONS = 20;
+export const MAX_INFLIGHT_TRANSCRIPTIONS = 3;
 
 export function createInitialSessionDiagnostics(): SessionDiagnosticsState {
   return {
@@ -642,7 +643,11 @@ export class Pipeline {
     samples: Float32Array,
     generationAtStart: number,
   ): Promise<void> {
-    if (!this.isGenerationActive(generationAtStart) || !this.audioActive) {
+    if (
+      !this.isGenerationActive(generationAtStart) ||
+      !this.audioActive ||
+      this.activeTranscriptions >= MAX_INFLIGHT_TRANSCRIPTIONS
+    ) {
       this.diagnostics.rejectedStaleResults += 1;
       return;
     }
@@ -653,11 +658,12 @@ export class Pipeline {
     this.cb.onTranscribing?.(true);
 
     let text = "";
+    let onAbort: (() => void) | null = null;
     try {
       const raw = await Promise.race([
-        this.transcribeFn(this.cb.getSettings(), speaker, samples),
+        this.transcribeFn(this.cb.getSettings(), speaker, samples, controller.signal),
         new Promise<never>((_, reject) => {
-          const onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
+          onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
           controller.signal.addEventListener("abort", onAbort, { once: true });
         }),
       ]);
@@ -672,6 +678,9 @@ export class Pipeline {
       }
       return;
     } finally {
+      if (onAbort) {
+        controller.signal.removeEventListener("abort", onAbort);
+      }
       const idx = this.transcriptionControllers.indexOf(controller);
       if (idx >= 0) this.transcriptionControllers.splice(idx, 1);
       if (generationAtStart === this.sessionGeneration && this.sessionState === "active") {

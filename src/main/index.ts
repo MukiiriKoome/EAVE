@@ -11,7 +11,6 @@ import {
   createControlWindow,
   createOverlayWindow,
   getControlWindow,
-  getOverlayWindow,
   handleSecondInstance,
   reapplyAllProtection,
   setShortcutStatuses,
@@ -21,6 +20,7 @@ import {
 } from "./windows";
 import { getAppIconImage, getAppIconPath } from "./appIcon";
 import { createTray, destroyTray } from "./tray";
+import { safeSendToWebContents } from "./safeIpc";
 import { IPC } from "@shared/ipc";
 import { buildContentSecurityPolicy } from "@shared/ipcValidation";
 import { APP_ID, APP_NAME } from "@shared/branding";
@@ -62,18 +62,46 @@ function setupSession(): void {
     callback({ responseHeaders: headers });
   });
 
-  // Allow mic + screen/system-audio capture only for Eave's own windows.
+  const isControlWebContents = (wc: Electron.WebContents | null | undefined): boolean => {
+    const control = getControlWindow();
+    return Boolean(wc && control && !control.isDestroyed() && wc.id === control.webContents.id);
+  };
+
+  // Allow mic + screen/system-audio capture ONLY for Eave's control window (never overlay).
   ses.setPermissionRequestHandler((wc, permission, callback) => {
-    const isEaveWindow =
-      wc === getControlWindow()?.webContents || wc === getOverlayWindow()?.webContents;
-    callback(isEaveWindow && (permission === "media" || permission === "display-capture"));
+    callback(
+      isControlWebContents(wc) && (permission === "media" || permission === "display-capture"),
+    );
   });
 
-  // When the renderer calls getDisplayMedia(), grant the primary screen as the
+  ses.setPermissionCheckHandler((wc, permission) => {
+    return (
+      isControlWebContents(wc) &&
+      (permission === "media" || (permission as string) === "display-capture")
+    );
+  });
+
+  // When the control renderer calls getDisplayMedia(), grant the primary screen as the
   // video source and the system's audio loopback as the audio source. On Windows
   // this yields true system audio; on macOS loopback is limited; on Linux Wayland
   // cancelling the portal returns no sources and must be handled without throwing.
-  ses.setDisplayMediaRequestHandler((_request, callback) => {
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    const control = getControlWindow();
+    const isTrustedFrame = Boolean(
+      control &&
+        !control.isDestroyed() &&
+        request.frame &&
+        request.frame === control.webContents.mainFrame,
+    );
+    if (!isTrustedFrame) {
+      try {
+        callback({});
+      } catch {
+        // Ignore synchronous rejection when declining display capture.
+      }
+      return;
+    }
+
     desktopCapturer
       .getSources({ types: ["screen"] })
       .then((sources) => {
@@ -124,7 +152,7 @@ function registerShortcuts(): void {
       accelerator: "CommandOrControl+Return",
       label: "Answer now",
       handler: () => {
-        getControlWindow()?.webContents.send(IPC.hotkeyAnswer);
+        safeSendToWebContents(getControlWindow()?.webContents, IPC.hotkeyAnswer);
       },
     },
   ];
