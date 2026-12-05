@@ -219,7 +219,16 @@ export function CVRenderer({
 
   if (!htmlContent) {
     return (
-      <div className={`bg-white rounded-xl shadow-xl p-8 md:p-12 ${className}`} style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box" }}>
+      <div
+        className={`rounded-xl shadow-xl p-8 md:p-12 ${className}`}
+        style={{
+          width: "210mm",
+          minHeight: "297mm",
+          boxSizing: "border-box",
+          backgroundColor: "#ffffff",
+          color: "#1a1a2e",
+        }}
+      >
         <div className="text-center text-gray-500 py-12">
           <p className="font-medium text-lg">No CV content to display</p>
           <p className="text-sm mt-1">Create a Master CV or tailored version to see it rendered here.</p>
@@ -230,8 +239,15 @@ export function CVRenderer({
 
   return (
     <article
-      className={`cv-document bg-white rounded-xl shadow-xl ${printMode ? "p-0" : "p-8 md:p-12"} ${className}`}
-      style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box", fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}
+      className={`cv-document rounded-xl shadow-xl ${printMode ? "p-0" : "p-8 md:p-12"} ${className}`}
+      style={{
+        width: "210mm",
+        minHeight: "297mm",
+        boxSizing: "border-box",
+        backgroundColor: "#ffffff",
+        color: "#1a1a2e",
+        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      }}
       role="document"
       aria-label={title || "Curriculum Vitae"}
     >

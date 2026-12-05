@@ -550,7 +550,7 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession, onLoadIntoS
                 </div>
 
                 {/* CV Document Renderer */}
-                <div className="bg-bg-app">
+                <div>
                   <CVRenderer
                     cvDraft={currentCVDraft || undefined}
                     masterProfile={masterProfile || undefined}
