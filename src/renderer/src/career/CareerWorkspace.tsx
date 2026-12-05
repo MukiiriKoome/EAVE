@@ -440,9 +440,9 @@ export function CareerWorkspace({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 min-h-0 overflow-auto px-[40px] py-[28px] md:px-[40px] md:py-[40px]">
+      <div className="flex-1 min-h-0 px-[40px] py-[28px] md:px-[40px] md:py-[40px]">
         {/* CV Tab */}
-        <section className="view h-full" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
+        <section className="view h-full flex flex-col" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
           <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px] shrink-0">
             <div className="flex-1 min-w-0">
               <p className="font-body text-[var(--color-text-secondary)] max-w-[62ch]">
@@ -532,9 +532,9 @@ export function CareerWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-[248px_minmax(0,1fr)] gap-[32px] h-full">
-            {/* Versions List - Only Master CV */}
-            <div className="flex flex-col gap-2 overflow-hidden">
+          <div className="grid grid-cols-[248px_minmax(0,1fr)] gap-[32px] flex-1 min-h-0">
+            {/* Versions List - Only Master CV (sticky, no scroll) */}
+            <div className="sticky top-[112px] self-start max-h-[calc(100vh-112px)] overflow-hidden flex flex-col gap-2">
               <p className="font-caption2 text-[var(--color-text-muted)] pl-3 shrink-0">Main CV</p>
               <Button
                 type="button"
@@ -554,12 +554,12 @@ export function CareerWorkspace({
               </Button>
             </div>
 
-            {/* CV Preview */}
+            {/* CV Preview (scrollable) */}
             <div className="flex flex-col min-w-0">
               <p className="font-body text-[var(--color-text-secondary)] mb-[14px] max-w-[62ch] shrink-0" id="vnote">
                 {getVersionNote(selectedVersion)}
               </p>
-              <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0">
+              <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0 overflow-auto">
                 <CVRenderer
                   cvDraft={currentCVDraft || undefined}
                   masterProfile={masterProfile || undefined}
