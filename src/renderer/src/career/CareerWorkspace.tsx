@@ -442,7 +442,7 @@ export function CareerWorkspace({
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-auto px-[40px] py-[28px] md:px-[40px] md:py-[40px]">
         {/* CV Tab */}
-        <section className="view flex-1 min-h-0 flex flex-col" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
+        <section className="view h-full" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
           <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px] shrink-0">
             <div className="flex-1 min-w-0">
               <p className="font-body text-[var(--color-text-secondary)] max-w-[62ch]">
