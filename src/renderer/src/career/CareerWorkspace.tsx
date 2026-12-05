@@ -445,8 +445,7 @@ export function CareerWorkspace({
         <section className="view" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
           <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px]">
             <div className="flex-1 min-w-0">
-              <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">CV</h2>
-              <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[62ch]">
+              <p className="font-body text-[var(--color-text-secondary)] max-w-[62ch]">
                 Your master CV is the main one. Every other version is derived from it and tailored to a role.
               </p>
             </div>
@@ -550,9 +549,6 @@ export function CareerWorkspace({
                   <FileText size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="text-[var(--color-text-accent)] shrink-0" />
                   <span className="flex-1 min-w-0 flex flex-col">
                     <b className="block font-medium text-[var(--color-text-primary)] truncate">Master CV</b>
-                    <span className="text-[12px] text-[var(--color-text-muted)] truncate">
-                      Updated {formatShortDate(masterDraft?.updatedAt ?? career.updatedAt)}
-                    </span>
                   </span>
                 </span>
               </Button>
@@ -564,14 +560,12 @@ export function CareerWorkspace({
                 {getVersionNote(selectedVersion)}
               </p>
               <div className="bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0">
-                <div className="p-[32px] min-w-0">
-                  <CVRenderer
-                    cvDraft={currentCVDraft || undefined}
-                    masterProfile={masterProfile || undefined}
-                    title={currentCVDraft?.name || "Master CV"}
-                    printMode={false}
-                  />
-                </div>
+                <CVRenderer
+                  cvDraft={currentCVDraft || undefined}
+                  masterProfile={masterProfile || undefined}
+                  title={currentCVDraft?.name || "Master CV"}
+                  printMode={false}
+                />
               </div>
             </div>
           </div>
