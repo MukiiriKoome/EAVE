@@ -268,7 +268,7 @@ export function CVRenderer({
 
   if (!content.trim()) {
     return (
-      <div className={`${semanticClasses.shadow.card} ${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]} ${semanticClasses.radius.lg} ${className}`} style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box" }}>
+      <div className={`${semanticClasses.shadow.card} ${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]} ${semanticClasses.radius.lg} ${className}`} style={{ maxWidth: "210mm", width: "100%", minHeight: "297mm", boxSizing: "border-box", margin: "0 auto" }}>
         <div className="text-center py-12" style={{ color: "var(--cv-paper-muted)" }}>
           <p className="font-medium text-lg">No CV content to display</p>
           <p className="text-sm mt-1">Create a Master CV or tailored version to see it rendered here.</p>
@@ -280,7 +280,7 @@ export function CVRenderer({
   return (
     <article
       className={`cv-document ${printMode ? "cv-document--print p-0" : `${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]}`} ${semanticClasses.shadow.card} ${semanticClasses.radius.lg} ${className}`}
-      style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box" }}
+      style={{ maxWidth: "210mm", width: "100%", minHeight: "297mm", boxSizing: "border-box", margin: "0 auto" }}
       role="document"
       aria-label={title || "Curriculum Vitae"}
     >

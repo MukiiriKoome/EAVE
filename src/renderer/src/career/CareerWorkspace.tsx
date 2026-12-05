@@ -567,29 +567,29 @@ export function CareerWorkspace({
 
           <div className="grid grid-cols-[248px_minmax(0,1fr)] gap-[32px]">
             {/* Versions List */}
-            <div className="flex flex-col gap-2">
-              <p className="font-caption2 text-[var(--color-text-muted)] pl-3">Main CV</p>
+            <div className="flex flex-col gap-2 overflow-hidden">
+              <p className="font-caption2 text-[var(--color-text-muted)] pl-3 shrink-0">Main CV</p>
               <Button
                 type="button"
                 role="option"
                 aria-selected={selectedVersion === "master" || selectedVersion === null}
                 variant={selectedVersion === "master" || selectedVersion === null ? "secondary" : "ghost"}
                 size="sm"
-                className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2"
+                className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2 shrink-0"
                 onClick={() => handleVersionChange("master")}
               >
-                <span className="flex items-center gap-2 flex-1">
-                  <FileText size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="text-[var(--color-text-accent)]" />
-                  <span className="flex-1">
-                    <b className="block font-medium text-[var(--color-text-primary)]">Master CV</b>
-                    <span className="text-[12px] text-[var(--color-text-muted)]">
+                <span className="flex items-center gap-2 flex-1 min-w-0">
+                  <FileText size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="text-[var(--color-text-accent)] shrink-0" />
+                  <span className="flex-1 min-w-0 flex flex-col">
+                    <b className="block font-medium text-[var(--color-text-primary)] truncate">Master CV</b>
+                    <span className="text-[12px] text-[var(--color-text-muted)] truncate">
                       Updated {formatShortDate(masterDraft?.updatedAt ?? career.updatedAt)}
                     </span>
                   </span>
                 </span>
               </Button>
               {(tailoredVersions.length > 0 || specializedVersions.length > 0) && (
-                <p className="font-caption2 text-[var(--color-text-muted)] pl-3 mt-5">Derived from master</p>
+                <p className="font-caption2 text-[var(--color-text-muted)] pl-3 mt-5 shrink-0">Derived from master</p>
               )}
               {tailoredVersions.map((v) => (
                 <Button
@@ -599,14 +599,14 @@ export function CareerWorkspace({
                   aria-selected={currentCVDraft?.id === v.id}
                   variant={currentCVDraft?.id === v.id ? "secondary" : "ghost"}
                   size="sm"
-                  className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2"
+                  className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2 shrink-0"
                   onClick={() => handleVersionChange(v)}
                 >
-                  <span className="flex items-center gap-2 flex-1">
-                    <FileText size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                    <span className="flex-1">
-                      <b className="block font-medium text-[var(--color-text-primary)]">{v.name}</b>
-                      <span className="text-[12px] text-[var(--color-text-muted)]">
+                  <span className="flex items-center gap-2 flex-1 min-w-0">
+                    <FileText size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="shrink-0" />
+                    <span className="flex-1 min-w-0 flex flex-col">
+                      <b className="block font-medium text-[var(--color-text-primary)] truncate">{v.name}</b>
+                      <span className="text-[12px] text-[var(--color-text-muted)] truncate">
                         Created {formatShortDate(v.createdAt)}
                       </span>
                     </span>
@@ -621,14 +621,14 @@ export function CareerWorkspace({
                   aria-selected={currentCVDraft?.id === v.id}
                   variant={currentCVDraft?.id === v.id ? "secondary" : "ghost"}
                   size="sm"
-                  className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2"
+                  className="w-full justify-start gap-2 text-left rounded-[var(--radius-sm)] px-3 py-2 shrink-0"
                   onClick={() => handleVersionChange(v)}
                 >
-                  <span className="flex items-center gap-2 flex-1">
-                    <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                    <span className="flex-1">
-                      <b className="block font-medium text-[var(--color-text-primary)]">{v.name}</b>
-                      <span className="text-[12px] text-[var(--color-text-muted)]">
+                  <span className="flex items-center gap-2 flex-1 min-w-0">
+                    <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="shrink-0" />
+                    <span className="flex-1 min-w-0 flex flex-col">
+                      <b className="block font-medium text-[var(--color-text-primary)] truncate">{v.name}</b>
+                      <span className="text-[12px] text-[var(--color-text-muted)] truncate">
                         Created {formatShortDate(v.createdAt)}
                       </span>
                     </span>
@@ -638,17 +638,19 @@ export function CareerWorkspace({
             </div>
 
             {/* CV Preview */}
-            <div className="min-w-0">
+            <div className="min-w-0 overflow-hidden">
               <p className="font-body text-[var(--color-text-secondary)] mb-[14px] max-w-[62ch]" id="vnote">
                 {getVersionNote(selectedVersion)}
               </p>
-              <div className="bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] p-[32px] min-w-0">
-                <CVRenderer
-                  cvDraft={currentCVDraft || undefined}
-                  masterProfile={masterProfile || undefined}
-                  title={currentCVDraft?.name || "Master CV"}
-                  printMode={false}
-                />
+              <div className="bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0 overflow-hidden">
+                <div className="p-[32px] min-w-0">
+                  <CVRenderer
+                    cvDraft={currentCVDraft || undefined}
+                    masterProfile={masterProfile || undefined}
+                    title={currentCVDraft?.name || "Master CV"}
+                    printMode={false}
+                  />
+                </div>
               </div>
             </div>
           </div>
