@@ -15,7 +15,6 @@ import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import {
-  ArrowLeft,
   ChevronDown,
   Download,
   Edit,
@@ -23,7 +22,6 @@ import {
   ICON_STROKE,
   Plus,
   Printer,
-  SlidersHorizontal,
 } from "../components/icons";
 import { Button, Popover } from "../components/ui";
 import { CareerMemoryPanel } from "./CareerMemoryPanel";
@@ -411,33 +409,6 @@ export function CareerWorkspace({
 
   return (
     <div className="flex h-full flex-col bg-[var(--color-bg-app)]">
-      {/* Header */}
-      <header className="flex items-center justify-between h-[56px] px-[28px] border-b border-[var(--color-border-subtle)]">
-        <div className="flex items-center gap-[12px]">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onBackToSession}
-            aria-label="Back to session"
-            className="w-[32px] h-[32px] p-0"
-          >
-            <ArrowLeft size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
-          </Button>
-          <span className="w-[0.5px] h-[16px] bg-[var(--color-border-default)]" aria-hidden="true" />
-          <h1 className="font-title2 font-medium text-[var(--color-text-primary)]">Career</h1>
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="w-[32px] h-[32px] p-0"
-          onClick={onOpenAiSettings}
-          aria-label="Open overlay"
-          title="Overlay"
-        >
-          <SlidersHorizontal size={18} strokeWidth={ICON_STROKE} aria-hidden="true" />
-        </Button>
-      </header>
-
       {/* Horizontal Tabs */}
       <div className="flex gap-[26px] overflow-x-auto px-[12px] py-3 border-b border-[var(--color-border-subtle)]" role="tablist" aria-label="Career sections">
         {CAREER_TABS.map((tab) => (
