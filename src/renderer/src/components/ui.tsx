@@ -1,16 +1,20 @@
 import React, {
   forwardRef,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
+import { createPortal } from "react-dom";
 import type { FeedbackActionKind, FeedbackTone } from "@shared/feedback";
 import { feedback, useFeedbackStore } from "../lib/feedbackService";
 import { cn } from "../lib/utils";
@@ -158,7 +162,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { error = false, errorId, hintId, label, labelId, className = "", ...rest },
+  { error = false, errorId, hintId, label, labelId, className = "", children, ...rest },
   ref,
 ): JSX.Element {
   const inputId = useId();
@@ -197,6 +201,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           {...rest}
         />
       )}
+      {children}
     </div>
   );
 });
@@ -210,7 +215,7 @@ export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElemen
 }
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea(
-  { error = false, errorId, hintId, label, labelId, className = "", ...rest },
+  { error = false, errorId, hintId, label, labelId, className = "", children, ...rest },
   ref,
 ): JSX.Element {
   const textareaId = useId();
@@ -249,6 +254,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
           {...rest}
         />
       )}
+      {children}
     </div>
   );
 });
@@ -474,7 +480,7 @@ export function Tabs<T extends string>({
 
 /* --------------------------------------------------------- Popover / Menu */
 
-/** Anchored floating popover/dropdown with outside-click & Escape handling. */
+/** Anchored floating popover/dropdown with portal rendering, viewport clamping, outside-click & Escape handling. */
 export function Popover({
   open,
   onClose,
@@ -494,13 +500,76 @@ export function Popover({
   className?: string;
   children: ReactNode;
 }): JSX.Element | null {
+  const anchorMarkerRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+    anchorWidth?: number;
+  } | null>(null);
+
+  const updatePosition = useCallback((): void => {
+    const anchorParent = anchorMarkerRef.current?.parentElement;
+    if (!anchorParent || typeof window === "undefined") return;
+
+    const anchorRect = anchorParent.getBoundingClientRect();
+    const panelEl = panelRef.current;
+    const panelWidth = panelEl?.offsetWidth || (widthClass.includes("w-full") ? anchorRect.width : 300);
+    const panelHeight = panelEl?.offsetHeight || 260;
+
+    const gap = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = align === "right" ? anchorRect.right - panelWidth : anchorRect.left;
+    left = Math.max(8, Math.min(left, vw - panelWidth - 8));
+
+    const spaceBelow = vh - anchorRect.bottom - gap - 8;
+    const spaceAbove = anchorRect.top - gap - 8;
+    const openAbove = panelHeight > spaceBelow && spaceAbove > spaceBelow;
+
+    const maxHeight = Math.max(120, openAbove ? spaceAbove : spaceBelow);
+    const effectiveHeight = Math.min(panelHeight, maxHeight);
+    const top = openAbove
+      ? Math.max(8, anchorRect.top - effectiveHeight - gap)
+      : Math.max(8, Math.min(anchorRect.bottom + gap, vh - effectiveHeight - 8));
+
+    setCoords({
+      top,
+      left,
+      maxHeight,
+      ...(widthClass.includes("w-full") ? { anchorWidth: anchorRect.width } : {}),
+    });
+  }, [align, widthClass]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setCoords(null);
+      return;
+    }
+    updatePosition();
+    const raf = window.requestAnimationFrame(() => updatePosition());
+    const onViewportChange = (): void => updatePosition();
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent): void => {
-      const parent = panelRef.current?.parentElement;
-      if (parent && !parent.contains(e.target as Node)) {
+      const target = e.target as Node | null;
+      const anchorParent = anchorMarkerRef.current?.parentElement;
+      if (
+        target &&
+        !panelRef.current?.contains(target) &&
+        !anchorParent?.contains(target)
+      ) {
         onClose();
       }
     };
@@ -508,6 +577,10 @@ export function Popover({
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
+        const trigger = anchorMarkerRef.current?.parentElement?.querySelector<HTMLElement>(
+          "button, [href], input, select, [tabindex]:not([tabindex='-1'])",
+        );
+        trigger?.focus();
       }
     };
     window.addEventListener("mousedown", onDown);
@@ -518,19 +591,39 @@ export function Popover({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  const portalStyle: CSSProperties = coords
+    ? {
+        position: "fixed",
+        top: coords.top,
+        left: coords.left,
+        maxHeight: coords.maxHeight,
+        ...(coords.anchorWidth ? { width: coords.anchorWidth } : {}),
+      }
+    : {
+        position: "fixed",
+        top: -9999,
+        left: -9999,
+        visibility: "hidden",
+      };
+
+  const panel =
+    open && typeof document !== "undefined" ? (
+      <div
+        ref={panelRef}
+        role={role}
+        aria-label={ariaLabel}
+        style={portalStyle}
+        className={`animate-popover z-[var(--z-popover)] overflow-y-auto rounded-lg border border-line bg-bg-popover shadow-popover ${widthClass} ${className}`}
+      >
+        {children}
+      </div>
+    ) : null;
 
   return (
-    <div
-      ref={panelRef}
-      role={role}
-      aria-label={ariaLabel}
-      className={`animate-popover absolute top-full z-[var(--z-popover)] mt-space-2 rounded-lg border border-line bg-bg-popover shadow-popover ${
-        align === "right" ? "right-0" : "left-0"
-      } ${widthClass} ${className}`}
-    >
-      {children}
-    </div>
+    <>
+      <span ref={anchorMarkerRef} style={{ display: "none" }} aria-hidden="true" />
+      {panel ? createPortal(panel, document.body) : null}
+    </>
   );
 }
 
@@ -2004,8 +2097,7 @@ export function CommandPalette({
   );
 }
 
-/* Re-export new components */
-export { Combobox } from "./Combobox";
+/* Re-export Disclosure */
 export type { ComboboxOption, ComboboxProps } from "./Combobox";
 
 export { Disclosure } from "./Disclosure";

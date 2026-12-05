@@ -12,7 +12,8 @@ import { AudioCheck } from "./AudioCheck";
 import { EaveAppIcon } from "./EaveBrand";
 import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
 import { AnswerMarkdown } from "./AnswerMarkdown";
-import { Button, Combobox, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Spinner } from "./ui";
+import { Combobox } from "./Combobox";
+import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Spinner } from "./ui";
 
 interface Props {
   open: boolean;

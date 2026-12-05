@@ -102,6 +102,7 @@ export interface PipelineCallbacks {
     regenerate?: boolean;
     shorter?: boolean;
   }) => void;
+  onAnswerCancel?: (meta: { sessionGeneration: number }) => void;
 }
 
 const NOISE_ONLY_RE =
@@ -210,6 +211,26 @@ export class Pipeline {
 
   get running(): boolean {
     return this.audioActive;
+  }
+
+  isAnswering(): boolean {
+    return this.cancelAnswer !== null;
+  }
+
+  /**
+   * Cancels the currently streaming answer request without interrupting live audio capture
+   * or ending the active session.
+   */
+  cancelAnswerGeneration(): boolean {
+    if (!this.cancelAnswer) return false;
+    this.answerSeq += 1;
+    this.diagnostics.invalidatedRequests += 1;
+    const cancel = this.cancelAnswer;
+    this.cancelAnswer = null;
+    cancel();
+    this.cb.onAnswerCancel?.({ sessionGeneration: this.sessionGeneration });
+    this.emitSessionSync();
+    return true;
   }
 
   getSessionState(): SessionLifecycleState {

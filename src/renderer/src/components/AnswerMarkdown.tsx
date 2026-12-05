@@ -1,4 +1,4 @@
-import { Fragment, useState, type CSSProperties } from "react";
+import { Fragment, memo, useMemo, useState, type CSSProperties } from "react";
 import { parseInlineTokens, parseMarkdownBlocks } from "../lib/md";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
@@ -16,17 +16,16 @@ interface Props {
 
 /**
  * Pure-React Markdown renderer for suggested answers.
- * Renders headings, paragraphs, lists, inline code/bold/italics, polished
- * code blocks with a working Copy action, and an optional inline streaming caret.
+ * Memoized so high-frequency unrelated UI updates never re-parse unchanged markdown.
  */
-export function AnswerMarkdown({
+export const AnswerMarkdown = memo(function AnswerMarkdown({
   content,
   streaming = false,
   className = "",
   style,
   compact = false,
 }: Props): JSX.Element {
-  const blocks = parseMarkdownBlocks(content);
+  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
   const lastIdx = blocks.length - 1;
 
   return (
@@ -94,7 +93,7 @@ export function AnswerMarkdown({
       })}
     </div>
   );
-}
+});
 
 function InlineContent({ text }: { text: string }): JSX.Element {
   const tokens = parseInlineTokens(text);

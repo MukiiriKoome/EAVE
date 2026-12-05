@@ -6,7 +6,8 @@ import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
 import { ICON_STROKE, Zap, Sparkles, Loader2, X } from "../components/icons";
-import { Button, Card, Input, Textarea, Combobox, EmptyState, Notice } from "../components/ui";
+import { Combobox } from "../components/Combobox";
+import { Button, Card, Input, Textarea, EmptyState, Notice } from "../components/ui";
 import { WorkflowOutputCard } from "./careerUiHelpers";
 import { semanticClasses } from "../lib/tokens";
 
@@ -269,7 +270,7 @@ export function InterviewPrepWorkspace({
               <EmptyState
                 icon={<Sparkles size={32} strokeWidth={ICON_STROKE} className="text-accent-text" />}
                 title="No interview prep generated yet"
-                description="Configure the options on the left and click <strong>Generate stories</strong> to create STAR stories and practice questions tailored to your target role."
+                description="Configure the options on the left and click Generate stories to create STAR stories and practice questions tailored to your target role."
               />
             </Card>
           )}

@@ -38,10 +38,10 @@ import {
   Trash2,
 } from "./icons";
 import { SecureKeyField } from "./SecureKeyField";
+import { Combobox } from "./Combobox";
 import {
   Button,
   Card,
-  Combobox,
   Dialog,
   FOCUS_RING,
   FieldMessage,

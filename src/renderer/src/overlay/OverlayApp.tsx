@@ -291,7 +291,9 @@ export function OverlayApp(): JSX.Element {
         ? { label: "Suggested answer ready", tone: "success", pulse: false }
         : state.listening
           ? { label: "Listening", tone: "success", pulse: true }
-          : { label: "Ready", tone: "neutral", pulse: false };
+          : state.sessionState === "active"
+            ? { label: "Paused", tone: "neutral", pulse: false }
+            : { label: "Ready", tone: "neutral", pulse: false };
 
   const previousAnswers = state.previousAnswers ?? [];
 

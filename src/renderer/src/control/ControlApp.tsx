@@ -1,33 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_NAME } from "@shared/branding";
-import type { PersonaId } from "@shared/types";
+import type { DiagnosticsSnapshot, PersonaId } from "@shared/types";
 import {
   formatAudioFeedback,
   sanitizeErrorText,
   type FeedbackActionKind,
 } from "@shared/feedback";
+import { PROVIDER_CATALOG } from "@shared/providers";
 import { useStore } from "../store";
 import { Pipeline, type AnswerOptions } from "../lib/pipeline";
 import { feedback } from "../lib/feedbackService";
 import {
+  deriveDashboardReadiness,
   formatProviderLabel,
   isAiReady,
   PERSONA_DESCRIPTIONS,
   PERSONA_LABELS,
+  type ConnectionTestState,
 } from "../lib/readiness";
 import { EaveBrandTile, EaveMark, useApplyTheme } from "../components/EaveBrand";
 import {
   ArrowLeft,
-  Briefcase,
-  Check,
   ChevronDown,
   ICON_STROKE,
-  Mic,
   MODE_ICONS,
+  Mic,
+  MoreHorizontal,
+  Pause,
   PictureInPicture2,
+  Play,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
-  ShieldCheck,
 } from "../components/icons";
 import { SetupPopover } from "../components/SetupPopover";
 import { OnboardingModal } from "../components/OnboardingModal";
@@ -36,12 +40,19 @@ import {
   FOCUS_RING,
   IconButton,
   Popover,
+  Spinner,
   ToastViewport,
   Tooltip,
 } from "../components/ui";
-import { CareerWorkspace } from "../career/CareerWorkspace";
 import { LivePanel } from "./LivePanel";
-import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
+import type { SettingsSection } from "./SettingsPanel";
+
+const CareerWorkspace = lazy(() =>
+  import("../career/CareerWorkspace").then((m) => ({ default: m.CareerWorkspace })),
+);
+const SettingsPanel = lazy(() =>
+  import("./SettingsPanel").then((m) => ({ default: m.SettingsPanel })),
+);
 
 type View = "session" | "career" | "settings";
 
@@ -54,38 +65,45 @@ const MODE_ORDER: PersonaId[] = [
   "custom",
 ];
 
-/** Leaf component so high-frequency audio levels never re-render the full app tree. */
-function LiveAcousticBars(): JSX.Element {
-  const micLevel = useStore((s) => s.micLevel);
-  const systemLevel = useStore((s) => s.systemLevel);
-  const active = Math.min(1, Math.max(micLevel, systemLevel) * 9);
-  const s1 = Math.max(0.28, active);
-  const s2 = Math.max(0.45, active * 0.85);
-  const s3 = Math.max(0.22, active * 0.65);
-
-  return (
-    <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
-      <span
-        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
-        style={{ transform: `scaleY(${s1})` }}
-      />
-      <span
-        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
-        style={{ transform: `scaleY(${s2})` }}
-      />
-      <span
-        className="h-full w-[2px] origin-bottom rounded-full bg-state-success transition-transform duration-100"
-        style={{ transform: `scaleY(${s3})` }}
-      />
-    </span>
-  );
+function getToneChipClasses(
+  tone: "success" | "neutral" | "warning" | "error" | "accent",
+  interactive = true,
+): { chip: string; dot: string } {
+  switch (tone) {
+    case "success":
+      return {
+        chip: `border-state-success-border bg-state-success-soft text-state-success ${interactive ? "hover:opacity-90" : ""}`,
+        dot: "bg-state-success",
+      };
+    case "warning":
+      return {
+        chip: `border-state-warning-border bg-state-warning-soft text-state-warning ${interactive ? "hover:opacity-90" : ""}`,
+        dot: "bg-state-warning",
+      };
+    case "error":
+      return {
+        chip: `border-state-error-border bg-state-error-soft text-state-error ${interactive ? "hover:opacity-90" : ""}`,
+        dot: "bg-state-error",
+      };
+    case "accent":
+      return {
+        chip: `border-accent-border bg-accent-tint text-accent-text ${interactive ? "hover:opacity-90" : ""}`,
+        dot: "bg-accent-text",
+      };
+    default:
+      return {
+        chip: `border-line bg-bg-surface text-ink-secondary ${interactive ? "hover:border-line-strong hover:bg-bg-elevated hover:text-ink-primary" : ""}`,
+        dot: "bg-ink-muted",
+      };
+  }
 }
 
 export function ControlApp(): JSX.Element {
   const settings = useStore((s) => s.settings);
   const listening = useStore((s) => s.listening);
   const transcribing = useStore((s) => s.transcribing);
-  const status = useStore((s) => s.status);
+  const answering = useStore((s) => s.answering);
+  const sessionState = useStore((s) => s.sessionState);
   const error = useStore((s) => s.error);
   const micCheck = useStore((s) => s.micCheck);
   const systemCheck = useStore((s) => s.systemCheck);
@@ -95,12 +113,22 @@ export function ControlApp(): JSX.Element {
   const setError = useStore((s) => s.setError);
 
   const [view, setView] = useState<View>("session");
+  const [returnView, setReturnView] = useState<"session" | "career">("session");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
   const [starting, setStarting] = useState(false);
   const [lastFocus, setLastFocus] = useState<string>("");
+  const lastFocusRef = useRef<string>("");
+  lastFocusRef.current = lastFocus;
+
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [overlayVisible, setOverlayVisible] = useState(false);
+
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsSnapshot | null>(null);
+  const [connectionTest, setConnectionTest] = useState<ConnectionTestState>({ status: "idle" });
+  const testSeqRef = useRef(0);
 
   useEffect(() => {
     if (!settings) return;
@@ -112,18 +140,26 @@ export function ControlApp(): JSX.Element {
       setOnboardingOpen(true);
     }
   }, [settings]);
+
   const pipelineRef = useRef<Pipeline | null>(null);
 
-  const openSettings = useCallback((sec: SettingsSection = "ai"): void => {
-    setSetupOpen(false);
-    setModeMenuOpen(false);
-    setSettingsSection(sec);
-    setView("settings");
-  }, []);
+  const openSettings = useCallback(
+    (sec: SettingsSection = "ai"): void => {
+      setReadinessOpen(false);
+      setModeMenuOpen(false);
+      setOverflowOpen(false);
+      if (view === "session" || view === "career") {
+        setReturnView(view);
+      }
+      setSettingsSection(sec);
+      setView("settings");
+    },
+    [view],
+  );
 
   useApplyTheme(settings?.appearance?.theme);
 
-  // Load + subscribe settings.
+  // Load & subscribe to settings + diagnostics.
   useEffect(() => {
     window.keet.settings
       .get()
@@ -136,8 +172,28 @@ export function ControlApp(): JSX.Element {
           message: `${sanitizeErrorText(err) || "Eave couldn't read saved preferences."} Defaults are active for this session.`,
         });
       });
-    return window.keet.settings.onChanged(setSettings);
+    const offSettings = window.keet.settings.onChanged(setSettings);
+
+    window.keet.diagnostics
+      ?.get()
+      .then(setDiagnostics)
+      .catch(() => undefined);
+    const offDiag = window.keet.diagnostics?.onUpdated(setDiagnostics);
+
+    return () => {
+      offSettings();
+      offDiag?.();
+    };
   }, [setSettings]);
+
+  // Reset in-flight/local connection test banner when active provider/model changes.
+  const activeLlmProvider = settings?.llm.provider;
+  const activeLlmModel = settings?.llm.model;
+  useEffect(() => {
+    setConnectionTest((prev) =>
+      prev.provider && prev.provider !== activeLlmProvider ? { status: "idle" } : prev,
+    );
+  }, [activeLlmProvider, activeLlmModel]);
 
   // Auto-resolve missing-provider banners once an AI provider is configured.
   useEffect(() => {
@@ -146,13 +202,15 @@ export function ControlApp(): JSX.Element {
     }
   }, [settings]);
 
-  // Subtle deduplicated feedback for window visibility events (overlay toggle, main restore).
+  // Track window visibility events for overlay button state & subtle feedback.
   useEffect(() => {
     if (!window.keet.app.onWindowEvent) return;
     return window.keet.app.onWindowEvent((event) => {
       if (event === "overlay-hidden") {
+        setOverlayVisible(false);
         feedback.info("Floating overlay hidden", "window:overlay");
       } else if (event === "overlay-shown") {
+        setOverlayVisible(true);
         feedback.info("Floating overlay shown", "window:overlay");
       } else if (event === "control-restored") {
         feedback.info("Main window restored", "window:control");
@@ -160,7 +218,7 @@ export function ControlApp(): JSX.Element {
     });
   }, []);
 
-  // Build the pipeline once. All callbacks read fresh state via getState().
+  // Build pipeline once.
   useEffect(() => {
     const st = useStore.getState;
     const pipeline = new Pipeline({
@@ -217,6 +275,9 @@ export function ControlApp(): JSX.Element {
           }
         }
       },
+      onAnswerCancel: (meta) => {
+        st().cancelAnswer(meta.sessionGeneration);
+      },
     });
     pipelineRef.current = pipeline;
     const onUnload = (): void => pipeline.endSession("app-shutdown");
@@ -227,61 +288,141 @@ export function ControlApp(): JSX.Element {
     };
   }, []);
 
-  // Global "answer now" hotkey (Ctrl/Cmd+Enter) and overlay trigger.
+  // Global "answer now" hotkey (Ctrl/Cmd+Enter).
   useEffect(() => window.keet.hotkeys.onAnswer(() => pipelineRef.current?.answerLatest()), []);
 
-  // Mirror UI state to the floating assistant overlay.
-  const transcript = useStore((s) => s.transcript);
-  const answer = useStore((s) => s.answer);
-  const answering = useStore((s) => s.answering);
-  const previousAnswers = useStore((s) => s.previousAnswers);
-  const sessionId = useStore((s) => s.sessionId);
-  const sessionGeneration = useStore((s) => s.sessionGeneration);
-  const sessionState = useStore((s) => s.sessionState);
-
+  // Push overlay sync state outside React render so streaming deltas and transcript updates never re-render ControlApp.
   useEffect(() => {
-    let lastThem = "";
-    for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i].speaker === "them") {
-        lastThem = transcript[i].text;
-        break;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const buildAndPush = (): void => {
+      const st = useStore.getState();
+      const s = st.settings;
+      let lastThem = "";
+      for (let i = st.transcript.length - 1; i >= 0; i--) {
+        if (st.transcript[i].speaker === "them") {
+          lastThem = st.transcript[i].text;
+          break;
+        }
       }
-    }
-    window.keet.overlay.push({
-      listening,
-      transcribing,
-      status,
-      error,
-      lastQuestion: lastFocus || lastThem,
-      answer,
-      answering,
-      provider: settings ? `${settings.llm.provider} · ${settings.stt.provider}` : "",
-      persona: settings ? PERSONA_LABELS[settings.context.persona] : "",
-      previousAnswers: previousAnswers.slice(0, 6).map((a) => ({
-        id: a.id,
-        question: a.question,
-        answer: a.text,
-        createdAt: a.createdAt,
-      })),
-      sessionId,
-      sessionGeneration,
-      sessionState,
+      window.keet.overlay.push({
+        listening: st.listening,
+        transcribing: st.transcribing,
+        status: st.status,
+        error: st.error,
+        lastQuestion: lastFocusRef.current || lastThem,
+        answer: st.answer,
+        answering: st.answering,
+        provider: s ? `${s.llm.provider} · ${s.stt.provider}` : "",
+        persona: s ? PERSONA_LABELS[s.context.persona] : "",
+        previousAnswers: st.previousAnswers.slice(0, 6).map((a) => ({
+          id: a.id,
+          question: a.question,
+          answer: a.text,
+          createdAt: a.createdAt,
+        })),
+        sessionId: st.sessionId,
+        sessionGeneration: st.sessionGeneration,
+        sessionState: st.sessionState,
+      });
+    };
+
+    buildAndPush();
+
+    const unsub = useStore.subscribe((state, prev) => {
+      const structuralChanged =
+        state.listening !== prev.listening ||
+        state.transcribing !== prev.transcribing ||
+        state.status !== prev.status ||
+        state.error !== prev.error ||
+        state.answering !== prev.answering ||
+        state.answerCancelled !== prev.answerCancelled ||
+        state.transcript !== prev.transcript ||
+        state.previousAnswers !== prev.previousAnswers ||
+        state.settings !== prev.settings ||
+        state.sessionId !== prev.sessionId ||
+        state.sessionGeneration !== prev.sessionGeneration ||
+        state.sessionState !== prev.sessionState;
+
+      if (structuralChanged) {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        buildAndPush();
+        return;
+      }
+
+      if (state.answer !== prev.answer) {
+        if (!flushTimer) {
+          flushTimer = setTimeout(() => {
+            flushTimer = null;
+            buildAndPush();
+          }, 28);
+        }
+      }
     });
-  }, [
-    listening,
-    transcribing,
-    status,
-    error,
-    transcript,
-    answer,
-    answering,
-    settings,
-    lastFocus,
-    previousAnswers,
-    sessionId,
-    sessionGeneration,
-    sessionState,
-  ]);
+
+    return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      unsub();
+    };
+  }, []);
+
+  const runAiConnectionTest = useCallback(async (): Promise<void> => {
+    const cur = useStore.getState().settings;
+    if (!cur) return;
+    if (!isAiReady(cur).ready) {
+      openSettings("ai");
+      return;
+    }
+
+    const provider = cur.llm.provider;
+    const model = cur.llm.model;
+    const seq = ++testSeqRef.current;
+
+    setConnectionTest({
+      status: "testing",
+      provider,
+      message: `Testing ${formatProviderLabel(cur)}…`,
+    });
+
+    try {
+      const res = await window.keet.llm.test(provider, model);
+      if (testSeqRef.current !== seq) return;
+      if (res.provider && res.provider !== provider) {
+        const returnedName = PROVIDER_CATALOG[res.provider]?.name ?? res.provider;
+        setConnectionTest({
+          status: "failed",
+          provider,
+          message: `Provider mismatch: expected ${PROVIDER_CATALOG[provider]?.name ?? provider}, got ${returnedName}.`,
+        });
+        return;
+      }
+      if (res.ok) {
+        setConnectionTest({
+          status: "connected",
+          provider,
+          message: res.message,
+          latencyMs: res.latencyMs,
+        });
+        feedback.resolveBannersByPrefix("ai:");
+        feedback.success(`${PROVIDER_CATALOG[provider]?.name ?? provider} connected`, "ai:connected");
+      } else {
+        setConnectionTest({
+          status: "failed",
+          provider,
+          message: res.message,
+        });
+        feedback.error(res.message, "ai:test-failed");
+      }
+    } catch (err) {
+      if (testSeqRef.current !== seq) return;
+      const msg = sanitizeErrorText(err) || "Connection check failed.";
+      setConnectionTest({ status: "failed", provider, message: msg });
+      feedback.error(msg, "ai:test-failed");
+    }
+  }, [openSettings]);
 
   const start = async (): Promise<void> => {
     if (starting) return;
@@ -290,20 +431,20 @@ export function ControlApp(): JSX.Element {
       const fb = formatAudioFeedback("all-sources-disabled");
       feedback.formatted(fb);
       setError(fb.message);
-      setSetupOpen(true);
+      setReadinessOpen(true);
       return;
     }
 
     setError(null);
     feedback.resolveBannersByPrefix("audio:");
-    setSetupOpen(false);
+    setReadinessOpen(false);
     setStarting(true);
     try {
       await pipelineRef.current?.start();
       if (pipelineRef.current?.running) {
         setListening(true);
+        setOverlayVisible(true);
         window.keet.overlay.setVisible(true);
-        // Only hide the main window if the user explicitly opted into autoHideMainOnListen.
         if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
           window.keet.app.hideControl();
         }
@@ -320,9 +461,23 @@ export function ControlApp(): JSX.Element {
     }
   };
 
-  const stop = (): void => {
-    pipelineRef.current?.stop();
+  const pauseSession = (): void => {
+    pipelineRef.current?.pauseListening();
     setListening(false);
+    feedback.info("Listening paused (session preserved)", "session:paused");
+  };
+
+  const endSession = (): void => {
+    pipelineRef.current?.endSession("end-session");
+    setLastFocus("");
+    setListening(false);
+    feedback.info("Session ended", "session:ended");
+  };
+
+  const stopGenerating = (): void => {
+    if (pipelineRef.current?.cancelAnswerGeneration()) {
+      feedback.info("Stopped generating answer", "answer:stopped");
+    }
   };
 
   const handleModeChange = async (persona: PersonaId): Promise<void> => {
@@ -353,7 +508,7 @@ export function ControlApp(): JSX.Element {
     }
   };
 
-  const triggerAnswer = (text?: string, opts?: AnswerOptions): void => {
+  const triggerAnswer = useCallback((text?: string, opts?: AnswerOptions): void => {
     const p = pipelineRef.current;
     if (!p) return;
     if (p.getSessionState() !== "active") {
@@ -369,9 +524,9 @@ export function ControlApp(): JSX.Element {
     } else {
       p.answerLatest();
     }
-  };
+  }, []);
 
-  const triggerManual = (question: string): void => {
+  const triggerManual = useCallback((question: string): void => {
     const p = pipelineRef.current;
     if (!p) return;
     const clean = question.trim();
@@ -381,43 +536,102 @@ export function ControlApp(): JSX.Element {
     }
     setLastFocus(clean);
     p.askManual(clean);
-  };
+  }, []);
 
-  const handleBannerAction = (kind: FeedbackActionKind): void => {
-    switch (kind) {
-      case "open-ai-settings":
-        openSettings("ai");
-        break;
-      case "open-audio-settings":
-        openSettings("audio");
-        break;
-      case "open-speech-settings":
-        openSettings("speech");
-        break;
-      case "retry-listen":
-        void start();
-        break;
-      case "retry-answer": {
-        const st = useStore.getState();
-        triggerAnswer(st.activeQuestion || lastFocus || undefined, {
-          regenerate: true,
-          action: "regenerate",
-          previousAnswer: st.answer || undefined,
-          sourceSessionId: st.activeAnswerSessionId ?? st.sessionId,
-          focusRole: st.activeFocusRole,
-          focusSource: st.activeFocusSource,
-        });
-        break;
+  const handleBannerAction = useCallback(
+    (kind: FeedbackActionKind): void => {
+      switch (kind) {
+        case "open-ai-settings":
+          openSettings("ai");
+          break;
+        case "open-audio-settings":
+          openSettings("audio");
+          break;
+        case "open-speech-settings":
+          openSettings("speech");
+          break;
+        case "retry-listen":
+          void start();
+          break;
+        case "retry-answer": {
+          const st = useStore.getState();
+          triggerAnswer(st.activeQuestion || lastFocusRef.current || undefined, {
+            regenerate: true,
+            action: "regenerate",
+            previousAnswer: st.answer || undefined,
+            sourceSessionId: st.activeAnswerSessionId ?? st.sessionId,
+            focusRole: st.activeFocusRole,
+            focusSource: st.activeFocusSource,
+          });
+          break;
+        }
+        case "open-setup":
+          setReadinessOpen(true);
+          break;
       }
-      case "open-setup":
-        setSetupOpen(true);
-        break;
-    }
-  };
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openSettings, triggerAnswer],
+  );
 
-  if (!settings) {
+  const loadIntoSessionContext = useCallback((focus: string, instructions: string): void => {
+    if (pipelineRef.current) {
+      pipelineRef.current.setSessionContext({ focus, instructions });
+    } else {
+      useStore.getState().setSessionContext({ focus, instructions });
+    }
+  }, []);
+
+  const resetCareer = useCallback(async (): Promise<void> => {
+    try {
+      await window.keet.career.reset();
+      feedback.info("Career data cleared", "career:reset");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't reset Career records.",
+        "career:reset-failed",
+      );
+    }
+  }, []);
+
+  const aiReadiness = useMemo(
+    () => (settings ? isAiReady(settings) : { ready: false, reason: "" }),
+    [settings],
+  );
+
+  const derivedReadiness = useMemo(
+    () =>
+      settings
+        ? deriveDashboardReadiness({
+            settings,
+            diagnostics,
+            connectionTest,
+            micCheck,
+            systemCheck,
+            listening,
+            transcribing,
+            answering,
+            sessionState,
+            error,
+          })
+        : null,
+    [
+      settings,
+      diagnostics,
+      connectionTest,
+      micCheck,
+      systemCheck,
+      listening,
+      transcribing,
+      answering,
+      sessionState,
+      error,
+    ],
+  );
+
+  if (!settings || !derivedReadiness) {
     return (
-      <div className="grid h-screen place-items-center bg-bg-app text-sm text-ink-muted">
+      <div className="grid h-screen place-items-center bg-bg-app font-body text-ink-muted">
         <div className="flex items-center gap-2.5">
           <EaveMark size={18} className="text-accent-text" />
           <span>Loading {APP_NAME}…</span>
@@ -426,161 +640,188 @@ export function ControlApp(): JSX.Element {
     );
   }
 
-  const readiness = isAiReady(settings);
   const activeMode = settings.context.persona;
   const ActiveModeIcon = MODE_ICONS[activeMode];
-
-  // Honest 3-item setup count: AI provider, Microphone, Call audio.
-  const micReady = (listening && settings.capture.micEnabled) || micCheck.status === "ready";
-  const sysReady = (listening && settings.capture.systemEnabled) || systemCheck.status === "ready";
-  const readyCount = [readiness.ready, micReady, sysReady].filter(Boolean).length;
-  const allReady = readyCount === 3;
-
+  const toneClasses = getToneChipClasses(derivedReadiness.tone);
   const isMac = navigator.platform.toLowerCase().includes("mac");
   const modKey = isMac ? "⌘" : "Ctrl";
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-bg-app text-ink-primary">
-      {/* Compact single-row application header (54px) - refined with design tokens */}
-      <header className="relative z-30 flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-bg-app px-4 overflow-hidden">
-        {/* Left: Brand identity + Mode selector (or Settings back nav) */}
-        <div className="flex min-w-0 items-center gap-2">
-          {view !== "session" ? (
+      {/* Compact single-row application header (no overflow-hidden clipping anchored popovers) */}
+      <header className="relative z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-bg-app px-3 sm:px-4">
+        {/* Left: Brand + Workspace Navigation + Mode selector (or Settings back nav) */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+          {view === "settings" ? (
             <>
-              <Button variant="ghost" size="sm" onClick={() => setView("session")}>
+              <Button variant="ghost" size="sm" onClick={() => setView(returnView)}>
                 <ArrowLeft size={15} strokeWidth={ICON_STROKE} />
-                <span>Session</span>
+                <span>{returnView === "career" ? "Career" : "Live"}</span>
               </Button>
               <span className="h-4 w-px bg-line-subtle" aria-hidden="true" />
-              <span className="font-title3 text-ink-primary">
-                {view === "career" ? "Career" : "Settings"}
-              </span>
+              <span className="font-title3 text-ink-primary">Settings</span>
             </>
           ) : (
             <>
-              <div className="mr-1 flex items-center gap-2" translate="no">
+              <div className="flex shrink-0 items-center gap-2" translate="no">
                 <EaveBrandTile size="sm" />
-                <span className="font-title2 text-ink-primary">{APP_NAME}</span>
+                <span className="hidden font-title2 text-ink-primary lg:inline">{APP_NAME}</span>
               </div>
 
-              {/* Conversation Mode Dropdown - refined with clear active state */}
-              <div className="relative ml-1">
+              {/* Clean Top-Level Workspace Switcher: Live | Career */}
+              <div
+                role="tablist"
+                aria-label="Workspaces"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-line-subtle bg-bg-subtle p-0.5"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={view === "session"}
                   onClick={() => {
-                    setSetupOpen(false);
-                    setModeMenuOpen((o) => !o);
+                    setReadinessOpen(false);
+                    setModeMenuOpen(false);
+                    setOverflowOpen(false);
+                    setView("session");
                   }}
-                  aria-haspopup="listbox"
-                  aria-expanded={modeMenuOpen}
-                  aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
-                  title={PERSONA_DESCRIPTIONS[activeMode]}
-                  className={`inline-flex h-btn-sm items-center gap-2 rounded-lg border bg-bg-surface px-space-3 font-body-strong transition-colors ${FOCUS_RING} ${
-                    modeMenuOpen
-                      ? "border-accent bg-accent-tint text-accent-text"
-                      : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
+                  className={`rounded px-2.5 py-1 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+                    view === "session"
+                      ? "bg-bg-elevated text-ink-primary shadow-sm"
+                      : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  <ActiveModeIcon
-                    size={14}
-                    strokeWidth={ICON_STROKE}
-                    className={`shrink-0 ${modeMenuOpen ? "text-accent-text" : "text-ink-secondary"}`}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate max-w-[140px]">{PERSONA_LABELS[activeMode]}</span>
-                  <ChevronDown
-                    size={13}
-                    strokeWidth={ICON_STROKE}
-                    className={`shrink-0 text-ink-muted transition-transform duration-150 ${
-                      modeMenuOpen ? "rotate-180" : ""
-                    }`}
-                    aria-hidden="true"
-                  />
+                  Live
                 </button>
-
-                <Popover
-                  open={modeMenuOpen}
-                  onClose={() => setModeMenuOpen(false)}
-                  align="left"
-                  widthClass="w-[316px]"
-                  role="listbox"
-                  ariaLabel="Conversation mode"
-                  className="p-1.5"
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === "career"}
+                  onClick={() => {
+                    setReadinessOpen(false);
+                    setModeMenuOpen(false);
+                    setOverflowOpen(false);
+                    setView("career");
+                  }}
+                  className={`rounded px-2.5 py-1 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+                    view === "career"
+                      ? "bg-bg-elevated text-ink-primary shadow-sm"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
                 >
-                  <div
-                    onKeyDown={(e) => {
-                      const idx = MODE_ORDER.indexOf(activeMode);
-                      if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        void handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
-                      } else if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        void handleModeChange(
-                          MODE_ORDER[(idx - 1 + MODE_ORDER.length) % MODE_ORDER.length],
-                        );
-                      }
-                    }}
-                  >
-                    <div className="px-2.5 pb-1.5 pt-1 font-caption1 font-medium text-ink-primary">
-                      Conversation mode
-                    </div>
-                    {MODE_ORDER.map((id) => {
-                      const selected = id === activeMode;
-                      const ModeIcon = MODE_ICONS[id];
-                      return (
-                        <button
-                          key={id}
-                          role="option"
-                          aria-selected={selected}
-                          type="button"
-                          onClick={() => void handleModeChange(id)}
-                          className={`flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors ${FOCUS_RING} ${
-                            selected
-                              ? "bg-accent-tint text-ink-primary"
-                              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-                          }`}
-                        >
-                          <ModeIcon
-                            size={15}
-                            strokeWidth={ICON_STROKE}
-                            className={`mt-0.5 shrink-0 ${
-                              selected ? "text-accent-text" : "text-ink-muted"
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2 font-body-strong">
-                              <span className={selected ? "text-accent-text" : "text-ink-primary"}>
-                                {PERSONA_LABELS[id]}
-                              </span>
-                              {selected && (
-                                <Check
-                                  size={14}
-                                  strokeWidth={2}
-                                  className="shrink-0 text-accent-text"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </div>
-                            <div className="mt-0.5 font-caption1 leading-snug text-ink-primary/70 truncate">
-                              {PERSONA_DESCRIPTIONS[id]}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Popover>
+                  Career
+                </button>
               </div>
+
+              {/* Conversation Mode Selector (Live workspace) */}
+              {view === "session" && (
+                <div className="relative min-w-0 shrink">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReadinessOpen(false);
+                      setOverflowOpen(false);
+                      setModeMenuOpen((o) => !o);
+                    }}
+                    aria-haspopup="listbox"
+                    aria-expanded={modeMenuOpen}
+                    aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
+                    title={PERSONA_DESCRIPTIONS[activeMode]}
+                    className={`inline-flex h-btn-sm max-w-full min-[720px]:max-w-[138px] items-center gap-1.5 rounded-md border bg-bg-surface px-2.5 font-body-strong transition-colors ${FOCUS_RING} ${
+                      modeMenuOpen
+                        ? "border-accent bg-accent-tint text-accent-text"
+                        : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
+                    }`}
+                  >
+                    <ActiveModeIcon
+                      size={14}
+                      strokeWidth={ICON_STROKE}
+                      className={`shrink-0 ${modeMenuOpen ? "text-accent-text" : "text-ink-secondary"}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{PERSONA_LABELS[activeMode]}</span>
+                    <ChevronDown
+                      size={13}
+                      strokeWidth={ICON_STROKE}
+                      className={`shrink-0 text-ink-muted transition-transform duration-150 ${
+                        modeMenuOpen ? "rotate-180" : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <Popover
+                    open={modeMenuOpen}
+                    onClose={() => setModeMenuOpen(false)}
+                    align="left"
+                    widthClass="w-[316px]"
+                    role="listbox"
+                    ariaLabel="Conversation mode"
+                    className="p-1.5"
+                  >
+                    <div
+                      onKeyDown={(e) => {
+                        const idx = MODE_ORDER.indexOf(activeMode);
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          void handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
+                        } else if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          void handleModeChange(
+                            MODE_ORDER[(idx - 1 + MODE_ORDER.length) % MODE_ORDER.length],
+                          );
+                        }
+                      }}
+                    >
+                      <div className="px-2.5 pb-1.5 pt-1 font-caption1 font-medium text-ink-primary">
+                        Conversation mode
+                      </div>
+                      {MODE_ORDER.map((id) => {
+                        const selected = id === activeMode;
+                        const ModeIcon = MODE_ICONS[id];
+                        return (
+                          <button
+                            key={id}
+                            role="option"
+                            aria-selected={selected}
+                            type="button"
+                            onClick={() => void handleModeChange(id)}
+                            className={`flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left transition-colors ${FOCUS_RING} ${
+                              selected
+                                ? "bg-accent-tint text-ink-primary"
+                                : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                            }`}
+                          >
+                            <ModeIcon
+                              size={15}
+                              strokeWidth={ICON_STROKE}
+                              className={`mt-0.5 shrink-0 ${
+                                selected ? "text-accent-text" : "text-ink-muted"
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-body-strong">
+                                <span className={selected ? "text-accent-text" : "text-ink-primary"}>
+                                  {PERSONA_LABELS[id]}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 truncate font-caption1 leading-snug text-ink-primary/70">
+                                {PERSONA_DESCRIPTIONS[id]}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Popover>
+                </div>
+              )}
             </>
           )}
         </div>
 
-        <div className="flex-1" />
-
-        {/* Right: Status cluster, utility controls, and primary listening CTA */}
+        {/* Right: Single Readiness Status + Utility Icons + Session Transport Controls */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Click-through unlock banner (only when active) */}
           {settings.overlay.clickThrough && (
             <Button
               variant="secondary"
@@ -589,152 +830,212 @@ export function ControlApp(): JSX.Element {
               className="border-state-warning-border bg-state-warning-soft text-state-warning hover:border-state-warning"
               title={`Overlay is ignoring clicks. Click to unlock (${modKey}+Shift+C).`}
             >
-              <ShieldCheck size={13} strokeWidth={ICON_STROKE} className="mr-1" aria-hidden="true" />
-              <span className="font-body-strong">Unlock overlay</span>
+              <ShieldCheck size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+              <span className="hidden font-body-strong sm:inline">Unlock overlay</span>
             </Button>
           )}
 
+          {/* Single truthful, actionable header readiness indicator */}
           {view === "session" && (
-            <>
-              {/* Setup readiness status - refined with design tokens */}
-              <div className="relative">
-                <button
-                  type="button"
-                  id="eave-setup-chip"
-                  onClick={() => {
-                    setModeMenuOpen(false);
-                    setSetupOpen((o) => !o);
-                  }}
-                  aria-expanded={setupOpen}
-                  aria-haspopup="dialog"
-                  className={`inline-flex h-btn-sm items-center gap-2 rounded-full border bg-bg-surface px-space-3 font-body transition-colors ${FOCUS_RING} ${
-                    allReady
-                      ? "border-state-success-border bg-state-success-soft text-state-success"
-                      : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      allReady ? "bg-state-success" : "bg-state-warning"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="font-body-strong">{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
-                  <ChevronDown
-                    size={13}
-                    strokeWidth={ICON_STROKE}
-                    className={`text-ink-muted transition-transform duration-150 ${
-                      setupOpen ? "rotate-180" : ""
-                    }`}
-                    aria-hidden="true"
-                  />
-                </button>
-
-                <SetupPopover
-                  open={setupOpen}
-                  onClose={() => setSetupOpen(false)}
-                  onOpenSettings={openSettings}
-                  onOpenOnboarding={() => setOnboardingOpen(true)}
-                />
-              </div>
-
-              {/* AI Connection status indicator - refined */}
-              <div
-                className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-body transition-colors sm:flex ${
-                  readiness.ready
-                    ? "border-state-success-border bg-state-success-soft text-state-success"
-                    : "border-state-warning-border bg-state-warning-soft text-state-warning"
-                }`}
-                title={readiness.reason}
+            <div className="relative">
+              <button
+                type="button"
+                id="eave-readiness-chip"
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  setOverflowOpen(false);
+                  if (derivedReadiness.aiStatus === "not-configured") {
+                    openSettings("ai");
+                    return;
+                  }
+                  setReadinessOpen((o) => !o);
+                }}
+                aria-expanded={
+                  derivedReadiness.aiStatus === "not-configured" ? undefined : readinessOpen
+                }
+                aria-haspopup={
+                  derivedReadiness.aiStatus === "not-configured" ? undefined : "dialog"
+                }
+                title={
+                  derivedReadiness.aiStatus === "not-configured"
+                    ? "Click to configure AI provider"
+                    : derivedReadiness.aiDetail
+                }
+                className={`inline-flex h-btn-sm max-w-[126px] min-[720px]:max-w-[172px] items-center gap-1.5 rounded-full border px-2.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${toneClasses.chip}`}
               >
-                <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: readiness.ready ? "var(--color-state-success)" : "var(--color-state-warning)"
-                  }}
-                  aria-hidden="true"
+                {derivedReadiness.kind === "checking-connection" ? (
+                  <Spinner size={11} className="shrink-0" />
+                ) : (
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${toneClasses.dot} ${
+                      derivedReadiness.pulse ? "animate-pulse-soft" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="truncate">{derivedReadiness.label}</span>
+                {derivedReadiness.aiStatus !== "not-configured" && (
+                  <ChevronDown
+                    size={12}
+                    strokeWidth={ICON_STROKE}
+                    className={`shrink-0 opacity-70 transition-transform duration-150 ${
+                      readinessOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {readinessOpen && (
+                <SetupPopover
+                  open={readinessOpen}
+                  onClose={() => setReadinessOpen(false)}
+                  onOpenSettings={openSettings}
+                  readiness={derivedReadiness}
+                  onTestAiConnection={runAiConnectionTest}
                 />
-                <span className="font-body-strong">{readiness.ready ? "AI connected" : "AI needed"}</span>
-              </div>
-            </>
+              )}
+            </div>
           )}
 
-          {/* Career Workspace button */}
-          {view !== "career" && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setSetupOpen(false);
-                setModeMenuOpen(false);
-                setView("career");
-              }}
-              title="Open Career Intelligence Workspace"
-            >
-              <Briefcase size={14} strokeWidth={ICON_STROKE} />
-              <span className="font-body-strong">Career</span>
-            </Button>
-          )}
-
-          {/* Overlay toggle */}
-          <Tooltip label={`Overlay (${modKey}+\\)`}>
-            <IconButton
-              size="sm"
-              variant="bordered"
-              onClick={() => window.keet.overlay.toggle()}
-              aria-label="Toggle floating assistant"
-              aria-pressed={false}
-            >
-              <PictureInPicture2 size={16} strokeWidth={ICON_STROKE} />
-            </IconButton>
-          </Tooltip>
-
-          {/* Settings button */}
-          {view !== "settings" && (
-            <Tooltip label="Settings">
+          {/* Direct utility buttons >= 720px */}
+          <div className="hidden items-center gap-1 min-[720px]:flex">
+            <Tooltip label={`Overlay (${modKey}+\\)`}>
               <IconButton
                 size="sm"
                 variant="bordered"
-                onClick={() => openSettings("ai")}
-                aria-label="Settings"
+                onClick={() => {
+                  window.keet.overlay.toggle();
+                  setOverlayVisible((v) => !v);
+                }}
+                aria-label="Toggle floating assistant"
+                aria-pressed={overlayVisible}
               >
-                <SlidersHorizontal size={16} strokeWidth={ICON_STROKE} />
+                <PictureInPicture2 size={15} strokeWidth={ICON_STROKE} />
               </IconButton>
             </Tooltip>
-          )}
 
+            {view !== "settings" && (
+              <Tooltip label="Settings">
+                <IconButton
+                  size="sm"
+                  variant="bordered"
+                  onClick={() => openSettings("ai")}
+                  aria-label="Settings"
+                >
+                  <SlidersHorizontal size={15} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              </Tooltip>
+            )}
+          </div>
+
+          {/* Overflow utilities menu < 720px so header never crowds or overlaps at 640px */}
+          <div className="relative min-[720px]:hidden">
+            <IconButton
+              size="sm"
+              variant="bordered"
+              onClick={() => {
+                setModeMenuOpen(false);
+                setReadinessOpen(false);
+                setOverflowOpen((o) => !o);
+              }}
+              aria-label="More options"
+              aria-expanded={overflowOpen}
+              aria-haspopup="menu"
+            >
+              <MoreHorizontal size={15} strokeWidth={ICON_STROKE} />
+            </IconButton>
+            <Popover
+              open={overflowOpen}
+              onClose={() => setOverflowOpen(false)}
+              align="right"
+              widthClass="w-[210px]"
+              ariaLabel="More header options"
+              role="menu"
+              className="p-1"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOverflowOpen(false);
+                  window.keet.overlay.toggle();
+                  setOverlayVisible((v) => !v);
+                }}
+                className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left font-body text-ink-primary hover:bg-bg-hover ${FOCUS_RING}`}
+              >
+                <PictureInPicture2 size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                <span>Toggle overlay</span>
+              </button>
+              {view !== "settings" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => openSettings("ai")}
+                  className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left font-body text-ink-primary hover:bg-bg-hover ${FOCUS_RING}`}
+                >
+                  <SlidersHorizontal size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  <span>Settings</span>
+                </button>
+              )}
+            </Popover>
+          </div>
+
+          {/* Truthful Session Transport Controls (Start -> Pause + End -> Resume + End) */}
           {view === "session" && (
-            <div className="ml-0.5 flex items-center gap-1.5" aria-live="polite">
+            <div className="flex items-center gap-1.5" aria-live="polite">
               {listening ? (
                 <>
-                  {/* Live status indicator with clear visual states - refined */}
-                  <div
-                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-3 py-1.5 font-body text-state-success sm:flex"
-                    title={status}
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
+                  <Button variant="secondary" size="sm" onClick={pauseSession}>
+                    <Pause size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span className="font-body-strong">Pause</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={endSession}
+                    aria-label="End session"
+                    title="End the current listening session and clear active session state"
+                    className="px-2 md:px-space-3"
                   >
-                    <span className="flex items-center gap-1 font-body-strong">
-                      <span className="h-1.5 w-1.5 rounded-full bg-state-success animate-pulse-soft" aria-hidden="true" />
-                      <span>{transcribing ? "Transcribing…" : "Listening"}</span>
-                    </span>
-                    <LiveAcousticBars />
-                  </div>
-                  <Button variant="secondary" size="md" onClick={stop}>
-                    <Square size={13} strokeWidth={ICON_STROKE} className="fill-current" />
-                    <span className="font-body-strong">Stop</span>
+                    <Square size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span className="hidden font-body-strong md:inline">End session</span>
+                  </Button>
+                </>
+              ) : sessionState === "active" ? (
+                <>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={starting}
+                    onClick={() => void start()}
+                  >
+                    <Play size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span className="font-body-strong">Resume</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={endSession}
+                    aria-label="End session"
+                    title="End the paused session"
+                    className="px-2 md:px-space-3"
+                  >
+                    <Square size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span className="hidden font-body-strong md:inline">End session</span>
                   </Button>
                 </>
               ) : (
                 <Button
                   variant="primary"
-                  size="md"
+                  size="sm"
                   loading={starting}
                   onClick={() => void start()}
                 >
-                  <Mic size={15} strokeWidth={ICON_STROKE} />
-                  <span className="font-body-strong">{starting ? "Starting…" : "Start listening"}</span>
+                  <Mic size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  <span className="font-body-strong">
+                    {starting ? "Starting…" : "Start listening"}
+                  </span>
                 </Button>
               )}
             </div>
@@ -746,11 +1047,15 @@ export function ControlApp(): JSX.Element {
       <main className="min-h-0 flex-1">
         {view === "session" ? (
           <LivePanel
-            readiness={readiness}
+            aiConfigured={aiReadiness.ready}
+            aiConnectionFailed={derivedReadiness.aiStatus === "failed"}
+            aiReason={aiReadiness.reason}
             focusQuestion={lastFocus}
             onOpenSettings={openSettings}
+            onOpenCareer={() => setView("career")}
             onBannerAction={handleBannerAction}
             onAnswerNow={() => triggerAnswer()}
+            onStopGenerating={stopGenerating}
             onAnswerText={(text, opts) => triggerAnswer(text, opts)}
             onShorterAnswer={(text, opts) =>
               triggerAnswer(text, { ...opts, shorter: true, action: "shorter" })
@@ -765,23 +1070,41 @@ export function ControlApp(): JSX.Element {
             }}
           />
         ) : view === "career" ? (
-          <CareerWorkspace
-            onOpenAiSettings={() => openSettings("ai")}
-            onBackToSession={() => setView("session")}
-            onLoadIntoSessionContext={async () => {}}
-            onResetCareer={async () => {}}
-          />
+          <Suspense
+            fallback={
+              <div className="grid h-full place-items-center bg-bg-app font-body text-ink-muted">
+                Loading Career workspace…
+              </div>
+            }
+          >
+            <CareerWorkspace
+              onOpenAiSettings={() => openSettings("ai")}
+              onBackToSession={() => setView("session")}
+              onLoadIntoSessionContext={loadIntoSessionContext}
+              onResetCareer={resetCareer}
+            />
+          </Suspense>
         ) : (
-          <SettingsPanel
-            initialSection={settingsSection}
-            onBannerAction={handleBannerAction}
-            onOpenOnboarding={() => setOnboardingOpen(true)}
-          />
+          <Suspense
+            fallback={
+              <div className="grid h-full place-items-center bg-bg-app font-body text-ink-muted">
+                Loading Settings…
+              </div>
+            }
+          >
+            <SettingsPanel
+              initialSection={settingsSection}
+              onBannerAction={handleBannerAction}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
+            />
+          </Suspense>
         )}
       </main>
 
       <ToastViewport />
-      <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
+      {onboardingOpen && (
+        <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
+      )}
     </div>
   );
 }

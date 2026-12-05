@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { formatAudioFeedback } from "@shared/feedback";
 import { AudioProbe, formatAudioError } from "../lib/audio";
 import { feedback } from "../lib/feedbackService";
-import { formatProviderLabel, isAiReady } from "../lib/readiness";
+import {
+  formatProviderLabel,
+  isAiReady,
+  type DerivedDashboardReadiness,
+} from "../lib/readiness";
 import { useStore, type CheckStatus } from "../store";
 import type { SettingsSection } from "../control/SettingsPanel";
 import {
@@ -11,25 +15,29 @@ import {
   CheckCircle2,
   CircleDashed,
   ICON_STROKE,
+  RefreshCw,
 } from "./icons";
-import { Button, LevelMeter, Popover, Spinner } from "./ui";
+import { Button, LevelMeter, Notice, Popover, Spinner } from "./ui";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onOpenSettings: (section: SettingsSection) => void;
-  onOpenOnboarding?: () => void;
+  readiness: DerivedDashboardReadiness;
+  onTestAiConnection: () => void | Promise<void>;
 }
 
 /**
- * Anchored "Before you start" setup popover triggered by the header readiness pill.
- * Wired strictly to real provider configuration and live AudioProbe diagnostics.
+ * Anchored readiness popover triggered by the single compact header status control.
+ * Surfaces live AI connection tests and explicit AudioProbe diagnostics without
+ * permanent onboarding counters or auto-starting audio capture.
  */
 export function SetupPopover({
   open,
   onClose,
   onOpenSettings,
-  onOpenOnboarding,
+  readiness,
+  onTestAiConnection,
 }: Props): JSX.Element | null {
   const settings = useStore((s) => s.settings);
   const listening = useStore((s) => s.listening);
@@ -53,7 +61,7 @@ export function SetupPopover({
       if (cur.status === "checking") {
         setMicCheck({
           status: cur.signalDetected ? "ready" : "needs-attention",
-          message: cur.signalDetected ? "Working" : formatAudioFeedback("mic-no-signal").message,
+          message: cur.signalDetected ? "Signal verified" : formatAudioFeedback("mic-no-signal").message,
         });
       }
     }
@@ -67,14 +75,13 @@ export function SetupPopover({
         setSystemCheck({
           status: cur.signalDetected ? "ready" : "needs-attention",
           message: cur.signalDetected
-            ? "Working"
+            ? "Signal verified"
             : formatAudioFeedback("system-no-signal").message,
         });
       }
     }
   };
 
-  // Stop probes if the popover closes, unmounts, or live listening starts.
   useEffect(() => {
     if (!open || listening) {
       stopAllProbes();
@@ -91,11 +98,20 @@ export function SetupPopover({
 
   if (!settings) return null;
 
-  const ai = isAiReady(settings);
-  const micStatus: CheckStatus =
-    listening && settings.capture.micEnabled ? "ready" : micCheck.status;
-  const sysStatus: CheckStatus =
-    listening && settings.capture.systemEnabled ? "ready" : systemCheck.status;
+  const aiConfig = isAiReady(settings);
+  const micEnabled = settings.capture.micEnabled;
+  const sysEnabled = settings.capture.systemEnabled;
+
+  const micStatus: CheckStatus = !micEnabled
+    ? "not-configured"
+    : listening
+      ? "ready"
+      : micCheck.status;
+  const sysStatus: CheckStatus = !sysEnabled
+    ? "not-configured"
+    : listening
+      ? "ready"
+      : systemCheck.status;
 
   const toggleMicTest = async (): Promise<void> => {
     if (testingMic) {
@@ -108,8 +124,8 @@ export function SetupPopover({
         setMicCheck({
           status: cur.signalDetected ? "ready" : "needs-attention",
           message: cur.signalDetected
-            ? "Working"
-            : "No voice signal detected — check your mic.",
+            ? "Signal verified"
+            : "No voice signal detected — check your microphone.",
         });
       }
       return;
@@ -134,7 +150,7 @@ export function SetupPopover({
             level,
             signalDetected: detected,
             status: detected ? "ready" : "checking",
-            message: detected ? `Working · ${label}` : "Speak now to confirm signal…",
+            message: detected ? `Verified · ${label}` : "Speak now to confirm signal…",
           });
         },
         onEnded: () => {
@@ -171,7 +187,7 @@ export function SetupPopover({
         setSystemCheck({
           status: cur.signalDetected ? "ready" : "needs-attention",
           message: cur.signalDetected
-            ? "Working"
+            ? "Signal verified"
             : "Connected, but no audio played during test.",
         });
       }
@@ -196,7 +212,7 @@ export function SetupPopover({
             level,
             signalDetected: detected,
             status: detected ? "ready" : "checking",
-            message: detected ? `Working · ${label}` : "Play audio or voice to confirm…",
+            message: detected ? `Verified · ${label}` : "Play audio or voice to confirm…",
           });
         },
         onEnded: () => {
@@ -222,116 +238,205 @@ export function SetupPopover({
     }
   };
 
-  const aiSubtitle = ai.ready ? formatProviderLabel(settings) : "Not configured";
-  const micSubtitle =
-    listening && settings.capture.micEnabled
+  const aiRowIconStatus: CheckStatus =
+    readiness.aiStatus === "connected"
+      ? "ready"
+      : readiness.aiStatus === "checking"
+        ? "checking"
+        : readiness.aiStatus === "failed" || readiness.aiStatus === "not-configured"
+          ? "needs-attention"
+          : "not-configured";
+
+  const micSubtitle = !micEnabled
+    ? "Disabled in Audio settings"
+    : listening
       ? "Listening live"
-      : micCheck.message || "Not tested";
-  const sysSubtitle =
-    listening && settings.capture.systemEnabled
+      : micCheck.message || "Enabled (not tested)";
+
+  const sysSubtitle = !sysEnabled
+    ? "Disabled in Audio settings"
+    : listening
       ? "Listening live"
-      : systemCheck.message || "Not tested";
+      : systemCheck.message || "Enabled (not tested)";
 
   return (
     <Popover
       open={open}
       onClose={onClose}
       align="right"
-      widthClass="w-[318px]"
-      ariaLabel="Setup checklist"
+      widthClass="w-[336px]"
+      ariaLabel="System readiness"
       role="dialog"
     >
-      <div className="px-3.5 pb-2 pt-3 font-caption1 font-medium text-ink-primary">
-        Before you start
+      <div className="flex items-center justify-between px-3.5 pb-2 pt-3">
+        <span className="font-caption1 font-medium text-ink-primary">System readiness</span>
+        <span className="font-caption2 text-ink-muted">{formatProviderLabel(settings)}</span>
       </div>
 
       {/* 1. AI provider */}
-      <div className="flex items-center gap-3 border-t border-line-subtle px-3.5 py-2.5">
-        <RowStatusIcon status={ai.ready ? "ready" : "not-configured"} />
-        <div className="min-w-0 flex-1">
-          <div className="font-caption1 font-medium text-ink-primary">AI provider</div>
-          <div className="truncate font-caption1 text-ink-secondary" title={aiSubtitle}>
-            {aiSubtitle}
-          </div>
-        </div>
-        <Button
-          variant={ai.ready ? "ghost" : "secondary"}
-          size="sm"
-          className="px-space-3 font-caption1"
-          onClick={() => {
-            onClose();
-            onOpenSettings("ai");
-          }}
-        >
-          {ai.ready ? "Change" : "Configure"}
-        </Button>
-      </div>
-
-      {/* 2. Microphone */}
       <div className="border-t border-line-subtle px-3.5 py-2.5">
-        <div className="flex items-center gap-3">
-          <RowStatusIcon status={micStatus} />
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5">
+            <RowStatusIcon
+              status={aiRowIconStatus}
+              tone={readiness.aiStatus === "failed" ? "error" : undefined}
+            />
+          </div>
           <div className="min-w-0 flex-1">
-            <div className="font-caption1 font-medium text-ink-primary">Microphone</div>
-            <div
-              className={`truncate font-caption1 ${
-                micStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
-              }`}
-              title={micSubtitle}
-            >
-              {micSubtitle}
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-caption1 font-medium text-ink-primary">AI provider</span>
+              <span
+                className={`font-caption2 font-medium ${
+                  readiness.aiTone === "success"
+                    ? "text-state-success"
+                    : readiness.aiTone === "error"
+                      ? "text-state-error"
+                      : readiness.aiTone === "warning"
+                        ? "text-state-warning"
+                        : readiness.aiTone === "accent"
+                          ? "text-accent-text"
+                          : "text-ink-muted"
+                }`}
+              >
+                {readiness.aiLabel}
+              </span>
+            </div>
+            <p className="mt-0.5 break-words font-caption2 leading-snug text-ink-secondary">
+              {readiness.aiDetail}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {aiConfig.ready ? (
+                <Button
+                  variant={readiness.aiStatus === "failed" ? "secondary" : "ghost"}
+                  size="sm"
+                  loading={readiness.aiStatus === "checking"}
+                  onClick={() => void onTestAiConnection()}
+                  className="h-7 px-2.5 font-caption1"
+                >
+                  <RefreshCw size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  <span>{readiness.aiStatus === "failed" ? "Retry test" : "Test connection"}</span>
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings("ai");
+                  }}
+                  className="h-7 px-2.5 font-caption1"
+                >
+                  <span>Configure AI</span>
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings("ai");
+                }}
+                className="h-7 px-2.5 font-caption1"
+              >
+                <span>AI settings</span>
+              </Button>
             </div>
           </div>
-          <Button
-            variant={micStatus === "ready" && !testingMic ? "ghost" : "secondary"}
-            size="sm"
-            disabled={listening}
-            className="px-space-3 font-caption1"
-            onClick={() => void toggleMicTest()}
-          >
-            {testingMic ? "Stop" : micStatus === "ready" ? "Retest" : "Test"}
-          </Button>
         </div>
-        {testingMic && (
-          <div className="mt-2 pl-[30px]">
-            <LevelMeter level={micCheck.level} active={testingMic} label="Mic level" />
-          </div>
-        )}
       </div>
 
-      {/* 3. Call audio */}
-      <div className="border-t border-line-subtle px-3.5 py-2.5">
-        <div className="flex items-center gap-3">
-          <RowStatusIcon status={sysStatus} />
-          <div className="min-w-0 flex-1">
-            <div className="font-caption1 font-medium text-ink-primary">Call audio</div>
-            <div
-              className={`truncate font-caption1 ${
-                sysStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
-              }`}
-              title={sysSubtitle}
-            >
-              {sysSubtitle}
+      {/* 2. Audio sources */}
+      {!micEnabled && !sysEnabled ? (
+        <div className="border-t border-line-subtle px-3.5 py-2.5">
+          <Notice
+            tone="warning"
+            compact
+            message="Microphone and call audio are both turned off."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings("audio");
+                }}
+              >
+                Audio settings
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <>
+          {micEnabled && (
+            <div className="border-t border-line-subtle px-3.5 py-2.5">
+              <div className="flex items-center gap-3">
+                <RowStatusIcon status={micStatus} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-caption1 font-medium text-ink-primary">Microphone</div>
+                  <div
+                    className={`truncate font-caption2 ${
+                      micStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
+                    }`}
+                    title={micSubtitle}
+                  >
+                    {micSubtitle}
+                  </div>
+                </div>
+                <Button
+                  variant={micStatus === "ready" && !testingMic ? "ghost" : "secondary"}
+                  size="sm"
+                  disabled={listening}
+                  className="h-7 px-2.5 font-caption1"
+                  onClick={() => void toggleMicTest()}
+                >
+                  {testingMic ? "Stop" : micStatus === "ready" ? "Retest" : "Test"}
+                </Button>
+              </div>
+              {testingMic && (
+                <div className="mt-2 pl-[30px]">
+                  <LevelMeter level={micCheck.level} active={testingMic} label="Mic level" />
+                </div>
+              )}
             </div>
-          </div>
-          <Button
-            variant={sysStatus === "ready" && !testingSystem ? "ghost" : "secondary"}
-            size="sm"
-            disabled={listening}
-            className="px-space-3 font-caption1"
-            onClick={() => void toggleSystemTest()}
-          >
-            {testingSystem ? "Stop" : sysStatus === "ready" ? "Retest" : "Test"}
-          </Button>
-        </div>
-        {testingSystem && (
-          <div className="mt-2 pl-[30px]">
-            <LevelMeter level={systemCheck.level} active={testingSystem} label="Call level" />
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* Quiet link to full audio device selection & voice sensitivity */}
+          {sysEnabled && (
+            <div className="border-t border-line-subtle px-3.5 py-2.5">
+              <div className="flex items-center gap-3">
+                <RowStatusIcon status={sysStatus} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-caption1 font-medium text-ink-primary">Call audio</div>
+                  <div
+                    className={`truncate font-caption2 ${
+                      sysStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
+                    }`}
+                    title={sysSubtitle}
+                  >
+                    {sysSubtitle}
+                  </div>
+                </div>
+                <Button
+                  variant={sysStatus === "ready" && !testingSystem ? "ghost" : "secondary"}
+                  size="sm"
+                  disabled={listening}
+                  className="h-7 px-2.5 font-caption1"
+                  onClick={() => void toggleSystemTest()}
+                >
+                  {testingSystem ? "Stop" : sysStatus === "ready" ? "Retest" : "Test"}
+                </Button>
+              </div>
+              {testingSystem && (
+                <div className="mt-2 pl-[30px]">
+                  <LevelMeter level={systemCheck.level} active={testingSystem} label="Call level" />
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Footer link to full audio settings */}
       <div className="border-t border-line-subtle px-3.5 py-2">
         <Button
           variant="ghost"
@@ -343,41 +448,21 @@ export function SetupPopover({
             onOpenSettings("audio");
           }}
         >
-          <span>Audio devices &amp; diagnostics</span>
+          <span>Audio devices &amp; settings</span>
           <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-        </Button>
-        {onOpenOnboarding && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="mt-1.5 w-full justify-between gap-2 text-accent-text hover:opacity-85"
-            onClick={() => {
-              onClose();
-              onOpenOnboarding();
-            }}
-          >
-            <span>Open 3-step setup guide</span>
-            <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-          </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mt-1.5 w-full justify-between gap-2"
-          onClick={() => {
-            onClose();
-            window.keet.app.panicToggle();
-          }}
-        >
-          <span className="truncate">Hide all Eave windows (restore from tray)</span>
-          <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="shrink-0" />
         </Button>
       </div>
     </Popover>
   );
 }
 
-function RowStatusIcon({ status }: { status: CheckStatus }): JSX.Element {
+function RowStatusIcon({
+  status,
+  tone,
+}: {
+  status: CheckStatus;
+  tone?: "error";
+}): JSX.Element {
   if (status === "ready") {
     return (
       <CheckCircle2
@@ -396,7 +481,7 @@ function RowStatusIcon({ status }: { status: CheckStatus }): JSX.Element {
       <AlertTriangle
         size={17}
         strokeWidth={ICON_STROKE}
-        className="shrink-0 text-state-warning"
+        className={`shrink-0 ${tone === "error" ? "text-state-error" : "text-state-warning"}`}
         aria-hidden="true"
       />
     );

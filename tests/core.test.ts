@@ -41,7 +41,11 @@ import {
   generateRollingSummaryWithTransport,
   parseSummaryModelOutput,
 } from "../src/main/llm/summarizer";
-import { formatProviderLabel, isAiReady } from "../src/renderer/src/lib/readiness";
+import {
+  deriveDashboardReadiness,
+  formatProviderLabel,
+  isAiReady,
+} from "../src/renderer/src/lib/readiness";
 import {
   buildConversation,
   buildConversationWithSegments,
@@ -5818,4 +5822,273 @@ test("Tier 1 Phase D & Pause-boundary summary: preserves answer draft lineage cl
   pipeline.endSession("end-session");
   assert.equal(pipeline.getAnswerDrafts().length, 0);
   assert.equal(useStore.getState().activeAnswerDrafts.length, 0);
+});
+
+test("Dashboard readiness: distinguishes unconfigured, unverified, checking, failed, verified connected, and paused states", () => {
+  const baseSettings = {
+    stt: { provider: "local-whisper" as const, model: "Xenova/whisper-base", language: "auto" },
+    llm: { provider: "openai" as const, model: "gpt-4o" },
+    endpoints: { ollamaBaseUrl: "http://127.0.0.1:11434", openaiCompatibleBaseUrl: "" },
+    apiKeyStatus: {
+      anthropic: { configured: false, hint: "" },
+      openai: { configured: false, hint: "" },
+      gemini: { configured: false, hint: "" },
+      groq: { configured: false, hint: "" },
+      fireworks: { configured: false, hint: "" },
+      "openai-compatible": { configured: false, hint: "" },
+    },
+    context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
+    behavior: { autoAnswer: true, autoAnswerQuestionsOnly: true, answerStyle: "concise" as const },
+    overlay: { opacity: 0.95, fontSize: 14, clickThrough: false, contentProtection: true, protectMainWindow: false, autoHideMainOnListen: false, neverStealFocus: true, hideFromDock: false },
+    capture: { micEnabled: true, systemEnabled: true, micDeviceId: "", vadThreshold: 0.015, silenceMs: 800 },
+    appearance: { theme: "dark" as const },
+    onboarding: { completed: true, skipped: false },
+  };
+  const idleCheck = { status: "not-configured" as const, message: "Not tested", level: 0, signalDetected: false, sourceLabel: "" };
+
+  // 1. Unconfigured provider must NEVER be labelled connected or green
+  const unconfigured = deriveDashboardReadiness({
+    settings: baseSettings,
+    diagnostics: null,
+    connectionTest: { status: "idle" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(unconfigured.aiStatus, "not-configured");
+  assert.equal(unconfigured.aiVerified, false);
+  assert.notEqual(unconfigured.tone, "success");
+  assert.equal(unconfigured.label, "AI not configured");
+
+  // 2. Saved API key with transient unrun audio checks stays neutral (never green "connected" and never incomplete setup 1 of 3)
+  const configuredSettings = {
+    ...baseSettings,
+    apiKeyStatus: { ...baseSettings.apiKeyStatus, openai: { configured: true, hint: "••••1234" } },
+  };
+  const untested = deriveDashboardReadiness({
+    settings: configuredSettings,
+    diagnostics: null,
+    connectionTest: { status: "idle" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(untested.aiStatus, "configured");
+  assert.equal(untested.aiVerified, false);
+  assert.equal(untested.tone, "neutral");
+  assert.equal(untested.label, "Check readiness");
+
+  // 3. Testing state shows checking & accent
+  const testing = deriveDashboardReadiness({
+    settings: configuredSettings,
+    diagnostics: null,
+    connectionTest: { status: "testing", provider: "openai" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(testing.kind, "checking-connection");
+  assert.equal(testing.tone, "accent");
+  assert.equal(testing.pulse, true);
+
+  // 4. Failed connection test is error, never green
+  const failed = deriveDashboardReadiness({
+    settings: configuredSettings,
+    diagnostics: null,
+    connectionTest: { status: "failed", provider: "openai", message: "Invalid API key" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(failed.kind, "connection-failed");
+  assert.equal(failed.tone, "error");
+  assert.equal(failed.aiVerified, false);
+
+  // 5. Verified passing check turns green AI connected
+  const verified = deriveDashboardReadiness({
+    settings: configuredSettings,
+    diagnostics: null,
+    connectionTest: { status: "connected", provider: "openai", latencyMs: 185 },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(verified.kind, "ai-connected");
+  assert.equal(verified.tone, "success");
+  assert.equal(verified.aiVerified, true);
+
+  // 6. Both audio sources disabled surfaces audio-needs-attention
+  const noAudio = deriveDashboardReadiness({
+    settings: { ...configuredSettings, capture: { ...configuredSettings.capture, micEnabled: false, systemEnabled: false } },
+    diagnostics: null,
+    connectionTest: { status: "connected", provider: "openai" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "idle",
+    error: null,
+  });
+  assert.equal(noAudio.kind, "audio-needs-attention");
+  assert.equal(noAudio.tone, "warning");
+
+  // 7. Active session with listening=false reports Paused honestly
+  const paused = deriveDashboardReadiness({
+    settings: configuredSettings,
+    diagnostics: null,
+    connectionTest: { status: "connected", provider: "openai" },
+    micCheck: idleCheck,
+    systemCheck: idleCheck,
+    listening: false,
+    transcribing: false,
+    answering: false,
+    sessionState: "active",
+    error: null,
+  });
+  assert.equal(paused.kind, "paused");
+  assert.equal(paused.label, "Paused");
+});
+
+test("Dashboard session & cancellation: Stop generating preserves audio & allows subsequent questions", async () => {
+  useStore.setState({ sessionId: null, sessionGeneration: 0, sessionState: "idle" });
+  useStore.getState().clearConversation();
+  const baseSettings = {
+    stt: { provider: "openai" as const, model: "whisper-1", language: "auto" },
+    llm: { provider: "openai" as const, model: "gpt-4o" },
+    endpoints: { ollamaBaseUrl: "", openaiCompatibleBaseUrl: "" },
+    apiKeyStatus: {
+      anthropic: { configured: false, hint: "" },
+      openai: { configured: true, hint: "••••1234" },
+      gemini: { configured: false, hint: "" },
+      groq: { configured: false, hint: "" },
+      fireworks: { configured: false, hint: "" },
+      "openai-compatible": { configured: false, hint: "" },
+    },
+    context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
+    behavior: { autoAnswer: false, autoAnswerQuestionsOnly: true, answerStyle: "concise" as const },
+    overlay: { opacity: 0.95, fontSize: 14, clickThrough: false, contentProtection: true, protectMainWindow: false, autoHideMainOnListen: false, neverStealFocus: true, hideFromDock: false },
+    capture: { micEnabled: true, systemEnabled: false, micDeviceId: "", vadThreshold: 0.015, silenceMs: 800 },
+    appearance: { theme: "dark" as const },
+  };
+
+  let abortCount = 0;
+  let streamCall = 0;
+  let capturedHandlers: { onToken: (d: string) => void; onDone: () => void; onError: (m: string) => void } | null = null;
+  let engineStopped = false;
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => baseSettings,
+      onTranscript: (e) => useStore.getState().addTranscript(e),
+      onTranscribing: (v) => useStore.getState().setTranscribing(v),
+      onStatus: (s) => useStore.getState().setStatus(s),
+      onError: (m) => useStore.getState().setError(m),
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onAnswerStart: (meta) => useStore.getState().startAnswer(meta),
+      onAnswerDelta: (d, gen) => useStore.getState().appendAnswer(d, gen),
+      onAnswerDone: (meta) => useStore.getState().endAnswer(meta.sessionGeneration),
+      onAnswerCancel: (meta) => useStore.getState().cancelAnswer(meta.sessionGeneration),
+    },
+    {
+      createAudioEngine: () => ({
+        start: async () => {
+          engineStopped = false;
+        },
+        stop: () => {
+          engineStopped = true;
+        },
+      }),
+      transcribeUtterance: async () => "First interviewer question?",
+      requestAnswer: (_req, handlers) => {
+        streamCall += 1;
+        capturedHandlers = handlers;
+        return () => {
+          abortCount += 1;
+        };
+      },
+      invalidateSession: () => {},
+      createId: (() => {
+        let i = 0;
+        return () => `dash-id-${++i}`;
+      })(),
+    },
+  );
+
+  await pipeline.start();
+  const initialSessionId = pipeline.getActiveSessionId();
+  assert.ok(initialSessionId);
+  assert.equal(pipeline.running, true);
+
+  // Question 1 manually asked & answered
+  assert.equal(pipeline.askManual("First manual question?"), true);
+  assert.equal(streamCall, 1);
+  capturedHandlers!.onToken("Answer one");
+  capturedHandlers!.onDone();
+  assert.equal(useStore.getState().answer, "Answer one");
+  assert.equal(useStore.getState().answering, false);
+
+  // Question 2 while Question 1 answer is still visible: answerLatest / askManual succeeds and archives Q1
+  assert.equal(pipeline.askManual("Second manual question?"), true);
+  assert.equal(streamCall, 2);
+  assert.equal(useStore.getState().previousAnswers.length, 1);
+  assert.equal(useStore.getState().previousAnswers[0].text, "Answer one");
+  capturedHandlers!.onToken("Partial second");
+  assert.equal(pipeline.isAnswering(), true);
+
+  // Stop generating cancels active LLM stream WITHOUT stopping audio or clearing session
+  assert.equal(pipeline.cancelAnswerGeneration(), true);
+  assert.equal(abortCount, 1);
+  assert.equal(engineStopped, false);
+  assert.equal(pipeline.running, true);
+  assert.equal(useStore.getState().answering, false);
+  assert.equal(useStore.getState().answerCancelled, true);
+  assert.equal(useStore.getState().answer, "Partial second");
+
+  // Late token after cancellation is ignored
+  capturedHandlers!.onToken(" LATE_IGNORED");
+  assert.equal(useStore.getState().answer, "Partial second");
+
+  // Subsequent Question 3 works cleanly after cancellation
+  assert.equal(pipeline.askManual("Third question after stop?"), true);
+  assert.equal(streamCall, 3);
+  assert.equal(useStore.getState().answerCancelled, false);
+  capturedHandlers!.onToken("Fresh third answer");
+  capturedHandlers!.onDone();
+  assert.equal(useStore.getState().answer, "Fresh third answer");
+
+  // Pause & Resume preserve exact session identity
+  pipeline.pauseListening();
+  assert.equal(pipeline.running, false);
+  assert.equal(pipeline.getSessionState(), "active");
+  assert.equal(pipeline.getActiveSessionId(), initialSessionId);
+  await pipeline.resumeListening();
+  assert.equal(pipeline.running, true);
+  assert.equal(pipeline.getActiveSessionId(), initialSessionId);
+
+  // End session transitions cleanly to ended & clears transient buffers
+  pipeline.endSession("end-session");
+  assert.equal(pipeline.getSessionState(), "ended");
+  assert.equal(useStore.getState().answer, "");
+  assert.equal(useStore.getState().previousAnswers.length, 0);
 });

@@ -1,19 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { proposeCareerMemorySuggestion, type CareerProfileUnion } from "@shared/career";
 import type { FeedbackActionKind } from "@shared/feedback";
-import type { InputSource } from "@shared/types";
+import type { InputSource, TranscriptEntry } from "@shared/types";
 import type { AnswerOptions } from "../lib/pipeline";
 import { useStore, type AnswerEntry } from "../store";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
-import { getReadinessStyle, getSessionStateLabel, getSessionStateStyle } from "../lib/sessionStyle";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
 import {
   AlignLeft,
-  ArrowRight,
   ArrowUp,
   ChevronDown,
   Copy,
@@ -21,6 +19,7 @@ import {
   Loader2,
   Mic,
   RefreshCw,
+  Square,
   Trash2,
   Zap,
 } from "../components/icons";
@@ -54,18 +53,16 @@ function findLastQuestionCandidateIndex(
   return -1;
 }
 
-const EXAMPLE_QUESTIONS = [
-  "Help me introduce myself in a job interview",
-  "Explain how REST APIs work in simple terms",
-  "How should I respond to a client who says our price is too high?",
-];
-
 interface Props {
-  readiness: { ready: boolean; reason: string };
+  aiConfigured: boolean;
+  aiConnectionFailed?: boolean;
+  aiReason: string;
   focusQuestion: string;
   onOpenSettings: (section?: SettingsSection) => void;
+  onOpenCareer: () => void;
   onBannerAction: (kind: FeedbackActionKind) => void;
   onAnswerNow: () => void;
+  onStopGenerating: () => void;
   onAnswerText: (text: string, opts?: AnswerOptions) => void;
   onShorterAnswer: (text: string, opts?: AnswerOptions) => void;
   onAskManual: (question: string) => void;
@@ -73,9 +70,57 @@ interface Props {
 }
 
 /**
- * Unified compound status indicator for the Live workspace.
- * Consolidates session state, transcription state, rolling summary status,
- * and audio channel status into a single accessible component with proper priority hierarchy.
+ * Isolated leaf component for high-frequency mic/system level dots so 23Hz audio
+ * meter updates never trigger full LivePanel or AnswerMarkdown re-renders.
+ */
+const AudioChannelDots = memo(function AudioChannelDots({
+  micEnabled,
+  systemEnabled,
+}: {
+  micEnabled: boolean;
+  systemEnabled: boolean;
+}): JSX.Element | null {
+  const micLevel = useStore((s) => s.micLevel);
+  const systemLevel = useStore((s) => s.systemLevel);
+
+  if (!micEnabled && !systemEnabled) return null;
+
+  const speakingMic = micEnabled && micLevel > 0.014;
+  const speakingSys = systemEnabled && systemLevel > 0.014;
+
+  return (
+    <span className="inline-flex items-center gap-2 font-caption2 text-inherit/85">
+      {systemEnabled && (
+        <span className="inline-flex items-center gap-1">
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-100 ${
+              speakingSys ? "bg-state-success animate-pulse-soft" : "bg-current opacity-40"
+            }`}
+            aria-hidden="true"
+          />
+          <span>{speakingSys ? "Them speaking" : "Call"}</span>
+        </span>
+      )}
+      {micEnabled && (
+        <span className="inline-flex items-center gap-1">
+          <Mic
+            size={11}
+            strokeWidth={1.8}
+            className={`shrink-0 transition-colors duration-100 ${
+              speakingMic ? "text-state-success animate-pulse-soft" : "opacity-65"
+            }`}
+            aria-hidden="true"
+          />
+          <span>{speakingMic ? "You speaking" : "Mic"}</span>
+        </span>
+      )}
+    </span>
+  );
+});
+
+/**
+ * Compact operational badge for the Conversation pane header.
+ * Never reserves artificial dead width when idle.
  */
 function LiveStatusCompound({
   sessionState,
@@ -87,8 +132,6 @@ function LiveStatusCompound({
   onSummaryToggle,
   micEnabled,
   systemEnabled,
-  micLevel,
-  systemLevel,
 }: {
   sessionState: "idle" | "starting" | "active" | "stopping" | "ended";
   listening: boolean;
@@ -99,31 +142,27 @@ function LiveStatusCompound({
   onSummaryToggle: () => void;
   micEnabled: boolean;
   systemEnabled: boolean;
-  micLevel: number;
-  systemLevel: number;
 }): JSX.Element | null {
-  // Priority 1: Rolling summary updating (most immediate)
   if (sessionState === "active" && rollingSummaryStatus === "updating") {
     return (
       <span
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium bg-bg-subtle text-ink-muted"
+        className="inline-flex items-center gap-1.5 rounded-full bg-bg-subtle px-2 py-0.5 font-caption2 font-medium text-ink-muted"
         role="status"
         aria-live="polite"
         aria-atomic="true"
       >
         <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
-        <span>Maintaining context…</span>
+        <span>Summarizing…</span>
       </span>
     );
   }
 
-  // Priority 2: Rolling summary unavailable with content
   if (sessionState === "active" && rollingSummaryStatus === "unavailable" && rollingSummary) {
     return (
       <button
         type="button"
         onClick={onSummaryToggle}
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] bg-state-warning/15 text-state-warning hover:bg-state-warning/25"
+        className={`inline-flex items-center gap-1.5 rounded-full bg-state-warning-soft px-2 py-0.5 font-caption2 font-medium text-state-warning transition-colors hover:opacity-90 ${FOCUS_RING}`}
         aria-expanded={summaryOpen}
         aria-controls="rolling-summary-panel"
       >
@@ -133,46 +172,26 @@ function LiveStatusCompound({
     );
   }
 
-  // Priority 3: Rolling summary updated (show as button to open)
   if (sessionState === "active" && rollingSummaryStatus === "updated") {
     return (
       <button
         type="button"
         onClick={onSummaryToggle}
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] bg-accent-tint text-accent-text hover:bg-accent-soft"
+        className={`inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text transition-colors hover:bg-accent-soft ${FOCUS_RING}`}
         aria-expanded={summaryOpen}
         aria-controls="rolling-summary-panel"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-accent-text" aria-hidden="true" />
-        <span>Context summarized</span>
+        <span>Summary</span>
       </button>
     );
   }
 
-  // Priority 4: Rolling summary unavailable (no content)
-  if (sessionState === "active" && rollingSummaryStatus === "unavailable" && !rollingSummary) {
-    return (
-      <span
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium bg-state-warning/15 text-state-warning"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-state-warning" aria-hidden="true" />
-        <span>Summary unavailable</span>
-      </span>
-    );
-  }
-
-  // Priority 5: Active listening/transcribing
   if (listening) {
-    const isTranscribing = transcribing;
-    const speakingMic = micEnabled && micLevel > 0.014;
-    const speakingSys = systemEnabled && systemLevel > 0.014;
     return (
       <span
-        className={`inline-flex flex-col items-start gap-0.5 rounded-full px-2 py-0.5 font-caption2 font-medium ${
-          isTranscribing
+        className={`inline-flex items-center gap-2 rounded-full px-2.5 py-0.5 font-caption2 font-medium ${
+          transcribing
             ? "bg-accent-tint text-accent-text"
             : "bg-state-success-soft text-state-success"
         }`}
@@ -180,99 +199,38 @@ function LiveStatusCompound({
         aria-live="polite"
         aria-atomic="true"
       >
-        <span className="flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              isTranscribing ? "bg-accent-text animate-pulse-soft" : "bg-state-success"
+              transcribing ? "bg-accent-text animate-pulse-soft" : "bg-state-success"
             }`}
             aria-hidden="true"
           />
-          <span>{isTranscribing ? "Transcribing…" : "Listening"}</span>
+          <span>{transcribing ? "Transcribing…" : "Listening"}</span>
         </span>
-        {(micEnabled || systemEnabled) && (
-          <span className="inline-flex items-center gap-1.5 font-caption1 text-inherit/80">
-            {systemEnabled && (
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 flex-shrink-0 ${
-                    speakingSys ? "bg-state-success animate-pulse-soft" : "bg-inherit/45"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="font-body-strong">{speakingSys ? "Them speaking" : "Them"}</span>
-              </span>
-            )}
-            {micEnabled && (
-              <span className="inline-flex items-center gap-1">
-                <Mic
-                  size={11}
-                  strokeWidth={1.8}
-                  className={`shrink-0 transition-colors duration-100 ${
-                    speakingMic ? "text-state-success animate-pulse-soft" : "text-inherit/60"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="font-body-strong">{speakingMic ? "You speaking" : "You"}</span>
-              </span>
-            )}
-          </span>
-        )}
+        <AudioChannelDots micEnabled={micEnabled} systemEnabled={systemEnabled} />
       </span>
     );
   }
 
-  // Priority 6: Session active but not listening
   if (sessionState === "active") {
-    const speakingMic = micEnabled && micLevel > 0.014;
-    const speakingSys = systemEnabled && systemLevel > 0.014;
     return (
       <span
-        className="inline-flex flex-col items-start gap-0.5 rounded-full px-2 py-0.5 font-caption2 font-medium bg-accent-tint text-accent-text"
+        className="inline-flex items-center gap-1.5 rounded-full bg-bg-elevated px-2 py-0.5 font-caption2 font-medium text-ink-secondary"
         role="status"
         aria-live="polite"
         aria-atomic="true"
       >
-        <span className="flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-accent-text" aria-hidden="true" />
-          <span>Active</span>
-        </span>
-        {(micEnabled || systemEnabled) && (
-          <span className="inline-flex items-center gap-1.5 font-caption1 text-inherit/80">
-            {systemEnabled && (
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full transition-colors duration-100 flex-shrink-0 ${
-                    speakingSys ? "bg-state-success animate-pulse-soft" : "bg-inherit/45"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="font-body-strong">{speakingSys ? "Them speaking" : "Them"}</span>
-              </span>
-            )}
-            {micEnabled && (
-              <span className="inline-flex items-center gap-1">
-                <Mic
-                  size={11}
-                  strokeWidth={1.8}
-                  className={`shrink-0 transition-colors duration-100 ${
-                    speakingMic ? "text-state-success animate-pulse-soft" : "text-inherit/60"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="font-body-strong">{speakingMic ? "You speaking" : "You"}</span>
-              </span>
-            )}
-          </span>
-        )}
+        <span className="h-1.5 w-1.5 rounded-full bg-ink-muted" aria-hidden="true" />
+        <span>Paused</span>
       </span>
     );
   }
 
-  // Priority 7: Starting/stopping states
   if (sessionState === "starting" || sessionState === "stopping") {
     return (
       <span
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium bg-bg-subtle text-ink-secondary"
+        className="inline-flex items-center gap-1.5 rounded-full bg-bg-subtle px-2 py-0.5 font-caption2 font-medium text-ink-secondary"
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -283,11 +241,10 @@ function LiveStatusCompound({
     );
   }
 
-  // Priority 8: Ended state
   if (sessionState === "ended") {
     return (
       <span
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-caption2 font-medium bg-bg-subtle text-ink-muted"
+        className="inline-flex items-center gap-1.5 rounded-full bg-bg-subtle px-2 py-0.5 font-caption2 font-medium text-ink-muted"
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -298,16 +255,84 @@ function LiveStatusCompound({
     );
   }
 
-  // Priority 9: Idle (no status shown)
   return null;
 }
 
+const TranscriptRow = memo(function TranscriptRow({
+  entry,
+  isActiveQuestion,
+  answering,
+  modKey,
+  onAnswerText,
+}: {
+  entry: TranscriptEntry;
+  isActiveQuestion: boolean;
+  answering: boolean;
+  modKey: string;
+  onAnswerText: (text: string, opts?: AnswerOptions) => void;
+}): JSX.Element {
+  const isThem = entry.speaker === "them";
+  const isManual = entry.source === "manual";
+  const canAnswerTurn = isThem || isManual;
+  const isPastQuestion = canAnswerTurn && !isActiveQuestion && looksLikeQuestion(entry.text);
+
+  return (
+    <article className="transcript-item group mb-3.5">
+      <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
+        <span className={canAnswerTurn ? "font-body-strong text-ink-secondary" : ""}>
+          {isThem ? "Them" : isManual ? "You · Asked" : "You"}
+        </span>
+        <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
+        {canAnswerTurn && !isActiveQuestion && (
+          <Tooltip label={`Generate answer for this remark (${modKey}+Enter)`}>
+            <button
+              type="button"
+              onClick={() =>
+                onAnswerText(entry.text, {
+                  focusRole: isThem ? "other" : "user",
+                  focusSource: (entry.source ?? (isThem ? "live" : "manual")) as InputSource,
+                  action: "answer",
+                })
+              }
+              disabled={answering}
+              className={`ml-auto rounded px-1.5 py-0.5 font-caption2 font-medium text-accent-text/75 transition-colors hover:bg-accent-tint/50 hover:text-accent-text disabled:opacity-30 ${FOCUS_RING}`}
+            >
+              Answer
+            </button>
+          </Tooltip>
+        )}
+      </div>
+
+      {isActiveQuestion ? (
+        <div className="mt-1.5 rounded-lg bg-accent-tint px-3 py-2.5">
+          <div className="mb-0.5 font-caption2 font-medium text-accent-text">Question</div>
+          <p className="break-words font-body leading-[1.55] text-ink-primary">{entry.text}</p>
+        </div>
+      ) : (
+        <p
+          className={`break-words font-body leading-[1.58] ${
+            isPastQuestion
+              ? "border-l-2 border-accent-border pl-2.5 text-ink-secondary"
+              : "text-ink-muted"
+          }`}
+        >
+          {entry.text}
+        </p>
+      )}
+    </article>
+  );
+});
+
 export function LivePanel({
-  readiness,
+  aiConfigured,
+  aiConnectionFailed = false,
+  aiReason,
   focusQuestion,
   onOpenSettings,
+  onOpenCareer,
   onBannerAction,
   onAnswerNow,
+  onStopGenerating,
   onAnswerText,
   onShorterAnswer,
   onAskManual,
@@ -316,15 +341,16 @@ export function LivePanel({
   const settings = useStore((s) => s.settings);
   const sessionId = useStore((s) => s.sessionId);
   const sessionState = useStore((s) => s.sessionState);
+  const sessionContext = useStore((s) => s.sessionContext);
+  const setSessionContext = useStore((s) => s.setSessionContext);
   const rollingSummary = useStore((s) => s.rollingSummary);
   const rollingSummaryStatus = useStore((s) => s.rollingSummaryStatus);
   const listening = useStore((s) => s.listening);
   const transcribing = useStore((s) => s.transcribing);
-  const micLevel = useStore((s) => s.micLevel);
-  const systemLevel = useStore((s) => s.systemLevel);
   const transcript = useStore((s) => s.transcript);
   const answer = useStore((s) => s.answer);
   const answering = useStore((s) => s.answering);
+  const answerCancelled = useStore((s) => s.answerCancelled);
   const activeQuestion = useStore((s) => s.activeQuestion);
   const activeFocusRole = useStore((s) => s.activeFocusRole);
   const activeFocusSource = useStore((s) => s.activeFocusSource);
@@ -340,31 +366,38 @@ export function LivePanel({
   const [summaryOpenSessionId, setSummaryOpenSessionId] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [narrowPane, setNarrowPane] = useState<"answer" | "conversation">("answer");
+
   const summaryOpen = Boolean(
     rollingSummary && sessionState === "active" && summaryOpenSessionId === sessionId,
   );
 
-  // Derived values used in command palette
   const hasContent = transcript.length > 0 || Boolean(answer) || previousAnswers.length > 0;
   const lastThemIndex = findLastQuestionCandidateIndex(transcript);
-  const effectiveFocus = activeQuestion || focusQuestion;
-  const activeQuestionText =
-    effectiveFocus || (lastThemIndex >= 0 ? transcript[lastThemIndex].text : "");
+  const latestCandidateText = lastThemIndex >= 0 ? transcript[lastThemIndex].text : "";
   const hasOtherSpeakerTurn = lastThemIndex >= 0;
 
-  // Stable callbacks for command palette actions
-  const copyText = useCallback(async (text: string, label = "Answer copied", dedupeKey = "clipboard:copy"): Promise<void> => {
-    if (!text) return;
-    const ok = await copyTextToClipboard(text);
-    if (ok) {
-      feedback.success(label, dedupeKey);
-    } else {
-      feedback.error(
-        "Eave couldn't copy to your clipboard. Check clipboard permissions and try again.",
-        "clipboard:error",
-      );
-    }
-  }, []);
+  // Derived real question for the currently active/last answer.
+  const effectiveFocus = activeQuestion || focusQuestion;
+  const activeQuestionText = effectiveFocus || latestCandidateText;
+  const hasUnansweredLatestTurn =
+    hasOtherSpeakerTurn && !answering && (!answer || latestCandidateText !== activeQuestion);
+
+  const copyText = useCallback(
+    async (text: string, label = "Answer copied", dedupeKey = "clipboard:copy"): Promise<void> => {
+      if (!text) return;
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        feedback.success(label, dedupeKey);
+      } else {
+        feedback.error(
+          "Eave couldn't copy to your clipboard. Check clipboard permissions and try again.",
+          "clipboard:error",
+        );
+      }
+    },
+    [],
+  );
 
   const copyTranscript = useCallback(async (): Promise<void> => {
     if (transcript.length === 0) return;
@@ -374,92 +407,121 @@ export function LivePanel({
     await copyText(text, "Transcript copied", "clipboard:transcript");
   }, [transcript, copyText]);
 
-  // Command palette items
-  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => [
-    {
-      id: "answer-now",
-      label: "Answer now",
-      description: "Generate answer for latest remark",
-      keywords: ["answer", "generate", "reply"],
-      section: "Session",
-      action: () => { if (hasOtherSpeakerTurn && !answering && !answer && onAnswerNow) onAnswerNow(); },
-      disabled: !(hasOtherSpeakerTurn && !answering && !answer),
-    },
-    {
-      id: "clear-session",
-      label: "Clear conversation",
-      description: "Start a new session",
-      keywords: ["clear", "reset", "new", "session"],
-      section: "Session",
-      action: () => { if (hasContent) setConfirmClearOpen(true); else onClear(); },
-      disabled: !hasContent && sessionState !== "active",
-    },
-    {
-      id: "copy-transcript",
-      label: "Copy transcript",
-      description: "Copy full conversation to clipboard",
-      keywords: ["copy", "transcript", "clipboard"],
-      section: "Session",
-      action: () => void copyTranscript(),
-      disabled: transcript.length === 0,
-    },
-    {
-      id: "open-ai-settings",
-      label: "Configure AI provider",
-      description: "Open AI settings",
-      keywords: ["ai", "settings", "provider", "configure"],
-      section: "Settings",
-      action: () => onOpenSettings("ai"),
-    },
-    {
-      id: "open-capture-settings",
-      label: "Configure audio capture",
-      description: "Open capture settings",
-      keywords: ["audio", "capture", "microphone", "system"],
-      section: "Settings",
-      action: () => onOpenSettings("audio"),
-    },
-    {
-      id: "propose-career-insight",
-      label: "Propose career insight",
-      description: "Queue current answer for Career Memory review",
-      keywords: ["career", "memory", "insight", "propose", "save"],
-      section: "Career",
-      action: async () => {
-        if (!answer) return;
-        try {
-          const current = await window.keet.career.get();
-          const proposed = proposeCareerMemorySuggestion(
-            current as CareerProfileUnion,
-            {
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(
+    () => [
+      {
+        id: "answer-now",
+        label: "Answer now",
+        description: "Generate answer for latest remark",
+        keywords: ["answer", "generate", "reply"],
+        section: "Session",
+        action: () => {
+          if (hasOtherSpeakerTurn && !answering) onAnswerNow();
+        },
+        disabled: !(hasOtherSpeakerTurn && !answering),
+      },
+      {
+        id: "stop-generating",
+        label: "Stop generating",
+        description: "Cancel current answer generation",
+        keywords: ["stop", "cancel", "abort"],
+        section: "Session",
+        action: () => {
+          if (answering) onStopGenerating();
+        },
+        disabled: !answering,
+      },
+      {
+        id: "clear-session",
+        label: "New session",
+        description: "Clear conversation and start fresh",
+        keywords: ["clear", "reset", "new", "session"],
+        section: "Session",
+        action: () => {
+          if (hasContent) setConfirmClearOpen(true);
+          else onClear();
+        },
+        disabled: !hasContent && sessionState !== "active",
+      },
+      {
+        id: "copy-transcript",
+        label: "Copy transcript",
+        description: "Copy full conversation to clipboard",
+        keywords: ["copy", "transcript", "clipboard"],
+        section: "Session",
+        action: () => void copyTranscript(),
+        disabled: transcript.length === 0,
+      },
+      {
+        id: "open-ai-settings",
+        label: "Configure AI provider",
+        description: "Open AI settings",
+        keywords: ["ai", "settings", "provider", "configure"],
+        section: "Settings",
+        action: () => onOpenSettings("ai"),
+      },
+      {
+        id: "open-capture-settings",
+        label: "Configure audio capture",
+        description: "Open audio capture settings",
+        keywords: ["audio", "capture", "microphone", "system"],
+        section: "Settings",
+        action: () => onOpenSettings("audio"),
+      },
+      {
+        id: "propose-career-insight",
+        label: "Propose career insight",
+        description: "Queue current answer for Career Memory review",
+        keywords: ["career", "memory", "insight", "propose", "save"],
+        section: "Career",
+        action: async () => {
+          if (!answer) return;
+          try {
+            const current = await window.keet.career.get();
+            const proposed = proposeCareerMemorySuggestion(current as CareerProfileUnion, {
               category: "achievement",
               title: activeQuestionText.slice(0, 120),
               content: answer.slice(0, 1200),
               sourceType: "conversation",
               sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
-            },
-          );
-          if (proposed.suggestion) {
-            await window.keet.career.save(proposed.profile);
-            feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
-          } else {
-            feedback.toast("Already queued or contains restricted tokens", { tone: "warning" });
+            });
+            if (proposed.suggestion) {
+              await window.keet.career.save(proposed.profile);
+              feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
+            } else {
+              feedback.toast("Already queued or contains restricted tokens", { tone: "warning" });
+            }
+          } catch {
+            feedback.toast("Could not propose career insight", { tone: "error" });
           }
-        } catch {
-          feedback.toast("Could not propose career insight", { tone: "error" });
-        }
+        },
+        disabled: !answer,
       },
-      disabled: !answer,
-    },
-    {
-      id: "open-career-workspace",
-      label: "Open Career Workspace",
-      description: "Open Career Intelligence workspace",
-      keywords: ["career", "workspace", "profile", "resume", "jobs"],
-      section: "Career",
-      action: () => window.keet.app.showControl(),
-    },
-  ], [hasOtherSpeakerTurn, answering, answer, hasContent, sessionState, transcript.length, activeQuestionText, onAnswerNow, onClear, onOpenSettings, copyTranscript]);
+      {
+        id: "open-career-workspace",
+        label: "Open Career workspace",
+        description: "Switch to Career & Master CV workspace",
+        keywords: ["career", "workspace", "profile", "resume", "cv"],
+        section: "Career",
+        action: () => onOpenCareer(),
+      },
+    ],
+    [
+      hasOtherSpeakerTurn,
+      answering,
+      answer,
+      hasContent,
+      sessionState,
+      transcript.length,
+      activeQuestionText,
+      onAnswerNow,
+      onStopGenerating,
+      onClear,
+      onOpenSettings,
+      onOpenCareer,
+      copyTranscript,
+    ],
+  );
 
   const feedRef = useRef<HTMLDivElement>(null);
   const feedStickRef = useRef(true);
@@ -467,7 +529,6 @@ export function LivePanel({
   const composerRef = useRef<HTMLInputElement>(null);
   const prevAnsweringRef = useRef(false);
 
-  // Track whether the user is near the bottom of the transcript so new speech never yanks their scroll position.
   const handleFeedScroll = (): void => {
     const el = feedRef.current;
     if (!el) return;
@@ -487,7 +548,6 @@ export function LivePanel({
     }
   }, [transcript]);
 
-  // When a brand-new answer begins, bring the reading pane cleanly back to the top so the lead sentence is visible.
   useEffect(() => {
     if (answering && !prevAnsweringRef.current) {
       answerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -505,52 +565,42 @@ export function LivePanel({
 
   // Global keyboard shortcuts for Live Panel
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       const isMac = navigator.platform.toLowerCase().includes("mac");
       const modKey = isMac ? e.metaKey : e.ctrlKey;
 
-      // ⌘Enter / Ctrl+Enter: Answer now (generate answer for latest remark)
+      // Cmd/Ctrl+Enter: Answer latest remark (works for first and subsequent questions)
       if (modKey && e.key === "Enter") {
         e.preventDefault();
-        if (hasOtherSpeakerTurn && !answering && !answer && onAnswerNow) {
+        if (hasOtherSpeakerTurn && !answering) {
           onAnswerNow();
         }
       }
 
-      // ⌘K / Ctrl+K: Open command palette (global)
-      if (modKey && e.key === "k") {
+      // Cmd/Ctrl+K: Command palette
+      if (modKey && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
-        // Dispatch custom event for global command palette
         window.dispatchEvent(new CustomEvent("eave:command-palette"));
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [answering, answer, hasOtherSpeakerTurn, onAnswerNow]);
+  }, [answering, hasOtherSpeakerTurn, onAnswerNow]);
 
-  // Command palette event listener
   useEffect(() => {
-    const onCommandPalette = () => setCommandPaletteOpen(true);
+    const onCommandPalette = (): void => setCommandPaletteOpen(true);
     window.addEventListener("eave:command-palette", onCommandPalette as EventListener);
-    return () => window.removeEventListener("eave:command-palette", onCommandPalette as EventListener);
+    return () =>
+      window.removeEventListener("eave:command-palette", onCommandPalette as EventListener);
   }, []);
 
   const submitManual = (): void => {
     const q = manualInput.trim();
     if (!q || answering) return;
     setManualInput("");
+    setNarrowPane("answer");
     onAskManual(q);
-  };
-
-  const handleExampleClick = (question: string): void => {
-    if (answering) return;
-    if (readiness.ready) {
-      onAskManual(question);
-    } else {
-      setManualInput(question);
-      composerRef.current?.focus();
-    }
   };
 
   const activeQuestionIndex = findHighlightedQuestionIndex(
@@ -565,52 +615,102 @@ export function LivePanel({
   const providerName =
     activeProviderLabel || (settings ? formatProviderLabel(settings) : "");
 
-  // answerMeta for display in right pane header
   const answerMeta = answering
     ? "Writing…"
     : answer && providerName
       ? providerName
       : "";
 
-  // Determine AI generation state
   const aiGenerationState = answering
-    ? (answer ? "streaming" : "thinking")
-    : (answer ? "done" : (error ? "failed" : "idle"));
+    ? answer
+      ? "streaming"
+      : "thinking"
+    : answerCancelled
+      ? "cancelled"
+      : answer
+        ? "done"
+        : error
+          ? "failed"
+          : "idle";
+
+  const hasSessionFocus = sessionContext.focus.trim().length > 0;
+  const renderTranscriptItem = useCallback(
+    (entry: TranscriptEntry, idx: number) => (
+      <TranscriptRow
+        entry={entry}
+        isActiveQuestion={idx === activeQuestionIndex}
+        answering={answering}
+        modKey={modKey}
+        onAnswerText={onAnswerText}
+      />
+    ),
+    [activeQuestionIndex, answering, modKey, onAnswerText],
+  );
+  const transcriptItemKey = useCallback((entry: TranscriptEntry) => entry.id, []);
 
   return (
     <div className="flex h-full flex-col bg-bg-app">
-      {/* Unified deduplicated persistent banner stack */}
       <BannerStack onAction={onBannerAction} />
 
-      {/* Asymmetric two-pane workspace: quiet 4.4fr Conversation | prominent 7.6fr Suggested answer */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(290px,4.4fr)_minmax(0,7.6fr)]">
-        {/* Left Pane: Quiet Conversation Transcript + Pill Composer */}
+      {/* Compact responsive pane switcher (< 720px) so neither pane crushes below desktop width */}
+      <div
+        role="tablist"
+        aria-label="Workspace panes"
+        className="flex shrink-0 items-center gap-1 border-b border-line-subtle bg-bg-app px-3 py-1.5 min-[720px]:hidden"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={narrowPane === "answer"}
+          onClick={() => setNarrowPane("answer")}
+          className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+            narrowPane === "answer"
+              ? "bg-accent-tint text-accent-text"
+              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+          }`}
+        >
+          Suggested answer
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={narrowPane === "conversation"}
+          onClick={() => setNarrowPane("conversation")}
+          className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+            narrowPane === "conversation"
+              ? "bg-accent-tint text-accent-text"
+              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+          }`}
+        >
+          Conversation{transcript.length > 0 ? ` (${transcript.length})` : ""}
+        </button>
+      </div>
+
+      {/* Main two-pane workspace at >= 720px, tabbed single-pane below */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 min-[720px]:grid-cols-[minmax(250px,4.1fr)_minmax(0,7.9fr)]">
+        {/* Left Pane: Conversation Transcript + Manual Composer */}
         <section
           aria-label="Conversation"
-          className="relative flex min-h-0 flex-col border-b border-line-subtle bg-bg-app md:border-b-0 md:border-r"
+          className={`relative min-h-0 flex-col border-line-subtle bg-bg-app min-[720px]:flex min-[720px]:border-r ${
+            narrowPane === "conversation" ? "flex" : "hidden"
+          }`}
         >
-          <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-3.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="font-caption1 text-ink-muted shrink-0">Conversation</h2>
-
-              {/* Unified compound status indicator - fixed width to prevent layout shift */}
-              <div className="min-w-[200px] flex-shrink-0" aria-live="polite" aria-atomic="true">
-                <LiveStatusCompound
-                  sessionState={sessionState}
-                  listening={listening}
-                  transcribing={transcribing}
-                  rollingSummaryStatus={rollingSummaryStatus}
-                  rollingSummary={rollingSummary}
-                  summaryOpen={summaryOpen}
-                  onSummaryToggle={() => setSummaryOpenSessionId(summaryOpen ? null : sessionId)}
-                  micEnabled={micEnabled}
-                  systemEnabled={systemEnabled}
-                  micLevel={micLevel}
-                  systemLevel={systemLevel}
-                />
-              </div>
+          <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">Conversation</h2>
+              <LiveStatusCompound
+                sessionState={sessionState}
+                listening={listening}
+                transcribing={transcribing}
+                rollingSummaryStatus={rollingSummaryStatus}
+                rollingSummary={rollingSummary}
+                summaryOpen={summaryOpen}
+                onSummaryToggle={() => setSummaryOpenSessionId(summaryOpen ? null : sessionId)}
+                micEnabled={micEnabled}
+                systemEnabled={systemEnabled}
+              />
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex shrink-0 items-center gap-1">
               <Tooltip label="Copy transcript">
                 <IconButton
                   size="xs"
@@ -622,7 +722,7 @@ export function LivePanel({
                   <Copy size={14} strokeWidth={ICON_STROKE} />
                 </IconButton>
               </Tooltip>
-              <Tooltip label="New session (clear conversation)">
+              <Tooltip label="Clear and start a new session">
                 <IconButton
                   size="xs"
                   variant="ghost"
@@ -639,13 +739,31 @@ export function LivePanel({
             </div>
           </div>
 
+          {hasSessionFocus && (
+            <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-subtle px-2.5 py-1.5 font-caption2 text-ink-secondary">
+              <span className="truncate" title={sessionContext.focus}>
+                <span className="font-medium text-ink-primary">Focus:</span> {sessionContext.focus}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSessionContext({ focus: "", instructions: "" })}
+                className={`shrink-0 font-caption2 text-ink-muted hover:text-ink-primary ${FOCUS_RING}`}
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           {summaryOpen && rollingSummary && sessionState === "active" && (
-            <div className="mx-4 mb-2 rounded-lg border border-line-subtle bg-bg-surface px-3 py-2.5 font-caption2 text-ink-secondary">
+            <div
+              id="rolling-summary-panel"
+              className="mx-4 mb-2 rounded-lg border border-line-subtle bg-bg-surface px-3 py-2.5 font-caption2 text-ink-secondary"
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-ink-primary">
                   Session summary · {rollingSummary.coveredTurnCount} earlier turns
                 </span>
-                <span className="font-caption2 text-ink-muted">Temporary · Cleared on reset</span>
+                <span className="font-caption2 text-ink-muted">Temporary</span>
               </div>
               {rollingSummary.sections.objective && (
                 <p className="mt-1.5 leading-snug text-ink-primary">
@@ -687,81 +805,21 @@ export function LivePanel({
             className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-2"
           >
             {transcript.length === 0 ? (
-              <div className="space-y-3 pt-0.5">
-                <p className="font-body leading-relaxed text-ink-secondary">
-                  Speech from your call will appear here.
-                </p>
-              </div>
+              <p className="pt-0.5 font-body leading-relaxed text-ink-muted">
+                Your conversation will appear here.
+              </p>
             ) : (
               <VirtualList
                 items={transcript}
-                itemKey={(entry) => entry.id}
+                itemKey={transcriptItemKey}
                 estimatedItemHeight={120}
                 role="feed"
                 ariaLabel="Conversation transcript"
-                renderItem={(entry, idx) => {
-                  const isThem = entry.speaker === "them";
-                  const isManual = entry.source === "manual";
-                  const canAnswerTurn = isThem || isManual;
-                  const isActiveQuestion = idx === activeQuestionIndex;
-                  const isPastQuestion =
-                    canAnswerTurn && !isActiveQuestion && looksLikeQuestion(entry.text);
-
-                  return (
-                    <article key={entry.id} className="transcript-item group mb-3.5">
-                      <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
-                        <span className={canAnswerTurn ? "font-body-strong text-ink-secondary" : ""}>
-                          {isThem ? "Them" : isManual ? "You · Asked" : "You"}
-                        </span>
-                        <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
-                        {canAnswerTurn && !isActiveQuestion && (
-                          <Tooltip label={`Generate answer for this remark (${modKey}+Enter)`}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAnswerText(entry.text, {
-                                  focusRole: isThem ? "other" : "user",
-                                  focusSource: (entry.source ?? (isThem ? "live" : "manual")) as InputSource,
-                                  action: "answer",
-                                })
-                              }
-                              disabled={answering}
-                              className={`ml-auto rounded px-1.5 py-0.5 font-caption2 font-medium text-accent-text/70 transition-colors hover:text-accent-text hover:bg-accent-tint/50 disabled:opacity-30 ${FOCUS_RING}`}
-                            >
-                              Answer
-                            </button>
-                          </Tooltip>
-                        )}
-                      </div>
-
-                      {isActiveQuestion ? (
-                        <div className="mt-1.5 rounded-lg bg-accent-tint px-3 py-2.5">
-                          <div className="mb-0.5 font-caption2 font-medium text-accent-text">
-                            Question
-                          </div>
-                          <p className="break-words font-body leading-[1.55] text-ink-primary">
-                            {entry.text}
-                          </p>
-                        </div>
-                      ) : (
-                        <p
-                          className={`break-words font-body leading-[1.58] ${
-                            isPastQuestion
-                              ? "border-l-2 border-accent-border pl-2.5 text-ink-secondary"
-                              : "text-ink-muted"
-                          }`}
-                        >
-                          {entry.text}
-                        </p>
-                      )}
-                    </article>
-                  );
-                }}
+                renderItem={renderTranscriptItem}
               />
             )}
           </div>
 
-          {/* Non-intrusive jump-to-latest pill if new speech arrived while user scrolled up */}
           {showJumpToLatest && (
             <div className="pointer-events-none absolute bottom-[74px] left-1/2 z-10 -translate-x-1/2">
               <button
@@ -775,11 +833,11 @@ export function LivePanel({
             </div>
           )}
 
-          {/* Sleek pill composer - refined with design tokens */}
+          {/* Permanent manual question input */}
           <div className="shrink-0 px-4 pb-4 pt-2.5">
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3.5 pr-3 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3.5 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
               <label htmlFor="prompt-input" className="visually-hidden">
-                Ask Eave anything
+                Ask Eave a question
               </label>
               <input
                 ref={composerRef}
@@ -796,7 +854,7 @@ export function LivePanel({
                   }
                 }}
                 disabled={answering}
-                placeholder="Ask Eave anything"
+                placeholder="Ask a question…"
                 className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
               />
               <IconButton
@@ -815,69 +873,94 @@ export function LivePanel({
           </div>
         </section>
 
-        {/* Right Pane: Suggested Answer Workspace (Primary Focal Center) */}
-        <section aria-label="Suggested answer" className="flex min-h-0 flex-col bg-bg-app">
-          <div className="flex shrink-0 items-center justify-between gap-3 px-7 pb-2 pt-3.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="font-caption1 text-ink-muted shrink-0">Suggested answer</h2>
+        {/* Right Pane: Suggested Answer Workspace */}
+        <section
+          aria-label="Suggested answer"
+          className={`min-h-0 flex-col bg-bg-app min-[720px]:flex ${
+            narrowPane === "answer" ? "flex" : "hidden"
+          }`}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-3.5 min-[720px]:px-7">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
+                Suggested answer
+              </h2>
               {previousAnswers.length > 0 && (answer || answering) && (
-                <span className="rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text shrink-0">
+                <span className="shrink-0 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text">
                   Latest
                 </span>
               )}
 
-              {/* AI Generation State Indicator - refined with design tokens, fixed width to prevent layout shift */}
-              <div className="min-w-[180px] flex-shrink-0" aria-live="polite" aria-atomic="true">
-                {(() => {
-                  if (aiGenerationState === "thinking") {
-                    return (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text" aria-live="polite">
-                        <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
-                        <span>Thinking…</span>
-                      </span>
-                    );
-                  }
-                  if (aiGenerationState === "streaming") {
-                    return (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text" aria-live="polite">
-                        <span className="h-1.5 w-1.5 rounded-full bg-accent-text animate-pulse-soft" aria-hidden="true" />
-                        <span>Generating…</span>
-                      </span>
-                    );
-                  }
-                  if (aiGenerationState === "failed") {
-                    return (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-state-error/15 px-2 py-0.5 font-caption2 font-medium text-state-error" aria-live="assertive">
-                        <span className="h-1.5 w-1.5 rounded-full bg-state-error" aria-hidden="true" />
-                        <span>Failed</span>
-                      </span>
-                    );
-                  }
-                  if (aiGenerationState === "done") {
-                    return null;
-                  }
-                  return (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-bg-subtle px-2 py-0.5 font-caption2 font-medium text-ink-muted" aria-live="polite">
-                      <span className="h-1.5 w-1.5 rounded-full bg-ink-muted" aria-hidden="true" />
-                      <span>Ready</span>
-                    </span>
-                  );
-                })()}
-              </div>
+              {aiGenerationState === "thinking" && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+                  <span>Thinking…</span>
+                </span>
+              )}
+              {aiGenerationState === "streaming" && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-accent-text animate-pulse-soft"
+                    aria-hidden="true"
+                  />
+                  <span>Generating…</span>
+                </span>
+              )}
+              {aiGenerationState === "cancelled" && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-bg-elevated px-2 py-0.5 font-caption2 font-medium text-ink-secondary"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-ink-muted" aria-hidden="true" />
+                  <span>Stopped</span>
+                </span>
+              )}
+              {aiGenerationState === "failed" && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-state-error-soft px-2 py-0.5 font-caption2 font-medium text-state-error"
+                  role="status"
+                  aria-live="assertive"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-state-error" aria-hidden="true" />
+                  <span>Failed</span>
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-2.5" aria-live="polite">
+            <div className="flex shrink-0 items-center gap-2.5" aria-live="polite">
               {answerMeta && (
-                <span className="font-caption1 tabular-nums text-ink-muted">{answerMeta}</span>
+                <span className="hidden font-caption1 tabular-nums text-ink-muted sm:inline">
+                  {answerMeta}
+                </span>
               )}
-              {hasOtherSpeakerTurn && !answering && !answer && (
+              {answering && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={onStopGenerating}
+                  title="Stop generating current answer"
+                >
+                  <Square size={12} strokeWidth={ICON_STROKE} className="fill-current" aria-hidden="true" />
+                  <span className="font-body-strong">Stop generating</span>
+                </Button>
+              )}
+              {hasUnansweredLatestTurn && (
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={onAnswerNow}
                   title={`Generate answer for latest remark (${modKey}+Enter)`}
                 >
-                  <Zap size={13} strokeWidth={ICON_STROKE} />
+                  <Zap size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                   <span className="font-body-strong">Answer now</span>
                 </Button>
               )}
@@ -885,10 +968,27 @@ export function LivePanel({
           </div>
 
           {/* Scrollable Answer Column */}
-          <div ref={answerRef} className="scroll-panel min-h-0 flex-1 overflow-y-auto px-7 pb-8 pt-2">
-            {answer || answering || previousAnswers.length > 0 ? (
+          <div
+            ref={answerRef}
+            className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-2 min-[720px]:px-7"
+          >
+            {answer || answering || answerCancelled || Boolean(error) || previousAnswers.length > 0 ? (
               <div className="max-w-[65ch] pt-0.5">
-                {/* Latest Suggested Answer (Primary Prominence) */}
+                {/* Real Current-Question Anchor (never hardcoded) */}
+                {(answer || answering || answerCancelled || Boolean(error)) && activeQuestionText && (
+                  <div className="mb-3.5 flex items-baseline gap-2 rounded-md border border-line-subtle bg-bg-subtle px-3 py-2">
+                    <span className="shrink-0 font-caption2 font-medium text-ink-muted">
+                      Question
+                    </span>
+                    <p
+                      className="min-w-0 line-clamp-2 font-body text-ink-primary"
+                      title={activeQuestionText}
+                    >
+                      {activeQuestionText}
+                    </p>
+                  </div>
+                )}
+
                 {answering && !answer ? (
                   <div className="pt-1" aria-label="Generating suggested answer">
                     <Skeleton className="mb-5 h-4 w-[62%]" />
@@ -906,7 +1006,6 @@ export function LivePanel({
                       className="font-body"
                     />
 
-                    {/* Accessible post-answer actions - refined */}
                     {!answering && (
                       <div className="mt-5 flex flex-wrap items-center gap-1.5">
                         <Button
@@ -998,13 +1097,68 @@ export function LivePanel({
                       </div>
                     )}
                   </div>
+                ) : answerCancelled ? (
+                  <Notice
+                    tone="info"
+                    compact
+                    message="Answer generation stopped. Ask another question or retry below."
+                    action={
+                      activeQuestionText ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            onAnswerText(activeQuestionText, {
+                              focusRole: activeFocusRole,
+                              focusSource: activeFocusSource,
+                              action: "answer",
+                            })
+                          }
+                        >
+                          Retry
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : error ? (
+                  <Notice
+                    tone="error"
+                    compact
+                    message={error}
+                    action={
+                      <div className="flex items-center gap-1.5">
+                        {activeQuestionText && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              onAnswerText(activeQuestionText, {
+                                focusRole: activeFocusRole,
+                                focusSource: activeFocusSource,
+                                action: "answer",
+                              })
+                            }
+                          >
+                            Retry
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => onOpenSettings("ai")}
+                        >
+                          AI settings
+                        </Button>
+                      </div>
+                    }
+                  />
                 ) : null}
 
-                {/* Previous Answers (Visually Subordinate & Quietly Separated) - refined */}
+                {/* Previous Answers */}
                 {previousAnswers.length > 0 && (
                   <div className="mt-8 border-t border-line-subtle pt-5">
                     <div className="mb-3 flex items-center justify-between">
-                      <h3 className="font-caption1 text-ink-muted">
+                      <h3 className="font-caption1 font-medium text-ink-muted">
                         Previous answers ({previousAnswers.length})
                       </h3>
                     </div>
@@ -1035,105 +1189,19 @@ export function LivePanel({
                 )}
               </div>
             ) : (
-              /* Calm centered Empty State — no large empty answer box */
-              <div className="mx-auto flex h-full w-full max-w-[436px] flex-col justify-center pb-8">
+              /* Calm minimal empty state — no hardcoded example questions or repeated status pills */
+              <div className="mx-auto flex h-full w-full max-w-[420px] flex-col justify-center pb-8">
                 <EmptyState
                   icon={<EaveMark size={20} />}
-                  title={sessionState === "active" ? (listening ? "Live session in progress" : "Session active") : "Ask, or start listening"}
-                  description={sessionState === "active"
-                    ? (listening
-                        ? "Transcript and answers will appear here as the conversation unfolds."
-                        : "Start listening or ask a question to begin.")
-                    : "Answers appear here as the conversation unfolds."}
+                  title="Start listening or ask a question."
+                  description="Answers appear here as your session unfolds."
                 >
-                  {/* Status indicators when no answer yet */}
-                  <div className="mt-4 space-y-3">
-                    {/* Session state indicator */}
-                    {(() => {
-                      const style = getSessionStateStyle(sessionState, listening);
-                      return (
-                        <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 font-caption1 font-medium ${style.bg} ${style.text}`}>
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${style.dotBg} ${style.dotAnimation ?? ""}`}
-                            aria-hidden="true"
-                          />
-                          <span>{getSessionStateLabel(sessionState, listening)}</span>
-                        </div>
-                      );
-                    })()}
-
-                    {/* AI readiness indicator */}
-                    {(() => {
-                      const style = getReadinessStyle(readiness.ready);
-                      return (
-                        <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 font-caption1 font-medium ${style.bg} ${style.text}`}>
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${style.dotBg}`}
-                            aria-hidden="true"
-                          />
-                          <span>{readiness.ready ? "AI provider connected" : readiness.reason}</span>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Audio sources indicator */}
-                    <div className="inline-flex items-center gap-2 rounded-full bg-bg-subtle px-3 py-1.5 font-caption1 font-medium text-ink-secondary">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          settings?.capture.micEnabled ? "bg-state-success" : "bg-ink-muted"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>Mic: {settings?.capture.micEnabled ? "Enabled" : "Disabled"}</span>
-                      <span className="w-px h-4 bg-line mx-1" aria-hidden="true" />
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          settings?.capture.systemEnabled ? "bg-state-success" : "bg-ink-muted"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>Call: {settings?.capture.systemEnabled ? "Enabled" : "Disabled"}</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 space-y-2">
-                    {EXAMPLE_QUESTIONS.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => handleExampleClick(q)}
-                        className={`group flex w-full items-center justify-between gap-3 rounded-[10px] border border-line bg-bg-surface px-3.5 py-2.5 text-left font-body-strong text-ink-primary transition-colors hover:border-line-strong hover:bg-bg-elevated ${FOCUS_RING}`}
-                      >
-                        <span className="min-w-0 flex-1 leading-snug">{q}</span>
-                        <ArrowRight
-                          size={15}
-                          strokeWidth={ICON_STROKE}
-                          aria-hidden="true"
-                          className="shrink-0 text-ink-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink-primary"
-                        />
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-caption1 text-ink-muted">
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd ariaLabel={`${modKey} key`}>{modKey}</Kbd>
-                      <Kbd ariaLabel="Enter key">Enter</Kbd>
-                      <span className="ml-0.5">answer now</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd ariaLabel={`${modKey} key`}>{modKey}</Kbd>
-                      <Kbd ariaLabel="Backslash key">\\</Kbd>
-                      <span className="ml-0.5">overlay</span>
-                    </span>
-                  </div>
-
-                  {!readiness.ready && (
+                  {!aiConfigured ? (
                     <Notice
                       tone="warning"
                       compact
                       className="mt-5"
-                      message="Connect an AI provider to generate responses."
+                      message={aiReason || "Connect an AI provider to generate responses."}
                       action={
                         <Button
                           variant="secondary"
@@ -1144,61 +1212,158 @@ export function LivePanel({
                         </Button>
                       }
                     />
-                  )}
+                  ) : aiConnectionFailed ? (
+                    <Notice
+                      tone="error"
+                      compact
+                      className="mt-5"
+                      message="Last AI connection check failed. Review your provider settings before starting."
+                      action={
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => onOpenSettings("ai")}
+                        >
+                          AI settings
+                        </Button>
+                      }
+                    />
+                  ) : error ? (
+                  <Notice
+                    tone="error"
+                    compact
+                    message={error}
+                    action={
+                      <div className="flex items-center gap-1.5">
+                        {activeQuestionText && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              onAnswerText(activeQuestionText, {
+                                focusRole: activeFocusRole,
+                                focusSource: activeFocusSource,
+                                action: "answer",
+                              })
+                            }
+                          >
+                            Retry
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => onOpenSettings("ai")}
+                        >
+                          AI settings
+                        </Button>
+                      </div>
+                    }
+                  />
+                ) : null}
+
+                  <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-caption1 text-ink-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd ariaLabel={`${modKey} key`}>{modKey}</Kbd>
+                      <Kbd ariaLabel="Enter key">Enter</Kbd>
+                      <span className="ml-0.5">answer latest</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd ariaLabel={`${modKey} key`}>{modKey}</Kbd>
+                      <Kbd ariaLabel="Backslash key">\</Kbd>
+                      <span className="ml-0.5">overlay</span>
+                    </span>
+                  </div>
                 </EmptyState>
               </div>
             )}
           </div>
+
+          {/* Mobile/compact persistent manual composer when viewing Answer tab < 720px */}
+          <div className="shrink-0 border-t border-line-subtle px-4 py-2.5 min-[720px]:hidden">
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
+              <label htmlFor="prompt-input-compact" className="visually-hidden">
+                Ask Eave a question
+              </label>
+              <input
+                id="prompt-input-compact"
+                name="prompt-compact"
+                type="text"
+                autoComplete="off"
+                value={manualInput}
+                onChange={(e) => setManualInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submitManual();
+                  }
+                }}
+                disabled={answering}
+                placeholder="Ask a question…"
+                className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+              />
+              <IconButton
+                size="xs"
+                variant="primary"
+                rounded="full"
+                disabled={!manualInput.trim() || answering}
+                onClick={submitManual}
+                aria-label="Send question"
+                title="Send question (Enter)"
+                className="h-7 w-7"
+              >
+                {answering ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
+              </IconButton>
+            </div>
+          </div>
         </section>
       </div>
 
-      {/* Accessible confirmation dialog before wiping conversation history */}
-      <Dialog
-        open={confirmClearOpen}
-        onClose={() => setConfirmClearOpen(false)}
-        title="Clear conversation?"
-        description="This removes the current transcript and suggested answers from this session. Your settings and profile context remain untouched."
-        footer={
-          <>
-            <Button
-              data-dialog-safe="true"
-              variant="ghost"
-              size="sm"
-              onClick={() => setConfirmClearOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
-                setConfirmClearOpen(false);
-                onClear();
-              }}
-            >
-              Clear conversation
-            </Button>
-          </>
-        }
-      />
+      {confirmClearOpen && (
+        <Dialog
+          open={confirmClearOpen}
+          onClose={() => setConfirmClearOpen(false)}
+          title="Clear conversation?"
+          description="This removes the current transcript and suggested answers from this session. Your settings and profile context remain untouched."
+          footer={
+            <>
+              <Button
+                data-dialog-safe="true"
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmClearOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  setConfirmClearOpen(false);
+                  onClear();
+                }}
+              >
+                Clear conversation
+              </Button>
+            </>
+          }
+        />
+      )}
 
-      {/* Command Palette */}
-      <CommandPalette
-        items={commandPaletteItems}
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        onAction={(item) => item.action()}
-        placeholder="Search commands…"
-      />
+      {commandPaletteOpen && (
+        <CommandPalette
+          items={commandPaletteItems}
+          open={commandPaletteOpen}
+          onClose={() => setCommandPaletteOpen(false)}
+          onAction={(item) => item.action()}
+          placeholder="Search commands…"
+        />
+      )}
     </div>
   );
 }
 
-/**
- * Quieter, expandable history item that keeps earlier answers accessible without
- * competing visually with the latest suggested answer.
- */
-function PreviousAnswerItem({
+const PreviousAnswerItem = memo(function PreviousAnswerItem({
   entry,
   disabled,
   onCopy,
@@ -1221,7 +1386,10 @@ function PreviousAnswerItem({
     .replace(/`([^`]+)`/g, "$1");
 
   return (
-    <div className="rounded-lg border border-line-subtle bg-bg-surface/65 transition-colors hover:border-line" style={{ contentVisibility: "auto", containIntrinsicSize: "120px" }}>
+    <div
+      className="rounded-lg border border-line-subtle bg-bg-surface/65 transition-colors hover:border-line"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "120px" }}
+    >
       <button
         type="button"
         aria-expanded={expanded}
@@ -1280,7 +1448,13 @@ function PreviousAnswerItem({
       )}
     </div>
   );
+});
+
+function formatTime(ts: number): string {
+  return TIME_FMT.format(ts);
 }
+
+const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
 function findHighlightedQuestionIndex(
   transcript: { speaker: string; source?: InputSource; text: string }[],
@@ -1298,10 +1472,4 @@ function findHighlightedQuestionIndex(
     }
   }
   return lastCandidateIndex;
-}
-
-const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-
-function formatTime(ts: number): string {
-  return TIME_FMT.format(ts);
 }

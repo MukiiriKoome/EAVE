@@ -112,6 +112,7 @@ interface KeetState {
   /** Latest (active or most recent completed) answer text. */
   answer: string;
   answering: boolean;
+  answerCancelled: boolean;
   activeAnswerSessionId: string | null;
   activeQuestion: string;
   activeProviderLabel: string;
@@ -145,6 +146,7 @@ interface KeetState {
   startAnswer: (meta?: AnswerStartMeta) => void;
   appendAnswer: (delta: string, sessionGeneration?: number) => void;
   endAnswer: (sessionGeneration?: number) => void;
+  cancelAnswer: (sessionGeneration?: number) => void;
   setAnswer: (text: string) => void;
 }
 
@@ -168,6 +170,7 @@ export const useStore = create<KeetState>()((set) => ({
   transcript: [],
   answer: "",
   answering: false,
+  answerCancelled: false,
   activeAnswerSessionId: null,
   activeQuestion: "",
   activeProviderLabel: "",
@@ -200,6 +203,7 @@ export const useStore = create<KeetState>()((set) => ({
               transcript: [],
               answer: "",
               answering: false,
+              answerCancelled: false,
               activeAnswerSessionId: snap.sessionId,
               activeQuestion: "",
               activeProviderLabel: "",
@@ -256,6 +260,7 @@ export const useStore = create<KeetState>()((set) => ({
       transcript: [],
       answer: "",
       answering: false,
+      answerCancelled: false,
       activeAnswerSessionId: null,
       activeQuestion: "",
       activeProviderLabel: "",
@@ -333,6 +338,7 @@ export const useStore = create<KeetState>()((set) => ({
         previousAnswers: archived,
         answer: "",
         answering: true,
+        answerCancelled: false,
         activeAnswerSessionId: meta?.sessionId ?? st.sessionId,
         activeQuestion: nextQuestion,
         activeProviderLabel: meta?.providerLabel ?? st.activeProviderLabel,
@@ -373,8 +379,25 @@ export const useStore = create<KeetState>()((set) => ({
         : st.activeAnswerDrafts;
       return {
         answering: false,
+        answerCancelled: false,
         answerDurationMs: durationMs,
         activeAnswerDrafts: nextDrafts,
+      };
+    }),
+  cancelAnswer: (sessionGeneration) =>
+    set((st) => {
+      if (sessionGeneration !== undefined && sessionGeneration !== st.sessionGeneration) {
+        return st;
+      }
+      if (!st.answering) return st;
+      const durationMs =
+        st.answerStartedAt && st.answer.length > 0
+          ? Math.max(100, Date.now() - st.answerStartedAt)
+          : null;
+      return {
+        answering: false,
+        answerCancelled: true,
+        answerDurationMs: durationMs,
       };
     }),
   setAnswer: (text) => set({ answer: text }),

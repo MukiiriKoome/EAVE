@@ -2,18 +2,100 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* ===== SHARED STRUCTURAL TOKENS (invariant across themes) ===== */
+  /* Typography scalar sizes — used by both Tailwind fontSize & .font-* utilities */
+  --text-display: 28px;
+  --text-title1: 18px;
+  --text-title2: 15px;
+  --text-title3: 13px;
+  --text-body: 13px;
+  --text-callout: 12px;
+  --text-caption1: 11px;
+  --text-caption2: 10px;
+
+  /* Spacing scale (4px base unit) */
+  --space-0: 0;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --radius-full: 9999px;
+
+  /* Motion */
+  --motion-instant: 80ms;
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --transition-fast: 120ms;
+  --transition-normal: 200ms;
+  --transition-slow: 300ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Z-index scale */
+  --z-base: 0;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-popover: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-overlay: 600;
+  --z-tooltip: 700;
+
+  /* Icon & component dimensions */
+  --icon-xs: 12px;
+  --icon-sm: 16px;
+  --icon-md: 20px;
+  --icon-lg: 24px;
+  --btn-height-xs: 22px;
+  --btn-height-sm: 28px;
+  --btn-height-md: 34px;
+  --btn-height-lg: 42px;
+  --input-height-sm: 28px;
+  --input-height-md: 36px;
+  --input-height-lg: 44px;
+  --switch-track-h: 20px;
+  --switch-track-w: 36px;
+  --switch-thumb: 14px;
+  --status-dot: 6px;
+  --card-padding: var(--space-3);
+
+  /* CV paper surface (clean white paper across both themes) */
+  --cv-paper-bg: #ffffff;
+  --cv-paper-ink: #1a1a2e;
+  --cv-paper-muted: #6b7280;
+  --cv-paper-border: #d1d5db;
+}
+
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* ===== COLOR TOKENS (Semantic naming — NEW SYSTEM) ===== */
-  /* Background & surface hierarchy */
+  /* Backgrounds */
   --color-bg-app: #101218;
   --color-bg-surface: #151821;
   --color-bg-elevated: #1b1e29;
   --color-bg-popover: #1b1e29;
   --color-bg-subtle: #12151d;
   --color-bg-accent-tint: #1b1a33;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(139, 124, 246, 0.12);
 
   /* Text hierarchy */
   --color-text-primary: #e8eaf0;
@@ -23,45 +105,56 @@
   --color-text-on-accent: #14102f;
   --color-text-accent: #a99cff;
 
-  /* Borders */
+  /* Borders & focus */
   --color-border-subtle: rgba(255, 255, 255, 0.08);
   --color-border-default: rgba(255, 255, 255, 0.15);
   --color-border-strong: rgba(255, 255, 255, 0.25);
   --focus-ring: rgba(139, 124, 246, 0.58);
 
-  /* Status colors */
-  --color-success: #4ade80;
-  --color-warning: #f5b84a;
-  --color-error: #f27474;
+  /* Accent & semantic roles */
   --color-accent: #8b7cf6;
-
-  /* Accent variants */
   --color-accent-hover: #9b8ef8;
   --color-accent-fg: #14102f;
-  --color-accent-soft: rgba(139, 124, 246, 0.10);
+  --color-accent-soft: rgba(139, 124, 246, 0.12);
   --color-accent-border: rgba(139, 124, 246, 0.35);
 
-  /* Status variants */
+  --color-success: #4ade80;
   --color-success-soft: rgba(74, 222, 128, 0.13);
   --color-success-border: rgba(74, 222, 128, 0.28);
+  --color-warning: #f5b84a;
   --color-warning-soft: rgba(245, 184, 74, 0.13);
   --color-warning-border: rgba(245, 184, 74, 0.34);
+  --color-error: #f27474;
   --color-error-soft: rgba(242, 116, 116, 0.13);
   --color-error-border: rgba(242, 116, 116, 0.36);
 
-  /* Focus, selection & elevation */
   --selection-bg: rgba(139, 124, 246, 0.26);
   --overlay-rgb: 21, 24, 33;
   --overlay-header-rgb: 27, 30, 41;
 
-  /* ===== LEGACY TOKENS (backward compatibility) ===== */
+  --info: #7aa8ff;
+  --info-soft: rgba(122, 168, 255, 0.13);
+  --info-border: rgba(122, 168, 255, 0.3);
+
+  /* Elevations */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 12px 24px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-surface: 0 2px 8px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-toast: var(--shadow-float);
+  --shadow-overlay: 0 0 0 1px rgba(0, 0, 0, 0.15), 0 12px 32px rgba(0, 0, 0, 0.35);
+  --shadow-popover: var(--shadow-float);
+  --shadow-dialog: var(--shadow-float);
+  --shadow-card: var(--shadow-sm);
+
+  /* Unified semantic aliases consumed by Tailwind utilities */
   --bg-app: var(--color-bg-app);
   --bg-surface: var(--color-bg-surface);
   --bg-elevated: var(--color-bg-elevated);
   --bg-popover: var(--color-bg-popover);
   --bg-subtle: var(--color-bg-subtle);
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: var(--color-accent-soft);
   --border-subtle: var(--color-border-subtle);
   --border-default: var(--color-border-default);
   --border-strong: var(--color-border-strong);
@@ -85,221 +178,72 @@
   --error: var(--color-error);
   --error-soft: var(--color-error-soft);
   --error-border: var(--color-error-border);
-  --info: #7aa8ff;
-  --info-soft: rgba(122, 168, 255, 0.13);
-  --info-border: rgba(122, 168, 255, 0.3);
-
-  /* Shadows — elevation scale */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.04);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-lg: 0 12px 24px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-toast: var(--shadow-lg);
-  --shadow-overlay: 0 0 0 1px rgba(0, 0, 0, 0.15), 0 12px 32px rgba(0, 0, 0, 0.35);
-  --shadow-popover: var(--shadow-lg);
-  --shadow-dialog: var(--shadow-lg);
-  --shadow-card: var(--shadow-sm);
-
-  /* CV paper tokens (light theme on dark app) */
-  --cv-paper-bg: #ffffff;
-  --cv-paper-ink: #1a1a2e;
-  --cv-paper-muted: #6b7280;
-  --cv-paper-border: #d1d5db;
-
-  /* Radii — 5 steps */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
-  --radius-2xl: 24px;
-  --radius-full: 9999px;
-
-  /* Motion — 3 durations */
-  --transition-fast: 120ms;
-  --transition-normal: 200ms;
-  --transition-slow: 300ms;
-  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-
-  /* Z-index scale */
-  --z-base: 0;
-  --z-dropdown: 100;
-  --z-sticky: 200;
-  --z-overlay: 300;
-  --z-modal: 400;
-  --z-popover: 500;
-  --z-toast: 600;
-  --z-tooltip: 700;
-
-  /* ===== TYPOGRAPHY SCALE (macOS-aligned, WCAG 2.1 compliant) ===== */
-  /* Token: size / weight / line-height / letter-spacing */
-  --text-display: 600 28px/1.2 -0.02em;      /* Modal titles (rare) */
-  --text-title1: 600 18px/1.3 -0.015em;      /* Page/section headers */
-  --text-title2: 600 15px/1.35 -0.01em;      /* Card headers */
-  --text-title3: 600 13px/1.4 -0.005em;      /* Subsection headers */
-  --text-body: 400 13px/1.5 0.005em;         /* Primary body text */
-  --text-body-strong: 500 13px/1.5 0.005em;  /* Emphasized body */
-  --text-callout: 400 12px/1.5 0.01em;       /* Secondary text, descriptions */
-  --text-caption1: 400 11px/1.4 0.02em;      /* Metadata, timestamps */
-  --text-caption2: 400 10px/1.4 0.03em;      /* Fine print, keyboard shortcuts */
-
-  /* ===== SPACING SYSTEM (4px base unit) ===== */
-  --space-0: 0;
-  --space-1: 4px;   /* Icon gaps, inline element spacing */
-  --space-2: 8px;   /* Button internal padding, form field gaps */
-  --space-3: 12px;  /* Card internal padding (default) */
-  --space-4: 16px;  /* Section gaps, card-to-card */
-  --space-5: 20px;  /* Major section separation */
-  --space-6: 24px;  /* Page margins, modal padding */
-  --space-8: 32px;  /* Large layout gaps */
-  --space-10: 40px; /* Full-screen section breaks */
-  --space-12: 48px; /* Hero spacing */
-
-  /* ===== ICON SIZES (matching touch targets) ===== */
-  --icon-xs: 12px;
-  --icon-sm: 16px;
-  --icon-md: 20px;
-  --icon-lg: 24px;
-
-  /* ===== COMPONENT-SPECIFIC TOKENS ===== */
-  /* Button heights */
-  --btn-height-xs: 20px;
-  --btn-height-sm: 28px;
-  --btn-height-md: 36px;
-  --btn-height-lg: 44px;
-
-  /* Input heights */
-  --input-height-sm: 28px;
-  --input-height-md: 36px;
-  --input-height-lg: 44px;
-
-  /* Card padding standard */
-  --card-padding: var(--space-3); /* 12px */
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Cool alabaster & pure white surfaces */
-  --bg-app: #f6f6fa;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ecedf4;
-  --bg-popover: #ffffff;
-  --bg-subtle: #f1f2f8;
+  /* Backgrounds */
+  --color-bg-app: #f6f6fa;
+  --color-bg-surface: #ffffff;
+  --color-bg-elevated: #ecedf4;
+  --color-bg-popover: #ffffff;
+  --color-bg-subtle: #f1f2f8;
+  --color-bg-accent-tint: #ece9fd;
   --bg-hover: rgba(20, 22, 40, 0.05);
   --bg-active: rgba(107, 92, 224, 0.11);
 
-  /* Hairline borders */
-  --border-subtle: rgba(20, 22, 40, 0.09);
-  --border-default: rgba(20, 22, 40, 0.18);
-  --border-strong: rgba(20, 22, 40, 0.3);
+  /* Text hierarchy (WCAG AA+ on light surfaces) */
+  --color-text-primary: #14161f;
+  --color-text-secondary: #505569;
+  --color-text-muted: #646a7d;
+  --color-text-inverse: #ffffff;
+  --color-text-on-accent: #ffffff;
+  --color-text-accent: #5a49d6;
 
-  /* Text hierarchy (WCAG AA+ contrast on light surfaces) */
-  --text-primary: #14161f;
-  --text-secondary: #505569;
-  --text-muted: #6f758a;
-  --text-inverse: #ffffff;
+  /* Borders & focus */
+  --color-border-subtle: rgba(20, 22, 40, 0.09);
+  --color-border-default: rgba(20, 22, 40, 0.18);
+  --color-border-strong: rgba(20, 22, 40, 0.30);
+  --focus-ring: rgba(107, 92, 224, 0.48);
 
-  /* Lavender accent system for light theme — 3 primary tokens + semantic UI variants */
-  --accent: #6b5ce0;
-  --accent-hover: #5d4ed2;
-  --accent-fg: #ffffff;
-  --accent-tint: #ece9fd;
-  --accent-soft: rgba(107, 92, 224, 0.10);
-  --accent-border: rgba(107, 92, 224, 0.35);
-  --accent-text: #5a49d6;
+  /* Accent & semantic roles */
+  --color-accent: #6b5ce0;
+  --color-accent-hover: #5d4ed2;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: rgba(107, 92, 224, 0.10);
+  --color-accent-border: rgba(107, 92, 224, 0.35);
 
-  /* Semantic status roles */
-  --success: #1f8a4c;
-  --success-soft: rgba(31, 138, 76, 0.12);
-  --success-border: rgba(31, 138, 76, 0.28);
-  --warning: #a96c12;
-  --warning-soft: rgba(169, 108, 18, 0.12);
-  --warning-border: rgba(169, 108, 18, 0.32);
-  --error: #c93b3b;
-  --error-soft: rgba(201, 59, 59, 0.11);
-  --error-border: rgba(201, 59, 59, 0.32);
+  --color-success: #1f8a4c;
+  --color-success-soft: rgba(31, 138, 76, 0.12);
+  --color-success-border: rgba(31, 138, 76, 0.28);
+  --color-warning: #a96c12;
+  --color-warning-soft: rgba(169, 108, 18, 0.12);
+  --color-warning-border: rgba(169, 108, 18, 0.32);
+  --color-error: #c93b3b;
+  --color-error-soft: rgba(201, 59, 59, 0.11);
+  --color-error-border: rgba(201, 59, 59, 0.32);
+
+  --selection-bg: rgba(107, 92, 224, 0.20);
+  --overlay-rgb: 255, 255, 255;
+  --overlay-header-rgb: 246, 246, 250;
+
   --info: #2d64c8;
   --info-soft: rgba(45, 100, 200, 0.11);
   --info-border: rgba(45, 100, 200, 0.28);
 
-  /* Focus, selection & elevation */
-  --focus-ring: rgba(107, 92, 224, 0.48);
-  --selection-bg: rgba(107, 92, 224, 0.2);
-  --overlay-rgb: 255, 255, 255;
-  --overlay-header-rgb: 246, 246, 250;
-
-  /* Shadows — 3 elevation levels (added shadow-card for Card component) */
+  /* Elevations */
+  --shadow-sm: 0 1px 3px rgba(20, 22, 40, 0.08), 0 0 0 1px rgba(20, 22, 40, 0.04);
+  --shadow-md: 0 4px 12px rgba(20, 22, 40, 0.10), 0 0 0 1px rgba(20, 22, 40, 0.06);
+  --shadow-lg: 0 12px 32px rgba(20, 22, 40, 0.18), 0 0 0 1px rgba(20, 22, 40, 0.10);
+  --shadow-xl: 0 16px 48px rgba(20, 22, 40, 0.22), 0 0 0 1px rgba(20, 22, 40, 0.12);
   --shadow-surface: 0 2px 8px rgba(20, 22, 40, 0.08), 0 0 0 1px rgba(20, 22, 40, 0.06);
-  --shadow-float: 0 12px 32px rgba(20, 22, 40, 0.18), 0 0 0 1px rgba(20, 22, 40, 0.1);
+  --shadow-float: 0 12px 32px rgba(20, 22, 40, 0.18), 0 0 0 1px rgba(20, 22, 40, 0.10);
   --shadow-popover: var(--shadow-float);
   --shadow-dialog: var(--shadow-float);
   --shadow-toast: var(--shadow-float);
   --shadow-overlay: var(--shadow-float);
-  --shadow-card: 0 1px 3px rgba(20, 22, 40, 0.08), 0 0 0 1px rgba(20, 22, 40, 0.04);
-
-  /* Radii — 4 steps (added radius-xl for larger containers) */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
-
-  /* Motion — 3 durations */
-  --motion-instant: 80ms;
-  --motion-fast: 120ms;
-  --motion-base: 180ms;
-  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-
-  /* Z-index scale */
-  --z-base: 0;
-  --z-dropdown: 100;
-  --z-popover: 200;
-  --z-modal: 300;
-  --z-toast: 400;
-  --z-overlay: 500;
-
-  /* ===== TYPOGRAPHY SCALE (macOS-aligned, WCAG 2.1 compliant) ===== */
-  /* Token: size / weight / line-height / letter-spacing */
-  --font-display: 600 28px/1.2 -0.02em;      /* Modal titles (rare) */
-  --font-title1: 600 18px/1.3 -0.015em;      /* Page/section headers */
-  --font-title2: 600 15px/1.35 -0.01em;      /* Card headers */
-  --font-title3: 600 13px/1.4 -0.005em;      /* Subsection headers */
-  --font-body: 400 13px/1.5 0.005em;         /* Primary body text */
-  --font-body-strong: 500 13px/1.5 0.005em;  /* Emphasized body */
-  --font-callout: 400 12px/1.5 0.01em;       /* Secondary text, descriptions */
-  --font-caption1: 400 11px/1.4 0.02em;      /* Metadata, timestamps */
-  --font-caption2: 400 10px/1.4 0.03em;      /* Fine print, keyboard shortcuts */
-
-  /* ===== SPACING SYSTEM (4px base unit) ===== */
-  --space-1: 4px;   /* Icon gaps, inline element spacing */
-  --space-2: 8px;   /* Button internal padding, form field gaps */
-  --space-3: 12px;  /* Card internal padding (default) */
-  --space-4: 16px;  /* Section gaps, card-to-card */
-  --space-5: 20px;  /* Major section separation */
-  --space-6: 24px;  /* Page margins, modal padding */
-  --space-8: 32px;  /* Large layout gaps */
-  --space-10: 40px; /* Full-screen section breaks */
-
-  /* ===== ICON SIZES (matching touch targets) ===== */
-  --icon-xs: 12px;
-  --icon-sm: 16px;
-  --icon-md: 20px;
-  --icon-lg: 24px;
-
-  /* ===== COMPONENT-SPECIFIC TOKENS ===== */
-  /* Button heights */
-  --btn-height-xs: 20px;
-  --btn-height-sm: 28px;
-  --btn-height-md: 36px;
-  --btn-height-lg: 44px;
-
-  /* Input heights */
-  --input-height-sm: 28px;
-  --input-height-md: 36px;
-  --input-height-lg: 44px;
-
-  /* Card padding standard */
-  --card-padding: var(--space-3); /* 12px */
+  --shadow-card: var(--shadow-sm);
 }
 
 /* High contrast mode support */
@@ -706,8 +650,8 @@ input[type="checkbox"] {
 .rounded-sm { border-radius: var(--radius-sm); }
 .rounded-md { border-radius: var(--radius-md); }
 .rounded-lg { border-radius: var(--radius-lg); }
-.rounded-xl { border-radius: calc(var(--radius-lg) + 4px); } /* 20px */
-.rounded-2xl { border-radius: calc(var(--radius-lg) + 8px); } /* 24px */
+.rounded-xl { border-radius: var(--radius-xl); }
+.rounded-2xl { border-radius: var(--radius-2xl); }
 .rounded-full { border-radius: 9999px; }
 
 /* Shadows */
@@ -737,21 +681,23 @@ input[type="checkbox"] {
 .max-w-prose { max-width: 65ch; }
 
 /* ===== TYPOGRAPHY UTILITIES ===== */
-/* Usage: <p className="font-body"> or combine: <p className="font-body text-ink-secondary"> */
-.font-display { font: var(--font-display); }
-.font-title1 { font: var(--font-title1); }
-.font-title2 { font: var(--font-title2); }
-.font-title3 { font: var(--font-title3); }
-.font-body { font: var(--font-body); }
-.font-body-strong { font: var(--font-body-strong); }
-.font-callout { font: var(--font-callout); }
-.font-caption1 { font: var(--font-caption1); }
-.font-caption2 { font: var(--font-caption2); }
+/* Usage: <p className="font-body"> or combine: <p className="font-caption1 font-medium"> */
+.font-display { font-size: var(--text-display); font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; }
+.font-title1 { font-size: var(--text-title1); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+.font-title2 { font-size: var(--text-title2); font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
+.font-title3 { font-size: var(--text-title3); font-weight: 600; line-height: 1.4; letter-spacing: -0.005em; }
+.font-body { font-size: var(--text-body); line-height: 1.5; letter-spacing: 0.005em; }
+.font-body-strong { font-size: var(--text-body); font-weight: 500; line-height: 1.5; letter-spacing: 0.005em; }
+.font-callout { font-size: var(--text-callout); line-height: 1.5; letter-spacing: 0.01em; }
+.font-caption1 { font-size: var(--text-caption1); line-height: 1.4; letter-spacing: 0.02em; }
+.font-caption2 { font-size: var(--text-caption2); line-height: 1.4; letter-spacing: 0.03em; }
 
 /* ===== SPACING UTILITIES (4px base unit) ===== */
-/* Usage: <div className="gap-space-3 p-space-4"> */
+.gap-space-0\.5 { gap: var(--space-0-5); }
 .gap-space-1 { gap: var(--space-1); }
+.gap-space-1\.5 { gap: var(--space-1-5); }
 .gap-space-2 { gap: var(--space-2); }
+.gap-space-2\.5 { gap: var(--space-2-5); }
 .gap-space-3 { gap: var(--space-3); }
 .gap-space-4 { gap: var(--space-4); }
 .gap-space-5 { gap: var(--space-5); }
@@ -770,13 +716,17 @@ input[type="checkbox"] {
 
 .px-space-1 { padding-left: var(--space-1); padding-right: var(--space-1); }
 .px-space-2 { padding-left: var(--space-2); padding-right: var(--space-2); }
+.px-space-2\.5 { padding-left: var(--space-2-5); padding-right: var(--space-2-5); }
 .px-space-3 { padding-left: var(--space-3); padding-right: var(--space-3); }
+.px-space-3\.5 { padding-left: var(--space-3-5); padding-right: var(--space-3-5); }
 .px-space-4 { padding-left: var(--space-4); padding-right: var(--space-4); }
 .px-space-5 { padding-left: var(--space-5); padding-right: var(--space-5); }
 .px-space-6 { padding-left: var(--space-6); padding-right: var(--space-6); }
 
+.py-space-0\.5 { padding-top: var(--space-0-5); padding-bottom: var(--space-0-5); }
 .py-space-1 { padding-top: var(--space-1); padding-bottom: var(--space-1); }
 .py-space-2 { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.py-space-2\.5 { padding-top: var(--space-2-5); padding-bottom: var(--space-2-5); }
 .py-space-3 { padding-top: var(--space-3); padding-bottom: var(--space-3); }
 .py-space-4 { padding-top: var(--space-4); padding-bottom: var(--space-4); }
 .py-space-5 { padding-top: var(--space-5); padding-bottom: var(--space-5); }
@@ -788,6 +738,15 @@ input[type="checkbox"] {
 .m-space-4 { margin: var(--space-4); }
 .m-space-5 { margin: var(--space-5); }
 .m-space-6 { margin: var(--space-6); }
+
+.mt-space-1 { margin-top: var(--space-1); }
+.mt-space-1\.5 { margin-top: var(--space-1-5); }
+.mt-space-2 { margin-top: var(--space-2); }
+.mt-space-4 { margin-top: var(--space-4); }
+.mt-space-5 { margin-top: var(--space-5); }
+.mb-space-1 { margin-bottom: var(--space-1); }
+.mb-space-3\.5 { margin-bottom: var(--space-3-5); }
+.mr-space-1\.5 { margin-right: var(--space-1-5); }
 
 .mx-space-1 { margin-left: var(--space-1); margin-right: var(--space-1); }
 .mx-space-2 { margin-left: var(--space-2); margin-right: var(--space-2); }
@@ -804,15 +763,13 @@ input[type="checkbox"] {
 .my-space-6 { margin-top: var(--space-6); margin-bottom: var(--space-6); }
 
 /* ===== ICON SIZE UTILITIES ===== */
-/* Usage: <Icon className="icon-md" /> (16px) */
 .icon-xs { width: var(--icon-xs); height: var(--icon-xs); }
 .icon-sm { width: var(--icon-sm); height: var(--icon-sm); }
 .icon-md { width: var(--icon-md); height: var(--icon-md); }
 .icon-lg { width: var(--icon-lg); height: var(--icon-lg); }
 
-/* ===== COMPONENT HEIGHT UTILITIES ===== */
-/* Usage: <Button className="h-btn-md"> */
-.h-btn-xs { height: var(--btn-height-xs); width: var(--btn-height-xs); }
+/* ===== COMPONENT DIMENSIONS ===== */
+.h-btn-xs { height: var(--btn-height-xs); }
 .h-btn-sm { height: var(--btn-height-sm); }
 .h-btn-md { height: var(--btn-height-md); }
 .h-btn-lg { height: var(--btn-height-lg); }
@@ -825,6 +782,13 @@ input[type="checkbox"] {
 .h-input-sm { height: var(--input-height-sm); }
 .h-input-md { height: var(--input-height-md); }
 .h-input-lg { height: var(--input-height-lg); }
+
+.h-switch-track-h { height: var(--switch-track-h); }
+.w-switch-track-w { width: var(--switch-track-w); }
+.h-switch-thumb { height: var(--switch-thumb); }
+.w-switch-thumb { width: var(--switch-thumb); }
+.h-status-dot { height: var(--status-dot); }
+.w-status-dot { width: var(--status-dot); }
 
 /* Card padding standard */
 .p-card { padding: var(--card-padding); }
