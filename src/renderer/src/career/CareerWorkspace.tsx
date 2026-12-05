@@ -442,8 +442,8 @@ export function CareerWorkspace({
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-auto px-[40px] py-[28px] md:px-[40px] md:py-[40px]">
         {/* CV Tab */}
-        <section className="view" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
-          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px]">
+        <section className="view flex-1 min-h-0 flex flex-col" id="v-cv" role="tabpanel" hidden={section !== "cv"}>
+          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px] shrink-0">
             <div className="flex-1 min-w-0">
               <p className="font-body text-[var(--color-text-secondary)] max-w-[62ch]">
                 Your master CV is the main one. Every other version is derived from it and tailored to a role.
@@ -532,7 +532,7 @@ export function CareerWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-[248px_minmax(0,1fr)] gap-[32px]">
+          <div className="grid grid-cols-[248px_minmax(0,1fr)] gap-[32px] h-full">
             {/* Versions List - Only Master CV */}
             <div className="flex flex-col gap-2 overflow-hidden">
               <p className="font-caption2 text-[var(--color-text-muted)] pl-3 shrink-0">Main CV</p>
@@ -555,11 +555,11 @@ export function CareerWorkspace({
             </div>
 
             {/* CV Preview */}
-            <div className="min-w-0">
-              <p className="font-body text-[var(--color-text-secondary)] mb-[14px] max-w-[62ch]" id="vnote">
+            <div className="flex flex-col min-w-0">
+              <p className="font-body text-[var(--color-text-secondary)] mb-[14px] max-w-[62ch] shrink-0" id="vnote">
                 {getVersionNote(selectedVersion)}
               </p>
-              <div className="bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0">
+              <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0">
                 <CVRenderer
                   cvDraft={currentCVDraft || undefined}
                   masterProfile={masterProfile || undefined}
