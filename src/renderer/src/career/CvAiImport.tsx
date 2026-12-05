@@ -82,6 +82,7 @@ export function CvAiImport({
   const [parsedData, setParsedData] = useState<ParsedCvData | null>(null);
   const [aiResult, setAiResult] = useState<string>("");
   const [aiLoading, setAiLoading] = useState(false);
+  const [pendingConsent, setPendingConsent] = useState(false);
   const [mergeDecisions, setMergeDecisions] = useState<Record<string, MergeDecision>>({});
   const [activeTab, setActiveTab] = useState<"side-by-side" | "ai-extracted" | "original">("side-by-side");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -146,15 +147,17 @@ export function CvAiImport({
     }
   };
 
-  const runAiExtraction = async () => {
+  const runAiExtraction = async (userConfirmedExternalSend = false) => {
     if (!extraction?.ok || !extraction.text) return;
 
     setAiLoading(true);
+    setPendingConsent(false);
     try {
       const res = await window.keet.career.runWorkflow({
         requestId: `cv-ai-import-${Date.now()}`,
         workflowId: "cv-ai-import" as CareerWorkflowId,
         extraInput: extraction.text,
+        userConfirmedExternalSend,
         userInstructions: "Extract all structured data from this CV. Return ONLY the JSON object with the specified fields. Do not include any markdown or extra commentary.",
       });
 
@@ -170,8 +173,9 @@ export function CvAiImport({
         } catch {
           // If JSON parsing fails, still show the markdown
         }
+      } else if (!res.ok && res.errorCode === "consent-required") {
+        setPendingConsent(true);
       } else {
-        // res is CareerWorkflowApiResult failure type which has message field
         const failure = res as { ok: false; message: string };
         feedback.toast(failure.message, { tone: "error" });
       }
@@ -395,19 +399,28 @@ export function CvAiImport({
     }
 
     // Apply publications and awards
-    if (parsedData.publicationsAndAwards.length > 0) {
+    if (Array.isArray(parsedData.publicationsAndAwards) && parsedData.publicationsAndAwards.length > 0) {
       if (isCareerProfile(updatedCareer)) {
         const newPubEntries = parsedData.publicationsAndAwards.map(pub => ({
           id: createCareerId("pub"),
           title: pub,
-          venue: "",
+          venueOrIssuer: "",
           date: "",
           url: "",
           provenance: prov,
         }));
-        (updatedCareer as any).publications = [...newPubEntries, ...((updatedCareer as any).publications || [])];
-        hasChanges = true;
+        updatedCareer.publicationsAndAwards = [...newPubEntries, ...updatedCareer.publicationsAndAwards];
+      } else {
+        const newPubCerts = parsedData.publicationsAndAwards.map(pub => ({
+          id: createCareerId("cert"),
+          name: pub,
+          issuer: "Publication / Award",
+          date: "",
+          provenance: prov,
+        }));
+        (updatedCareer as MasterProfile).certifications = [...newPubCerts, ...updatedCareer.certifications];
       }
+      hasChanges = true;
     }
 
     if (hasChanges) {
@@ -587,9 +600,9 @@ export function CvAiImport({
           )}
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={runAiExtraction} loading={aiLoading} disabled={!!aiResult}>
+          <Button variant="secondary" size="sm" onClick={() => void runAiExtraction(false)} loading={aiLoading} disabled={!!aiResult}>
             <RefreshCw size={14} strokeWidth={ICON_STROKE} />
-            <span>Re-run AI Extraction</span>
+            <span>{aiResult ? "Re-run AI Extraction" : "Extract with AI"}</span>
           </Button>
           <Button variant="primary" size="sm" onClick={applyMergeDecisions} loading={saving} disabled={!parsedData}>
             <Check size={14} strokeWidth={2} />
@@ -597,6 +610,32 @@ export function CvAiImport({
           </Button>
         </div>
       </div>
+
+      {pendingConsent && (
+        <Notice
+          tone="warning"
+          compact
+          title="External AI consent required"
+          message="AI-Assisted Import sends the extracted CV text to your configured provider. Your CV is not auto-saved and remains local unless you approve."
+          action={
+            <Button variant="primary" size="sm" onClick={() => void runAiExtraction(true)} loading={aiLoading}>
+              Approve Once &amp; Extract
+            </Button>
+          }
+        />
+      )}
+
+      {!aiLoading && !parsedData && !aiResult && !pendingConsent && (
+        <Card variant="tint" className="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="font-caption1 text-ink-secondary">
+            Text extracted locally ({extraction?.charCount.toLocaleString() ?? 0} chars). Click <strong>Extract with AI</strong> to structure sections for review, or inspect the raw extracted text below.
+          </div>
+          <Button variant="primary" size="sm" onClick={() => void runAiExtraction(false)}>
+            <Sparkles size={13} strokeWidth={ICON_STROKE} />
+            <span>Extract with AI</span>
+          </Button>
+        </Card>
+      )}
 
       {aiLoading && (
         <Card variant="tint" className="p-4 text-center">

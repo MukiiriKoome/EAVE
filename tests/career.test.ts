@@ -8,14 +8,19 @@ import {
   archiveResumeVersion,
   assertCareerProfileNoSecrets,
   buildCareerImportPreview,
+  CAREER_SCHEMA_VERSION,
   careerProfileToUserProfileDraft,
   composeMasterResumeMarkdown,
+  createDefaultMasterProfile,
   createEmptyCareerProfile,
+  createMasterProvenance,
   createProvenance,
   createResumeVersion,
   diffTextLines,
   exportCareerProfileJson,
+  isMasterProfile,
   normalizeCareerProfile,
+  normalizeMasterProfile,
   parseCareerProfileJson,
   proposeCareerMemorySuggestion,
   restoreResumeVersion,
@@ -27,10 +32,12 @@ import {
   analyzeJobDescriptionLocal,
   analyzeResumeAtsLocal,
   compareJobOffersLocal,
+  exportResumeToAtsBodyHtml,
   exportResumeToAtsHtml,
   exportResumeToMarkdown,
   exportResumeToPlainText,
   findQuantificationOpportunities,
+  parseAtsMarkdownBlocks,
 } from "../src/shared/careerLocalAnalysis";
 import { parseResumeText } from "../src/shared/cvImport";
 import { validateCareerExportPayload, validateCareerWorkflowPayload, validateOverlaySyncPayload } from "../src/shared/ipcValidation";
@@ -67,17 +74,18 @@ function makeTestSettings(persona: Settings["context"]["persona"] = "interview")
   };
 }
 
-test("Career schema, validation, secret rejection, persistence, and .bak corrupt recovery", () => {
+test("Career schema, validation, secret rejection, persistence, v1 migration, and .bak corrupt recovery", () => {
   const dir = mkdtempSync(join(tmpdir(), "eave-career-store-"));
   const filePath = join(dir, "career-profile.json");
   setCareerStorePathForTests(filePath);
 
   try {
     const empty = getCareerProfile();
-    assert.equal(empty.schemaVersion, 1);
+    assert.equal(empty.schemaVersion, CAREER_SCHEMA_VERSION);
+    assert.ok(isMasterProfile(empty));
     assert.equal(empty.contextSettings.allowedModes.lecture, false);
 
-    const updated = normalizeCareerProfile({
+    const updated = normalizeMasterProfile({
       ...empty,
       identity: {
         ...empty.identity,
@@ -100,10 +108,23 @@ test("Career schema, validation, secret rejection, persistence, and .bak corrupt
     const recovered = getCareerProfile();
     assert.equal(recovered.identity.fullName, "Amina Ochieng");
 
-    // Secret rejection across nested career records
+    // Secret rejection across nested career records (v2 MasterProfile and legacy v1)
     assert.throws(() =>
       assertCareerProfileNoSecrets({
         ...recovered,
+        summaries: [
+          {
+            id: "s1",
+            label: "Bad",
+            text: "token sk-ant-secret1234567890abcdefghij",
+            provenance: createMasterProvenance(),
+          },
+        ],
+      }),
+    );
+    assert.throws(() =>
+      assertCareerProfileNoSecrets({
+        ...createEmptyCareerProfile(),
         careerFacts: [
           {
             id: "f1",
@@ -120,6 +141,56 @@ test("Career schema, validation, secret rejection, persistence, and .bak corrupt
     const reimported = parseCareerProfileJson(jsonStr);
     assert.equal(reimported.identity.targetCountry, "Kenya");
     assert.ok(readFileSync(filePath, "utf-8").includes("CORRUPT") || jsonStr.length > 0);
+
+    // Legacy v1 CareerProfile on disk migrates cleanly to v2 MasterProfile without losing records
+    const legacyV1 = normalizeCareerProfile({
+      ...createEmptyCareerProfile(),
+      identity: {
+        ...createEmptyCareerProfile().identity,
+        fullName: "Grace Wanjiku",
+        headline: "Backend Systems Lead",
+        targetCountry: "Kenya",
+      },
+      achievements: [
+        {
+          id: "ach1",
+          title: "Checkout Latency",
+          impact: "Cut checkout latency by 45%",
+          metric: "45%",
+          isEstimate: false,
+          provenance: createProvenance(),
+        },
+      ],
+      publicationsAndAwards: [
+        {
+          id: "pub1",
+          title: "KubeCon Lightning Talk",
+          venueOrIssuer: "CNCF",
+          date: "2025",
+          url: "",
+          provenance: createProvenance(),
+        },
+      ],
+      careerFacts: [{ id: "fact1", label: "Scale", text: "Handled 12k RPS peak", provenance: createProvenance() }],
+      resumeVersions: [
+        createResumeVersion({
+          name: "Staff CV",
+          kind: "tailored",
+          targetRole: "Staff Engineer",
+          contentMarkdown: "# Grace Wanjiku\n- Cut checkout latency by 45%",
+        }),
+      ],
+    });
+    writeFileSync(filePath, JSON.stringify(legacyV1, null, 2), "utf-8");
+    setCareerStorePathForTests(filePath);
+    const migrated = getCareerProfile();
+    assert.equal(migrated.schemaVersion, CAREER_SCHEMA_VERSION);
+    assert.ok(isMasterProfile(migrated));
+    assert.equal(migrated.identity.fullName, "Grace Wanjiku");
+    assert.ok(migrated.summaries.some((s) => s.text.includes("45%")));
+    assert.ok(migrated.summaries.some((s) => s.text.includes("12k RPS")));
+    assert.ok(migrated.certifications.some((c) => c.name === "KubeCon Lightning Talk"));
+    assert.ok(migrated.cvDrafts.some((d) => d.name === "Staff CV"));
 
     const cleared = resetCareerProfile();
     assert.equal(cleared.identity.fullName, "");
@@ -575,4 +646,168 @@ test("Career edge & failure cases: oversized/malformed backups, prototype keys, 
     assert.match(tightBudget.conversation.messages.at(-1)?.content ?? "", /microservices scaling work/);
     assert.match(tightBudget.conversation.system, /Staff backend interview at PayCo/);
   }
+});
+
+test("Career v2 MasterProfile: non-destructive CV import, Career Memory governance, context injection, and profile sync", () => {
+  const baseMaster = normalizeMasterProfile({
+    ...createDefaultMasterProfile(),
+    identity: {
+      fullName: "Ada Lovelace",
+      headline: "Principal Systems Engineer",
+      location: "Nairobi",
+      targetCountry: "Kenya",
+      targetRegions: [],
+      workPreferences: "Remote",
+      links: [],
+    },
+    experience: [
+      {
+        id: "exp-v2-1",
+        role: "Staff Systems Engineer",
+        company: "SwiftPay",
+        location: "Nairobi",
+        startDate: "2022",
+        endDate: "Present",
+        current: true,
+        summary: "Verified confirmed record",
+        responsibilities: [],
+        bullets: [{ id: "bv2-1", text: "Verified payment latency SLA", provenance: createMasterProvenance() }],
+        skillsUsed: ["Go"],
+        provenance: createMasterProvenance(),
+      },
+    ],
+    skills: [
+      {
+        id: "skv2-1",
+        name: "Go",
+        category: "Core",
+        proficiency: "core",
+        evidence: "Verified",
+        provenance: createMasterProvenance(),
+      },
+    ],
+  });
+
+  const cvText = `Ada Lovelace
+Principal Systems Engineer
+Summary
+Distributed systems engineer focused on ledger durability.
+Experience
+Staff Systems Engineer | SwiftPay | 2022 - Present
+- Rewrote payment ingestion pipeline
+Senior Software Engineer | CloudCore | 2019 - 2022
+- Led multi-region Kubernetes rollout
+Skills
+Go, TypeScript, Kubernetes
+Publications
+KubeCon Talk 2024
+Languages
+English, Swahili`;
+
+  const parsed = parseResumeText(cvText);
+  const preview = buildCareerImportPreview(
+    parsed,
+    {
+      fileName: "ada-cv.pdf",
+      format: "pdf",
+      importedAt: Date.now(),
+      charCount: cvText.length,
+      excerpt: cvText,
+    },
+    baseMaster,
+  );
+  assert.equal(preview.duplicateSkillsCount, 1);
+  assert.equal(preview.conflictingExperience.length, 1);
+  assert.equal(preview.newExperience.length, 1);
+
+  const imported = applyCareerImportPreview(baseMaster, preview, { summaryResolution: "add" });
+  assert.ok(isMasterProfile(imported));
+  assert.equal(imported.experience.find((e) => e.id === "exp-v2-1")?.summary, "Verified confirmed record");
+  assert.ok(imported.experience.some((e) => e.company === "CloudCore"));
+  assert.ok(imported.skills.some((s) => s.name === "TypeScript"));
+  assert.ok(imported.certifications.some((c) => c.name === "KubeCon Talk 2024"));
+  assert.ok(imported.languages.some((l) => l.name === "Swahili"));
+  assert.ok(imported.cvDrafts.some((d) => d.kind === "master"));
+
+  // Persistent Profile projection works directly on v2 MasterProfile
+  const projected = careerProfileToUserProfileDraft(imported, {
+    role: "",
+    background: "",
+    skills: "",
+    ongoingContext: "",
+    notes: "",
+  });
+  assert.match(projected.role, /Principal Systems Engineer/);
+  assert.match(projected.skills, /TypeScript/);
+
+  // Career Memory queue & review work on v2 MasterProfile with unapproved isolation
+  const queued = proposeCareerMemorySuggestion(imported, {
+    category: "achievement",
+    title: "Settlement P99",
+    content: "Reduced settlement P99 latency to 88ms across 4 regions",
+    sourceType: "conversation",
+    sourceLabel: "Session #12",
+  });
+  assert.ok(queued.suggestion);
+  assert.equal((queued.profile.pendingSuggestions ?? []).length, 1);
+
+  const beforeApproval = selectCareerContextBlocks({
+    careerProfile: queued.profile,
+    mode: "interview",
+    focusText: "What was your settlement latency achievement?",
+  });
+  assert.ok(!beforeApproval.some((b) => b.content.includes("88ms")));
+
+  const approved = reviewCareerMemorySuggestion(queued.profile, queued.suggestion!.id, "approve", {
+    isEstimate: true,
+  });
+  assert.equal((approved.pendingSuggestions ?? []).length, 0);
+  const approvedSummary = approved.summaries.find((s) => s.text.includes("88ms"));
+  assert.equal(approvedSummary?.provenance.verification, "user-estimate");
+
+  const afterApproval = selectCareerContextBlocks({
+    careerProfile: approved,
+    mode: "interview",
+    focusText: "What was your settlement latency achievement?",
+  });
+  assert.ok(afterApproval.some((b) => b.content.includes("88ms")));
+  assert.ok(afterApproval.some((b) => b.content.includes("[User estimate]")));
+
+  // Duplicate & conflict detection + reject on v2 MasterProfile
+  const conflictV2 = proposeCareerMemorySuggestion(approved, {
+    category: "fact",
+    title: "Settlement P99",
+    content: "Reduced settlement P99 latency to 12ms",
+    sourceType: "conversation",
+    sourceLabel: "Session #13",
+  });
+  assert.equal(conflictV2.suggestion?.conflictWithId, approvedSummary?.id);
+  const rejectedV2 = reviewCareerMemorySuggestion(conflictV2.profile, conflictV2.suggestion!.id, "reject");
+  assert.equal((rejectedV2.pendingSuggestions ?? []).length, 0);
+  assert.equal(rejectedV2.summaries.some((s) => s.text.includes("12ms")), false);
+});
+
+test("CV HTML export isolation prevents global body CSS leakage and escapes HTML injection", () => {
+  const maliciousMd = `# Jane <script>alert(1)</script> Doe
+**Lead Engineer**
+
+## Summary
+Built **resilient** systems with <img src=x onerror=alert(1)> safeguards.
+- Cut latency by **40%**`;
+
+  const blocks = parseAtsMarkdownBlocks(maliciousMd);
+  assert.equal(blocks[0].type, "h1");
+  assert.equal(blocks[4].type, "ul");
+
+  const bodyOnly = exportResumeToAtsBodyHtml(maliciousMd);
+  assert.ok(!/<!doctype|<html|<head|<style|body\s*\{/i.test(bodyOnly));
+  assert.ok(!bodyOnly.includes("<script>"));
+  assert.ok(!bodyOnly.includes("<img"));
+  assert.ok(bodyOnly.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(bodyOnly.includes("<strong>resilient</strong>"));
+  assert.ok(bodyOnly.includes("<strong>40%</strong>"));
+
+  const standaloneDoc = exportResumeToAtsHtml("Jane Doe", maliciousMd);
+  assert.ok(standaloneDoc.includes("<!doctype html>"));
+  assert.ok(!standaloneDoc.includes("<script>"));
 });

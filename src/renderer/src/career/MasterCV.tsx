@@ -15,6 +15,7 @@ import {
   type AtsHeuristicResult,
   type QuantificationOpportunity,
 } from "@shared/careerLocalAnalysis";
+import { CvDocumentBody } from "./CVRenderer";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
 import { semanticClasses } from "../lib/tokens";
@@ -590,17 +591,11 @@ export function MasterCV({
             </div>
           </div>
           <div
-            className="print-preview-content bg-white border border-line-subtle rounded-lg p-8 max-h-[70vh] overflow-auto"
-            style={{
-              fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-              fontSize: "11pt",
-              lineHeight: 1.6,
-              color: "#1a1a2e",
-            }}
-            dangerouslySetInnerHTML={{
-              __html: exportResumeToAtsHtml(selectedVersion?.name || "Master CV", draftText),
-            }}
-          />
+            className="print-preview-content border border-line-subtle rounded-lg p-8 max-h-[70vh] overflow-auto"
+            style={{ backgroundColor: "#ffffff", color: "#111827" }}
+          >
+            <CvDocumentBody markdown={draftText} />
+          </div>
         </Card>
       )}
 

@@ -1,10 +1,7 @@
-import { useMemo, useState, useCallback, useEffect } from "react";
+import { useMemo, useRef, useState, useCallback, useEffect } from "react";
 import {
   ArrowUp,
   ArrowDown,
-  ChevronDown,
-  ChevronRight,
-  Copy,
   Eye,
   EyeOff,
   FileText,
@@ -15,11 +12,21 @@ import {
   X,
 } from "../components/icons";
 import { Button, Card, Input, Textarea, Tooltip } from "../components/ui";
-import type { MasterCVDraft, MasterExperience, MasterSkill, MasterEducation, MasterProject, MasterCertification, MasterSummary, MasterIdentity, MasterLanguage, MasterMetric } from "@shared/career";
-import { exportResumeToAtsHtml } from "@shared/careerLocalAnalysis";
+import type {
+  MasterCVDraft,
+  MasterExperience,
+  MasterSkill,
+  MasterEducation,
+  MasterProject,
+  MasterCertification,
+  MasterSummary,
+  MasterIdentity,
+  MasterLanguage,
+  MasterMetric,
+  MasterProfile,
+} from "@shared/career";
 import type { CareerProfileUnion } from "@shared/career";
-import { getMasterProfile } from "./CVRenderer";
-import { isMasterProfile } from "@shared/career";
+import { CvDocumentBody, getMasterProfile } from "./CVRenderer";
 
 /** Section definition for the CV editor */
 interface CVSection {
@@ -36,7 +43,22 @@ interface EditCVPanelProps {
   cvDraft: MasterCVDraft | null; // null = editing Master CV
   isOpen: boolean;
   onClose: () => void;
-  onSave: (updatedDraft: MasterCVDraft | "master", markdown: string) => Promise<void>;
+  onSave: (
+    updatedDraft: MasterCVDraft | "master",
+    markdown: string,
+    masterFields?: Pick<
+      MasterProfile,
+      | "identity"
+      | "summaries"
+      | "experience"
+      | "skills"
+      | "education"
+      | "projects"
+      | "certifications"
+      | "languages"
+      | "verifiedMetrics"
+    >,
+  ) => Promise<void>;
   onCancel: () => void;
   aiReady: boolean;
   running: boolean;
@@ -274,7 +296,7 @@ function SkillsEditor({ skills, onChange }: { skills: MasterSkill[]; onChange: (
       {categories.map(cat => (
         <div key={cat} className="space-y-2">
           <h5 className="font-body-strong text-ink-primary capitalize">{cat}</h5>
-          {skills.filter(s => s.category === cat).map((skill, idx) => (
+          {skills.filter(s => s.category === cat).map((skill) => (
             <div key={skill.id} className="flex items-center gap-2">
               <Input
                 label="Skill"
@@ -334,11 +356,32 @@ function EducationEditor({ education, onChange }: { education: MasterEducation[]
             <Button variant="ghost" size="xs" onClick={() => onChange(education.filter((_, i) => i !== idx))}><Trash2 size={12} strokeWidth={ICON_STROKE} /></Button>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Input label="Institution" value={edu.institution} onChange={e => onChange(education.map((e, i) => i === idx ? { ...e, institution: e.target.value } : e))} placeholder="Multimedia University of Kenya" />
-            <Input label="Degree" value={edu.degree} onChange={e => onChange(education.map((e, i) => i === idx ? { ...e, degree: e.target.value } : e))} placeholder="BSc Computer Science" />
+            <Input
+              label="Institution"
+              value={edu.institution}
+              onChange={ev => onChange(education.map((item, i) => i === idx ? { ...item, institution: ev.target.value } : item))}
+              placeholder="Multimedia University of Kenya"
+            />
+            <Input
+              label="Degree"
+              value={edu.degree}
+              onChange={ev => onChange(education.map((item, i) => i === idx ? { ...item, degree: ev.target.value } : item))}
+              placeholder="BSc Computer Science"
+            />
           </div>
-          <Input label="Date Range" value={edu.dateRange} onChange={e => onChange(education.map((e, i) => i === idx ? { ...e, dateRange: e.target.value } : e))} placeholder="Sep 2022 - Apr 2026" />
-          <Textarea label="Details" rows={2} value={edu.details} onChange={e => onChange(education.map((e, i) => i === idx ? { ...e, details: e.target.value } : e))} placeholder="Relevant coursework, honors, projects..." />
+          <Input
+            label="Date Range"
+            value={edu.dateRange}
+            onChange={ev => onChange(education.map((item, i) => i === idx ? { ...item, dateRange: ev.target.value } : item))}
+            placeholder="Sep 2022 - Apr 2026"
+          />
+          <Textarea
+            label="Details"
+            rows={2}
+            value={edu.details}
+            onChange={ev => onChange(education.map((item, i) => i === idx ? { ...item, details: ev.target.value } : item))}
+            placeholder="Relevant coursework, honors, projects..."
+          />
         </Card>
       ))}
       <Button variant="secondary" size="sm" onClick={() => onChange([...education, { id: `edu-${Date.now()}`, institution: "", degree: "", dateRange: "", details: "", provenance: { sourceType: "manual", sourceLabel: "Manual entry", addedAt: Date.now(), updatedAt: Date.now(), verification: "user-confirmed", includeInAiContext: true } }])}>
@@ -449,31 +492,55 @@ export function EditCVPanel({
   onClose,
   onSave,
   onCancel,
-  aiReady,
+  aiReady: _aiReady,
   running,
 }: EditCVPanelProps): JSX.Element | null {
-  if (!isOpen) return null;
-
   // Get master profile data for editing
   const masterProfile = getMasterProfile(career);
   const isEditingMaster = !cvDraft;
 
-  // Initialize editable state from career data or cvDraft
-  const [identity, setIdentity] = useState<MasterIdentity>(cvDraft ? {} as MasterIdentity : masterProfile?.identity || {
-    fullName: "", headline: "", location: "", targetCountry: "", targetRegions: [], workPreferences: "", links: []
-  });
-  const [summaries, setSummaries] = useState<MasterSummary[]>(cvDraft ? [] : masterProfile?.summaries || []);
-  const [experience, setExperience] = useState<MasterExperience[]>(cvDraft ? [] : masterProfile?.experience || []);
-  const [skills, setSkills] = useState<MasterSkill[]>(cvDraft ? [] : masterProfile?.skills || []);
-  const [education, setEducation] = useState<MasterEducation[]>(cvDraft ? [] : masterProfile?.education || []);
-  const [projects, setProjects] = useState<MasterProject[]>(cvDraft ? [] : masterProfile?.projects || []);
-  const [certifications, setCertifications] = useState<MasterCertification[]>(cvDraft ? [] : masterProfile?.certifications || []);
-  const [languages, setLanguages] = useState<MasterLanguage[]>(cvDraft ? [] : masterProfile?.languages || []);
-  const [metrics, setMetrics] = useState<MasterMetric[]>(cvDraft ? [] : masterProfile?.verifiedMetrics || []);
+  const emptyIdentity: MasterIdentity = useMemo(
+    () => ({
+      fullName: "",
+      headline: "",
+      location: "",
+      targetCountry: "",
+      targetRegions: [],
+      workPreferences: "",
+      links: [],
+    }),
+    [],
+  );
+
+  // Initialize editable state from career data
+  const [identity, setIdentity] = useState<MasterIdentity>(masterProfile?.identity || emptyIdentity);
+  const [summaries, setSummaries] = useState<MasterSummary[]>(masterProfile?.summaries || []);
+  const [experience, setExperience] = useState<MasterExperience[]>(masterProfile?.experience || []);
+  const [skills, setSkills] = useState<MasterSkill[]>(masterProfile?.skills || []);
+  const [education, setEducation] = useState<MasterEducation[]>(masterProfile?.education || []);
+  const [projects, setProjects] = useState<MasterProject[]>(masterProfile?.projects || []);
+  const [certifications, setCertifications] = useState<MasterCertification[]>(masterProfile?.certifications || []);
+  const [languages, setLanguages] = useState<MasterLanguage[]>(masterProfile?.languages || []);
+  const [metrics, setMetrics] = useState<MasterMetric[]>(masterProfile?.verifiedMetrics || []);
 
   const [activeSection, setActiveSection] = useState<string>("identity");
   const [showPreview, setShowPreview] = useState(false);
-  const [previewHtml, setPreviewHtml] = useState("");
+
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      setIdentity(masterProfile?.identity || emptyIdentity);
+      setSummaries(masterProfile?.summaries || []);
+      setExperience(masterProfile?.experience || []);
+      setSkills(masterProfile?.skills || []);
+      setEducation(masterProfile?.education || []);
+      setProjects(masterProfile?.projects || []);
+      setCertifications(masterProfile?.certifications || []);
+      setLanguages(masterProfile?.languages || []);
+      setMetrics(masterProfile?.verifiedMetrics || []);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, masterProfile, emptyIdentity]);
 
   // Sections configuration
   const sections: CVSection[] = useMemo(() => [
@@ -549,18 +616,13 @@ export function EditCVPanel({
     return lines.join("\n").trim();
   }, [identity, summaries, experience, skills, projects, education, certifications, languages, metrics]);
 
-  // Update preview when markdown changes
-  useEffect(() => {
-    const markdown = generateMarkdown();
-    if (markdown) {
-      setPreviewHtml(exportResumeToAtsHtml(cvDraft?.name || "Master CV", markdown));
-    }
-  }, [generateMarkdown, cvDraft?.name]);
+  const liveMarkdown = useMemo(() => generateMarkdown(), [generateMarkdown]);
+
+  if (!isOpen) return null;
 
   const handleSave = async () => {
     const markdown = generateMarkdown();
     if (isEditingMaster) {
-      // For master, we need to save as a new master draft or update existing
       const draft: MasterCVDraft = {
         id: `cv-master-${Date.now()}`,
         name: "Master CV",
@@ -578,7 +640,17 @@ export function EditCVPanel({
           contentMarkdown: markdown,
         }],
       };
-      await onSave(draft, markdown);
+      await onSave(draft, markdown, {
+        identity,
+        summaries,
+        experience,
+        skills,
+        education,
+        projects,
+        certifications,
+        languages,
+        verifiedMetrics: metrics,
+      });
     } else {
       const updatedDraft: MasterCVDraft = {
         ...cvDraft!,
@@ -686,24 +758,23 @@ export function EditCVPanel({
 
         {/* Right: Live Preview */}
         {showPreview && (
-          <aside className="w-96 shrink-0 border-l border-line-subtle bg-white overflow-y-auto" style={{ minHeight: "100%" }}>
+          <aside className="w-96 shrink-0 border-l border-line-subtle overflow-y-auto" style={{ minHeight: "100%", backgroundColor: "#f8fafc" }}>
             <div className="p-4 border-b border-line-subtle bg-bg-elevated">
               <h4 className="font-body-strong text-ink-primary">Live Preview</h4>
               <p className="font-caption1 text-ink-secondary">Updates as you edit</p>
             </div>
             <div className="p-4" style={{ minHeight: "calc(100% - 80px)" }}>
-              {previewHtml ? (
+              {liveMarkdown ? (
                 <div
-                  className="prose prose-gray max-w-none p-6 bg-white rounded-lg shadow-sm"
+                  className="p-6 rounded-lg shadow-sm"
                   style={{
-                    fontSize: "10pt",
-                    lineHeight: 1.5,
-                    color: "#1a1a2e",
-                    fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                    backgroundColor: "#ffffff",
+                    color: "#111827",
                     minHeight: "200mm",
                   }}
-                  dangerouslySetInnerHTML={{ __html: previewHtml }}
-                />
+                >
+                  <CvDocumentBody markdown={liveMarkdown} />
+                </div>
               ) : (
                 <div className="text-center text-ink-muted py-12">
                   <FileText size={32} strokeWidth={ICON_STROKE} className="mx-auto mb-2" />

@@ -38,7 +38,7 @@ function markdownToHtml(markdown: string): string {
     // Blockquotes
     .replace(/^> (.*$)/gim, "<blockquote>$1</blockquote>")
     // Unordered lists
-    .replace(/^\- (.*$)/gim, "<li>$1</li>")
+    .replace(/^- (.*$)/gim, "<li>$1</li>")
     // Wrap consecutive <li> in <ul>
     .replace(/(<li>.*<\/li>\n?)+/g, (match) => `<ul>${match}</ul>`)
     // Paragraphs (double newline)
@@ -819,14 +819,18 @@ export function registerIpc(): void {
           },
         });
 
-        // Convert markdown to HTML for PDF rendering if needed
-        let htmlContent = valid.content;
-        if (valid.content.trim().startsWith("#") || valid.content.includes("##")) {
-          // Simple markdown to HTML conversion for basic CV content
-          htmlContent = markdownToHtml(valid.content);
-        }
+        const isFullHtmlDoc = /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(valid.content);
+        let fullHtml: string;
+        if (isFullHtmlDoc) {
+          fullHtml = valid.content;
+        } else {
+          // Convert markdown to HTML for PDF rendering if needed
+          let htmlContent = valid.content;
+          if (valid.content.trim().startsWith("#") || valid.content.includes("##")) {
+            htmlContent = markdownToHtml(valid.content);
+          }
 
-        const fullHtml = `
+          fullHtml = `
           <!DOCTYPE html>
           <html>
             <head>
@@ -856,6 +860,7 @@ export function registerIpc(): void {
             <body>${htmlContent}</body>
           </html>
         `;
+        }
 
         await pdfWindow.loadURL(`data:text/html,${encodeURIComponent(fullHtml)}`);
 

@@ -831,3 +831,62 @@ input[type="checkbox"] {
   width: 1px;
   height: 1px;
 }
+
+/* Scoped CV document typography — isolated from app theme & global body styles */
+/* Warm paper tone: #f3f1ec background, #1a1b22 ink */
+.eave-cv-sheet {
+  background-color: #f3f1ec;
+  color: #1a1b22;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 11pt;
+  line-height: 1.5;
+}
+.eave-cv-sheet h1 {
+  font-size: 18pt;
+  font-weight: 700;
+  color: #1a1b22;
+  margin: 0 0 4px;
+}
+.eave-cv-sheet h2 {
+  font-size: 12pt;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #1a1b22;
+  border-bottom: 1px solid #d1d5db;
+  padding-bottom: 3px;
+  margin: 18px 0 8px;
+}
+.eave-cv-sheet h3 {
+  font-size: 11pt;
+  font-weight: 600;
+  color: #1a1b22;
+  margin: 12px 0 4px;
+}
+.eave-cv-sheet p {
+  margin: 4px 0;
+  color: #1f2937;
+}
+.eave-cv-sheet ul {
+  list-style: disc;
+  margin: 4px 0 8px 18px;
+  padding: 0;
+}
+.eave-cv-sheet li {
+  margin-bottom: 3px;
+  color: #1f2937;
+}
+.eave-cv-sheet strong {
+  font-weight: 600;
+  color: #1a1b22;
+}
+
+@media print {
+  .cv-document--print {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-height: auto !important;
+  }
+}

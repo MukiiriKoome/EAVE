@@ -5,9 +5,10 @@ import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { ICON_STROKE, Zap } from "../components/icons";
-import { Button, Card, Input, Textarea } from "../components/ui";
+import { ICON_STROKE, Zap, Sparkles, Loader2, X } from "../components/icons";
+import { Button, Card, Input, Textarea, Combobox, EmptyState, Notice } from "../components/ui";
 import { WorkflowOutputCard } from "./careerUiHelpers";
+import { semanticClasses } from "../lib/tokens";
 
 interface Props {
   career: CareerProfileUnion;
@@ -54,12 +55,24 @@ export function InterviewPrepWorkspace({
   );
   const [company, setCompany] = useState(career.jobAnalyses[0]?.company || "");
   const [jdText, setJdText] = useState(career.jobAnalyses[0]?.rawText || "");
-  const [focusAreas, setFocusAreas] = useState("");
+  const [focusAreas, setFocusAreas] = useState<string[]>([]);
+  const [focusAreaInput, setFocusAreaInput] = useState("");
 
-  const masterMd =
-    masterVersions[0]?.contentMarkdown || (isV1 ? composeMasterResumeMarkdown(career) : "");
+  const masterMd = masterVersions[0]?.contentMarkdown || composeMasterResumeMarkdown(career);
 
   const savedPreps = career.materials.filter((m) => m.kind === "interview-prep");
+
+  const handleRemoveFocusArea = (area: string): void => {
+    setFocusAreas(focusAreas.filter((a) => a !== area));
+  };
+
+  const handleFocusAreaAdd = (value: string): void => {
+    const trimmed = value.trim();
+    if (trimmed && !focusAreas.includes(trimmed)) {
+      setFocusAreas([...focusAreas, trimmed]);
+      setFocusAreaInput("");
+    }
+  };
 
   const handleSavePrep = async (markdown: string): Promise<void> => {
     const now = Date.now();
@@ -86,139 +99,222 @@ export function InterviewPrepWorkspace({
     );
   };
 
+  const handleGenerate = async (): Promise<void> => {
+    if (!masterMd.trim() || workflowState.running) return;
+    await workflowState.run("interview-prep-generator", {
+      activeResumeMarkdown: masterMd,
+      jobDescriptionText: jdText,
+      targetRole,
+      targetCompany: company,
+      targetCountryOrMarket: career.identity.targetCountry,
+      userInstructions: focusAreas.join(", "),
+    });
+  };
+
+  const hasOutput = workflowState.result?.ok === true && typeof workflowState.result.output?.markdown === "string";
+
   return (
-    <div className="space-y-4">
-      <Card variant="borderless" className="p-4 space-y-3">
-        <div>
-          <h3 className="font-body-strong font-semibold text-ink-primary">
-            Interview Preparation &amp; STAR Stories
-          </h3>
-          <p className="font-caption1 text-ink-secondary">
-            Build STAR stories strictly from your confirmed Career Profile experience and send talking points to Live Session Context when you are ready for your interview call.
-          </p>
-        </div>
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="space-y-1">
+        <h2 className={`${semanticClasses.type.title2} ${semanticClasses.text.primary}`}>
+          Interview Preparation
+        </h2>
+        <p className={`${semanticClasses.type.callout} ${semanticClasses.text.secondary}`}>
+          Generate STAR stories and practice questions from your verified experience.
+        </p>
+      </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Input
-            label="Target role"
-            value={targetRole}
-            onChange={(e) => setTargetRole(e.target.value)}
-            placeholder="Staff Backend Engineer"
-          />
-          <Input
-            label="Company / Interview panel focus (optional)"
-            value={company}
-            onChange={(e) => setCompany(e.target.value)}
-            placeholder="Stripe"
-          />
-        </div>
+      {/* Two-pane layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Left Pane: Configuration Form */}
+        <Card className="p-5 space-y-5 h-full">
+          <div className="space-y-1">
+            <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+              Configure Generation
+            </h3>
+            <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
+              Fill in details to tailor the interview prep to your target role.
+            </p>
+          </div>
 
-        <Input
-          label="Focus areas / competencies (optional)"
-          value={focusAreas}
-          onChange={(e) => setFocusAreas(e.target.value)}
-          placeholder="Distributed systems, incident leadership, behavioural"
-        />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input
+              label="Target role"
+              value={targetRole}
+              onChange={(e) => setTargetRole(e.target.value)}
+              placeholder="Staff Backend Engineer"
+            />
+            <Input
+              label="Company (optional)"
+              value={company}
+              onChange={(e) => setCompany(e.target.value)}
+              placeholder="Stripe"
+            />
+          </div>
 
-        <Textarea
-          label="Job description (optional)"
-          rows={4}
-          value={jdText}
-          onChange={(e) => setJdText(e.target.value)}
-          placeholder="Optional job description…"
-        />
-
-        <div className="flex justify-end">
-          <Button
-            variant="primary"
-            size="sm"
-            loading={workflowState.running}
-            onClick={() =>
-              void workflowState.run("interview-prep-generator", {
-                activeResumeMarkdown: masterMd,
-                jobDescriptionText: jdText,
-                targetRole,
-                targetCompany: company,
-                targetCountryOrMarket: career.identity.targetCountry,
-                userInstructions: focusAreas,
-              })
-            }
-          >
-            <Zap size={13} strokeWidth={ICON_STROKE} />
-            <span>Generate STAR stories &amp; practice questions</span>
-          </Button>
-        </div>
-      </Card>
-
-      <WorkflowOutputCard
-        result={workflowState.result}
-        running={workflowState.running}
-        pendingConsent={workflowState.pendingConsent}
-        settings={settings}
-        onCancel={workflowState.cancel}
-        onOpenAiSettings={onOpenAiSettings}
-        onApproveOnce={workflowState.approveOnce}
-        onAlwaysAllow={workflowState.alwaysAllow}
-        onDismissConsent={workflowState.dismissConsent}
-        extraActions={(md) => (
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                onLoadIntoSessionContext(
-                  `Interviewing for ${targetRole || "Role"}${company ? ` at ${company}` : ""}`,
-                  md.slice(0, 1_800),
-                );
-                feedback.toast("Loaded interview talking points into Session Context", {
-                  tone: "success",
-                });
-              }}
-            >
-              Load into live session context
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
-              Save prep pack
-            </Button>
-          </>
-        )}
-      />
-
-      {savedPreps.length > 0 && (
-        <Card variant="borderless" className="p-4 space-y-2.5">
-          <h4 className="font-body-strong font-semibold text-ink-primary">
-            Saved Interview Prep Packs ({savedPreps.length})
-          </h4>
-          {savedPreps.map((prep) => (
-            <div
-              key={prep.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1"
-            >
-              <div>
-                <div className="font-medium text-ink-primary">{prep.title}</div>
-                <div className="font-caption2 text-ink-muted">
-                  Saved {formatShortDate(prep.createdAt)}
-                </div>
+          <div className="space-y-2">
+            <label className="block font-caption2 font-medium text-ink-secondary mb-1">
+              Focus areas / competencies
+            </label>
+            <Combobox
+              value={focusAreaInput}
+              onChange={handleFocusAreaAdd}
+              options={[
+                { value: "distributed-systems", label: "Distributed systems" },
+                { value: "incident-leadership", label: "Incident leadership" },
+                { value: "behavioural", label: "Behavioural" },
+                { value: "system-design", label: "System design" },
+                { value: "mentoring-coaching", label: "Mentoring & coaching" },
+                { value: "technical-strategy", label: "Technical strategy" },
+                { value: "cross-functional", label: "Cross-functional collaboration" },
+                { value: "performance-optimization", label: "Performance optimization" },
+                { value: "security-compliance", label: "Security & compliance" },
+                { value: "cloud-architecture", label: "Cloud architecture" },
+              ]}
+              placeholder="Type to add (Enter to confirm)"
+              allowCustom
+              ariaLabel="Focus areas"
+            />
+            {focusAreas.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {focusAreas.map((area) => (
+                  <span
+                    key={area}
+                    className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary"
+                  >
+                    <span>{area}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${area}`}
+                      className="p-0.5 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
+                      onClick={() => handleRemoveFocusArea(area)}
+                    >
+                      <X size={10} strokeWidth={2} />
+                    </button>
+                  </span>
+                ))}
               </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  onLoadIntoSessionContext(
-                    `Interview: ${prep.targetRole || "Role"}${prep.company ? ` @ ${prep.company}` : ""}`,
-                    prep.contentMarkdown.slice(0, 1_800),
-                  );
-                  feedback.toast("Loaded saved prep into Live Session Context", {
-                    tone: "success",
-                  });
-                }}
-              >
-                Activate for session
-              </Button>
-            </div>
-          ))}
+            )}
+          </div>
+
+          <Textarea
+            label="Job description (optional)"
+            rows={4}
+            value={jdText}
+            onChange={(e) => setJdText(e.target.value)}
+            placeholder="Paste job description to tailor stories to specific requirements…"
+          />
+
+          <div className="flex justify-end pt-2">
+            <Button
+              variant="primary"
+              size="md"
+              loading={workflowState.running}
+              disabled={!masterMd.trim() || workflowState.running}
+              onClick={handleGenerate}
+            >
+              {workflowState.running ? (
+                <Loader2 size={16} strokeWidth={2} className="animate-spin" />
+              ) : (
+                <Zap size={16} strokeWidth={ICON_STROKE} />
+              )}
+              <span>Generate stories</span>
+            </Button>
+          </div>
+
+          {!masterMd.trim() && (
+            <Notice tone="warning" compact title="No Master CV found" message="Create a Master CV in the Profile tab before generating interview prep." />
+          )}
         </Card>
-      )}
+
+        {/* Right Pane: Generated Output */}
+        <div className="flex flex-col h-full min-h-0">
+          {hasOutput ? (
+            <WorkflowOutputCard
+              result={workflowState.result}
+              running={workflowState.running}
+              pendingConsent={workflowState.pendingConsent}
+              settings={settings}
+              onCancel={workflowState.cancel}
+              onOpenAiSettings={onOpenAiSettings}
+              onApproveOnce={workflowState.approveOnce}
+              onAlwaysAllow={workflowState.alwaysAllow}
+              onDismissConsent={workflowState.dismissConsent}
+              extraActions={(md) => (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      onLoadIntoSessionContext(
+                        `Interviewing for ${targetRole || "Role"}${company ? ` at ${company}` : ""}`,
+                        md.slice(0, 1_800),
+                      );
+                      feedback.toast("Loaded interview talking points into Session Context", {
+                        tone: "success",
+                      });
+                    }}
+                  >
+                    Load into live session context
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
+                    Save prep pack
+                  </Button>
+                </>
+              )}
+            />
+          ) : (
+            <Card className="flex-1 flex flex-col" variant="borderless">
+              <EmptyState
+                icon={<Sparkles size={32} strokeWidth={ICON_STROKE} className="text-accent-text" />}
+                title="No interview prep generated yet"
+                description="Configure the options on the left and click <strong>Generate stories</strong> to create STAR stories and practice questions tailored to your target role."
+              />
+            </Card>
+          )}
+
+          {savedPreps.length > 0 && (
+            <Card variant="borderless" className="p-4 space-y-2.5 mt-4 flex-shrink-0">
+              <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                Saved Interview Prep Packs ({savedPreps.length})
+              </h4>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {savedPreps.map((prep) => (
+                  <div
+                    key={prep.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
+                        {prep.title}
+                      </div>
+                      <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                        Saved {formatShortDate(prep.createdAt)}
+                      </div>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        onLoadIntoSessionContext(
+                          `Interview: ${prep.targetRole || "Role"}${prep.company ? ` @ ${prep.company}` : ""}`,
+                          prep.contentMarkdown.slice(0, 1_800),
+                        );
+                        feedback.toast("Loaded saved prep into Live Session Context", {
+                          tone: "success",
+                        });
+                      }}
+                    >
+                      Activate
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

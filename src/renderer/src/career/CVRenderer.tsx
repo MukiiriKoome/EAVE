@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  CAREER_SCHEMA_VERSION_LEGACY,
   type CareerProfileUnion,
   type MasterExperience,
   type MasterSkill,
@@ -8,10 +9,15 @@ import {
   type MasterCertification,
   type MasterSummary,
   type MasterIdentity,
+  type MasterLanguage,
+  type MasterMetric,
   isMasterProfile,
   composeMasterResumeMarkdown,
 } from "@shared/career";
-import { exportResumeToAtsHtml } from "@shared/careerLocalAnalysis";
+import {
+  parseAtsInlineRuns,
+  parseAtsMarkdownBlocks,
+} from "@shared/careerLocalAnalysis";
 import type { MasterCVDraft } from "@shared/career";
 
 /** Props for CVRenderer - can render either a CV draft or the full MasterProfile */
@@ -37,8 +43,56 @@ interface MasterProfile {
   education: MasterEducation[];
   certifications: MasterCertification[];
   projects: MasterProject[];
-  languages: Array<{ name: string; proficiency: string }>;
-  verifiedMetrics: Array<{ id: string; label: string; value: string; unit: string; timeframe: string; isEstimate: boolean }>;
+  languages: MasterLanguage[];
+  verifiedMetrics: MasterMetric[];
+}
+
+function InlineRuns({ text }: { text: string }): JSX.Element {
+  const runs = parseAtsInlineRuns(text);
+  return (
+    <>
+      {runs.map((run, idx) =>
+        run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>,
+      )}
+    </>
+  );
+}
+
+/**
+ * Pure React ATS CV document renderer scoped to `.eave-cv-sheet`.
+ * Never injects global `<style>` or unescaped HTML into the application DOM.
+ */
+export function CvDocumentBody({
+  markdown,
+  className = "",
+}: {
+  markdown: string;
+  className?: string;
+}): JSX.Element {
+  const blocks = useMemo(() => parseAtsMarkdownBlocks(markdown), [markdown]);
+  return (
+    <div className={`eave-cv-sheet ${className}`.trim()}>
+      {blocks.map((block, idx) => {
+        if (block.type === "ul") {
+          return (
+            <ul key={idx}>
+              {block.items.map((item, j) => (
+                <li key={j}>
+                  <InlineRuns text={item} />
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        const Tag = block.type;
+        return (
+          <Tag key={idx}>
+            <InlineRuns text={block.text} />
+          </Tag>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Render the CV as a professional document */
@@ -57,7 +111,7 @@ export function CVRenderer({
     if (masterProfile) {
       // Convert MasterProfile to CareerProfile format for composeMasterResumeMarkdown
       const careerProfile: CareerProfileUnion = {
-        schemaVersion: 2,
+        schemaVersion: CAREER_SCHEMA_VERSION_LEGACY,
         updatedAt: Date.now(),
         identity: masterProfile.identity,
         summaries: masterProfile.summaries.map(s => ({
@@ -211,13 +265,11 @@ export function CVRenderer({
     return "";
   }, [cvDraft, masterProfile]);
 
-  // Parse markdown to HTML for professional rendering
-  const htmlContent = useMemo(() => {
-    if (!content.trim()) return "";
-    return exportResumeToAtsHtml(title || "CV", content);
-  }, [content, title]);
+  // Crisp white CV sheet in both light and dark application themes
+  const paperBackground = "#ffffff";
+  const paperInk = "#111827";
 
-  if (!htmlContent) {
+  if (!content.trim()) {
     return (
       <div
         className={`rounded-xl shadow-xl p-8 md:p-12 ${className}`}
@@ -225,11 +277,11 @@ export function CVRenderer({
           width: "210mm",
           minHeight: "297mm",
           boxSizing: "border-box",
-          backgroundColor: "#ffffff",
-          color: "#1a1a2e",
+          backgroundColor: paperBackground,
+          color: paperInk,
         }}
       >
-        <div className="text-center text-gray-500 py-12">
+        <div className="text-center py-12" style={{ color: "#6b7280" }}>
           <p className="font-medium text-lg">No CV content to display</p>
           <p className="text-sm mt-1">Create a Master CV or tailored version to see it rendered here.</p>
         </div>
@@ -239,44 +291,19 @@ export function CVRenderer({
 
   return (
     <article
-      className={`cv-document rounded-xl shadow-xl ${printMode ? "p-0" : "p-8 md:p-12"} ${className}`}
+      className={`cv-document ${printMode ? "cv-document--print p-0" : "p-8 md:p-12"} rounded-xl shadow-xl ${className}`}
       style={{
         width: "210mm",
         minHeight: "297mm",
         boxSizing: "border-box",
-        backgroundColor: "#ffffff",
-        color: "#1a1a2e",
-        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        backgroundColor: paperBackground,
+        color: paperInk,
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
       }}
       role="document"
       aria-label={title || "Curriculum Vitae"}
     >
-      <div
-        className="prose prose-gray max-w-none"
-        style={{
-          fontSize: "11pt",
-          lineHeight: 1.6,
-          color: "#1a1a2e",
-        }}
-        dangerouslySetInnerHTML={{ __html: htmlContent }}
-      />
-      {printMode && (
-        <style dangerouslySetInnerHTML={{ __html: `
-          @media print {
-            .cv-document {
-              box-shadow: none;
-              border-radius: 0;
-              padding: 0;
-              width: 100%;
-              min-height: auto;
-            }
-            @page {
-              margin: 2cm;
-              size: A4;
-            }
-          }
-        ` }} />
-      )}
+      <CvDocumentBody markdown={content} />
     </article>
   );
 }

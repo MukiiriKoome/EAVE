@@ -36,7 +36,7 @@ import {
 } from "../src/main/settingsPersistence";
 import { sanitizeRequestMetric } from "../src/shared/diagnostics";
 import { CategorizedStreamError } from "../src/shared/feedback";
-import { createEmptyCareerProfile } from "../src/shared/career";
+import { createDefaultMasterProfile, createEmptyCareerProfile } from "../src/shared/career";
 import { createEmptyProfile } from "../src/shared/profile";
 import { AudioEngine } from "../src/renderer/src/lib/audio";
 import { MAX_INFLIGHT_TRANSCRIPTIONS, Pipeline } from "../src/renderer/src/lib/pipeline";
@@ -621,6 +621,18 @@ test("DEF-03: career:save & careerStore reject malformed/null/oversized payloads
     const recoveredFromBak = getCareerProfile();
     assert.equal(recoveredFromBak.identity.fullName, "Grace Hopper");
     assert.equal(existsSync(`${filePath}.corrupt`), true);
+
+    // Hardened v2 MasterProfile IPC validation: valid v2 passes, unknown keys / invalid containers fail closed
+    const validMaster = createDefaultMasterProfile();
+    assert.equal(validateCareerProfileSavePayload(validMaster).schemaVersion, 2);
+    for (const badV2 of [
+      { ...validMaster, extraUnknownField: "nope" },
+      { ...validMaster, cvDrafts: "broken" },
+      { ...validMaster, updatedAt: -1 },
+      { ...validMaster, contextSettings: [] },
+    ]) {
+      assert.throws(() => validateCareerProfileSavePayload(badV2));
+    }
 
     // Valid intentional reset clears cleanly
     const cleared = resetCareerProfile();

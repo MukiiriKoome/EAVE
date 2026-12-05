@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isCareerProfile, proposeCareerMemorySuggestion } from "@shared/career";
+import { proposeCareerMemorySuggestion, type CareerProfileUnion } from "@shared/career";
 import type { FeedbackActionKind } from "@shared/feedback";
 import type { InputSource } from "@shared/types";
 import type { AnswerOptions } from "../lib/pipeline";
@@ -429,17 +429,16 @@ export function LivePanel({
         if (!answer) return;
         try {
           const current = await window.keet.career.get();
-          if (!isCareerProfile(current)) {
-            feedback.toast("Career Memory suggestions are only available for legacy Career Profile (v1).", { tone: "warning" });
-            return;
-          }
-          const proposed = proposeCareerMemorySuggestion(current, {
-            category: "achievement",
-            title: activeQuestionText.slice(0, 120),
-            content: answer.slice(0, 1200),
-            sourceType: "conversation",
-            sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
-          });
+          const proposed = proposeCareerMemorySuggestion(
+            current as CareerProfileUnion,
+            {
+              category: "achievement",
+              title: activeQuestionText.slice(0, 120),
+              content: answer.slice(0, 1200),
+              sourceType: "conversation",
+              sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
+            },
+          );
           if (proposed.suggestion) {
             await window.keet.career.save(proposed.profile);
             feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
@@ -965,17 +964,16 @@ export function LivePanel({
                               onClick={async () => {
                                 try {
                                   const current = await window.keet.career.get();
-                                  if (!isCareerProfile(current)) {
-                                    feedback.toast("Career Memory suggestions are only available for legacy Career Profile (v1).", { tone: "warning" });
-                                    return;
-                                  }
-                                  const proposed = proposeCareerMemorySuggestion(current, {
-                                    category: "achievement",
-                                    title: activeQuestionText.slice(0, 120),
-                                    content: answer.slice(0, 1200),
-                                    sourceType: "conversation",
-                                    sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
-                                  });
+                                  const proposed = proposeCareerMemorySuggestion(
+                                    current as CareerProfileUnion,
+                                    {
+                                      category: "achievement",
+                                      title: activeQuestionText.slice(0, 120),
+                                      content: answer.slice(0, 1200),
+                                      sourceType: "conversation",
+                                      sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
+                                    },
+                                  );
                                   if (proposed.suggestion) {
                                     await window.keet.career.save(proposed.profile);
                                     feedback.toast("Proposed for Career Memory review (not auto-saved)", {

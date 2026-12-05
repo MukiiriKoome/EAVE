@@ -7,8 +7,9 @@ import {
 import type { PersonaId } from "@shared/types";
 import { PERSONA_LABELS } from "../lib/readiness";
 import { Check, ICON_STROKE, Trash2, X } from "../components/icons";
-import { Button, Card, Dialog, Input, Notice, Select, Switch, VirtualList } from "../components/ui";
+import { Button, Card, Dialog, Input, Notice, Switch, VirtualList, SegmentedControl, type SegmentedControlOption, SettingRow } from "../components/ui";
 import { formatShortDate } from "./careerUiHelpers";
+import { semanticClasses } from "../lib/tokens";
 
 const MODE_LIST: PersonaId[] = ["interview", "coding", "meeting", "sales", "custom", "lecture"];
 
@@ -19,6 +20,28 @@ interface Props {
   onResetCareer: () => Promise<void>;
 }
 
+type ContextSize = "compact" | "balanced" | "detailed";
+
+const CONTEXT_SIZE_OPTIONS: SegmentedControlOption<ContextSize>[] = [
+  { value: "compact", label: "Compact (~300)" },
+  { value: "balanced", label: "Balanced (~600)" },
+  { value: "detailed", label: "Detailed (~1,200)" },
+];
+
+const getContextSizeFromTokens = (tokens: number): ContextSize => {
+  if (tokens <= 400) return "compact";
+  if (tokens <= 800) return "balanced";
+  return "detailed";
+};
+
+const getTokensFromContextSize = (size: ContextSize): number => {
+  switch (size) {
+    case "compact": return 300;
+    case "balanced": return 600;
+    case "detailed": return 1200;
+  }
+};
+
 export function CareerMemoryPanel({
   career,
   saving,
@@ -26,6 +49,7 @@ export function CareerMemoryPanel({
   onResetCareer,
 }: Props): JSX.Element {
   const isV1 = isCareerProfile(career);
+  const pendingSuggestions = career.pendingSuggestions ?? [];
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -36,10 +60,9 @@ export function CareerMemoryPanel({
     decision: "approve" | "reject",
     opts?: { editedContent?: string; isEstimate?: boolean; replaceConflict?: boolean },
   ): Promise<void> => {
-    if (!isV1) {
-      return;
-    }
-    const next = reviewCareerMemorySuggestion(career, id, decision, opts);
+    const next = isCareerProfile(career)
+      ? reviewCareerMemorySuggestion(career, id, decision, opts)
+      : reviewCareerMemorySuggestion(career, id, decision, opts);
     await onSaveCareer(
       next,
       decision === "approve" ? "Approved into Career Memory" : "Suggestion dismissed",
@@ -48,28 +71,49 @@ export function CareerMemoryPanel({
     setEditText("");
   };
 
+  const currentContextSize = getContextSizeFromTokens(career.contextSettings.maxContextTokens);
+
+  const handleContextSizeChange = (size: ContextSize): void => {
+    void onSaveCareer({
+      ...career,
+      contextSettings: {
+        ...career.contextSettings,
+        maxContextTokens: getTokensFromContextSize(size),
+      },
+    });
+  };
+
+  const handleToggleMode = (mode: PersonaId): void => {
+    const active = career.contextSettings.allowedModes[mode];
+    void onSaveCareer({
+      ...career,
+      contextSettings: {
+        ...career.contextSettings,
+        allowedModes: {
+          ...career.contextSettings.allowedModes,
+          [mode]: !active,
+        },
+      },
+    });
+  };
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Live AI Injection & External Consent Settings */}
-      <Card variant="borderless" className="p-4 space-y-3.5">
-        <div>
-          <h3 className="font-body-strong font-semibold text-ink-primary">
-            Career Memory Controls &amp; Conversation Injection
+      <Card variant="borderless" className="p-4 space-y-4">
+        <div className="space-y-1 border-b border-line-subtle pb-4">
+          <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+            Career Memory in Live Conversations
           </h3>
-          <p className="font-caption1 text-ink-secondary">
-            Only confirmed items with AI-context enabled reach live Eave conversations — unapproved AI suggestions never enter prompts, and Lecture mode is excluded by default.
+          <p className={`${semanticClasses.type.callout} ${semanticClasses.text.secondary}`}>
+            Verified facts appear in Eave answers when relevant. Unapproved suggestions never enter prompts.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3">
-          <div>
-            <div className="font-body font-medium text-ink-primary">
-              Enable Career Memory in live Eave answers
-            </div>
-            <div className="font-caption2 text-ink-muted">
-              Selectively injects relevant verified skills, achievements, and facts within the token budget.
-            </div>
-          </div>
+        <SettingRow
+          label="Enable Career Memory in live answers"
+          description="Selectively injects relevant verified skills, achievements, and facts within the token budget."
+        >
           <Switch
             label="Enable Career Memory injection"
             checked={career.contextSettings.enabled}
@@ -80,17 +124,12 @@ export function CareerMemoryPanel({
               })
             }
           />
-        </div>
+        </SettingRow>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3">
-          <div>
-            <div className="font-body font-medium text-ink-primary">
-              Allow external AI provider workflows in Career Workspace
-            </div>
-            <div className="font-caption2 text-ink-muted">
-              When off, Eave asks for explicit confirmation before sending Career records or job descriptions to external cloud AI providers.
-            </div>
-          </div>
+        <SettingRow
+          label="Allow external AI processing"
+          description="When off, Eave asks for explicit confirmation before sending Career records or job descriptions to external cloud AI providers."
+        >
           <Switch
             label="Allow external AI processing"
             checked={career.contextSettings.allowExternalAiProcessing}
@@ -104,81 +143,75 @@ export function CareerMemoryPanel({
               })
             }
           />
-        </div>
+        </SettingRow>
 
-        <div className="space-y-2 border-t border-line-subtle pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-caption1 font-medium text-ink-primary">
-              Allowed conversation modes
-            </span>
-            <div className="flex items-center gap-2 font-caption1">
-              <Select
-                label="Context budget cap"
-                value={String(career.contextSettings.maxContextTokens)}
-                onChange={(e) =>
-                  void onSaveCareer({
-                    ...career,
-                    contextSettings: {
-                      ...career.contextSettings,
-                      maxContextTokens: Number(e.target.value) || 600,
-                    },
-                  })
-                }
-                options={[
-                  ["300", "Compact (~300 tokens)"],
-                  ["600", "Balanced (~600 tokens)"],
-                  ["900", "Expanded (~900 tokens)"],
-                  ["1200", "Rich (~1,200 tokens)"],
-                ]}
-              />
+        <div className="border-t border-line-subtle pt-4 space-y-4">
+          <div>
+            <label className="block font-caption2 font-medium text-ink-secondary mb-2">
+              Conversation modes that can use Career Memory
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {MODE_LIST.map((m) => {
+                const active = career.contextSettings.allowedModes[m];
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    role="switch"
+                    aria-checked={active}
+                    aria-label={`${PERSONA_LABELS[m]} mode`}
+                    onClick={() => handleToggleMode(m)}
+                    className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 font-caption2 font-medium transition-colors ${
+                      active
+                        ? "border-accent-border bg-accent-tint text-accent-text"
+                        : "border-line-subtle bg-bg-subtle text-ink-secondary hover:border-line hover:text-ink-primary"
+                    }`}
+                  >
+                    <Check
+                      size={12}
+                      strokeWidth={2}
+                      className={`shrink-0 transition-opacity ${
+                        active ? "opacity-100 text-accent-text" : "opacity-0"
+                      }`}
+                    />
+                    <span>{PERSONA_LABELS[m]}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {MODE_LIST.map((m) => {
-              const active = career.contextSettings.allowedModes[m];
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() =>
-                    void onSaveCareer({
-                      ...career,
-                      contextSettings: {
-                        ...career.contextSettings,
-                        allowedModes: {
-                          ...career.contextSettings.allowedModes,
-                          [m]: !active,
-                        },
-                      },
-                    })
-                  }
-                  className={`rounded-full border px-space-3 py-1 font-caption2 font-medium transition-colors ${
-                    active
-                      ? "border-accent bg-accent-tint text-accent-text"
-                      : "border-line-subtle bg-bg-subtle text-ink-muted hover:text-ink-primary"
-                  }`}
-                >
-                  {PERSONA_LABELS[m]}
-                </button>
-              );
-            })}
+          <div className="border-t border-line-subtle pt-4">
+            <label className="block font-caption2 font-medium text-ink-secondary mb-2">
+              Context detail level
+            </label>
+            <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.muted} mb-2`}>
+              How much verified detail to include when Career Memory is injected into conversations.
+            </p>
+            <SegmentedControl
+              options={CONTEXT_SIZE_OPTIONS}
+              value={currentContextSize}
+              onChange={handleContextSizeChange}
+              ariaLabel="Context detail level"
+              size="md"
+              fullWidth
+            />
           </div>
         </div>
       </Card>
 
-      {/* Pending Suggestions Queue (v1 only) */}
-      {isV1 && (
-        <Card variant="borderless" className="p-4 space-y-3">
+      {/* Pending Suggestions Queue */}
+      <Card variant="borderless" className="p-4 space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-body-strong font-semibold text-ink-primary">
-            Pending Review Queue ({career.pendingSuggestions.length})
+          <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+            Pending Review Queue ({pendingSuggestions.length})
           </h3>
-          <span className="font-caption2 text-state-warning">Excluded from AI until approved</span>
+          <span className={`${semanticClasses.type.caption2} text-state-warning`}>
+            Excluded from AI until approved
+          </span>
         </div>
 
-        {career.pendingSuggestions.length === 0 ? (
+        {pendingSuggestions.length === 0 ? (
           <Notice
             tone="info"
             compact
@@ -186,7 +219,7 @@ export function CareerMemoryPanel({
           />
         ) : (
           <VirtualList
-            items={career.pendingSuggestions}
+            items={pendingSuggestions}
             itemKey={(s) => s.id}
             estimatedItemHeight={200}
             role="list"
@@ -195,14 +228,18 @@ export function CareerMemoryPanel({
             renderItem={(s, _index) => {
               const isEditing = editingId === s.id;
               return (
-                <div className="rounded-lg bg-bg-subtle p-3 space-y-2 font-caption1">
+                <div className={`rounded-lg ${semanticClasses.bg.subtle} p-3 space-y-2 ${semanticClasses.type.caption1}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-ink-primary">{s.title}</span>
-                      <span className="font-caption2 font-medium text-accent-text">{s.category}</span>
-                      <span className="text-ink-muted">Source: {s.sourceLabel}</span>
+                      <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                        {s.title}
+                      </span>
+                      <span className={`${semanticClasses.type.caption2} font-medium ${semanticClasses.text.accent}`}>
+                        {s.category}
+                      </span>
+                      <span className={`${semanticClasses.text.muted}`}>Source: {s.sourceLabel}</span>
                     </div>
-                    <span className="font-caption2 text-ink-muted">
+                    <span className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
                       {formatShortDate(s.createdAt)}
                     </span>
                   </div>
@@ -229,7 +266,7 @@ export function CareerMemoryPanel({
                       onChange={(e) => setEditText(e.target.value)}
                     />
                   ) : (
-                    <p className="text-ink-secondary">{s.content}</p>
+                    <p className={`${semanticClasses.text.secondary}`}>{s.content}</p>
                   )}
 
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -286,144 +323,290 @@ export function CareerMemoryPanel({
           />
         )}
       </Card>
-      )}
 
-      {/* Confirmed Career Facts & Achievements Provenance Table (v1 only) */}
-      {isV1 && (
-        <Card variant="borderless" className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-body-strong font-semibold text-ink-primary">
-                Confirmed Career Memory &amp; Provenance ({career.careerFacts.length + career.achievements.length})
-              </h3>
-              <p className="font-caption1 text-ink-secondary">
-                Toggle whether individual confirmed records can appear in live session context, or remove outdated entries.
-              </p>
-            </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-state-error"
-              onClick={() => setResetOpen(true)}
-            >
-              <Trash2 size={12} strokeWidth={ICON_STROKE} />
-              <span>Reset All Career Data</span>
-            </Button>
+      {/* Confirmed Career Memory & Provenance Table */}
+      <Card variant="borderless" className="p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+              Confirmed Career Memory &amp; Provenance (
+              {isV1
+                ? career.careerFacts.length + career.achievements.length
+                : career.summaries.length + career.verifiedMetrics.length}
+              )
+            </h3>
+            <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
+              Toggle whether individual records can appear in live session context, mark outdated items inactive, or remove them.
+            </p>
           </div>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => setResetOpen(true)}
+          >
+            <Trash2 size={12} strokeWidth={ICON_STROKE} />
+            <span>Reset All Career Data</span>
+          </Button>
+        </div>
 
-          <VirtualList
+        {isV1 ? (
+          <>
+            <VirtualList
               items={career.careerFacts}
               itemKey={(fact) => fact.id}
               estimatedItemHeight={120}
               role="list"
               ariaLabel="Confirmed career facts"
               className="space-y-2"
-            renderItem={(fact) => (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 font-caption1">
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-ink-primary">{fact.label}</span>
-                    <span className={`font-caption2 font-medium ${
-                      fact.provenance.verification === "user-estimate" ? "text-state-warning" : "text-state-success"
-                    }`}>
-                      {fact.provenance.verification === "user-estimate" ? "User estimate" : "Confirmed"}
-                    </span>
-                    <span className="font-caption2 text-ink-muted">
-                      {fact.provenance.sourceLabel} · confirmed{" "}
-                      {formatShortDate(fact.provenance.lastConfirmedAt ?? fact.provenance.updatedAt)}
-                    </span>
+              renderItem={(fact) => (
+                <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                        {fact.label}
+                      </span>
+                      <span className={`${semanticClasses.type.caption2} font-medium ${
+                        fact.provenance.verification === "user-estimate" ? semanticClasses.status.warning.text : semanticClasses.status.success.text
+                      }`}>
+                        {fact.provenance.verification === "user-estimate" ? "User estimate" : "Confirmed"}
+                      </span>
+                      <span className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                        {fact.provenance.sourceLabel} · confirmed{" "}
+                        {formatShortDate(fact.provenance.lastConfirmedAt ?? fact.provenance.updatedAt)}
+                      </span>
+                    </div>
+                    <p className={`${semanticClasses.text.secondary}`}>{fact.text}</p>
                   </div>
-                  <p className="text-ink-secondary">{fact.text}</p>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      label={`Include ${fact.label} in AI context`}
+                      checked={fact.provenance.includeInAiContext}
+                      onChange={(val) =>
+                        void onSaveCareer({
+                          ...career,
+                          careerFacts: career.careerFacts.map((x) =>
+                            x.id === fact.id
+                              ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                              : x,
+                          ),
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Delete ${fact.label}`}
+                      className="text-ink-muted hover:text-state-error"
+                      onClick={() =>
+                        void onSaveCareer({
+                          ...career,
+                          careerFacts: career.careerFacts.filter((x) => x.id !== fact.id),
+                        })
+                      }
+                    >
+                      <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Switch
-                    label={`Include ${fact.label} in AI context`}
-                    checked={fact.provenance.includeInAiContext}
-                    onChange={(val) =>
-                      void onSaveCareer({
-                        ...career,
-                        careerFacts: career.careerFacts.map((x) =>
-                          x.id === fact.id
-                            ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
-                            : x,
-                        ),
-                      })
-                    }
-                  />
-                  <button
-                    type="button"
-                    aria-label={`Delete ${fact.label}`}
-                    className="text-ink-muted hover:text-state-error"
-                    onClick={() =>
-                      void onSaveCareer({
-                        ...career,
-                        careerFacts: career.careerFacts.filter((x) => x.id !== fact.id),
-                      })
-                    }
-                  >
-                    <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                  </button>
-                </div>
-              </div>
-            )}
-          />
+              )}
+            />
 
-          <VirtualList
-            items={career.achievements}
-            itemKey={(ach) => ach.id}
-            estimatedItemHeight={120}
-            role="list"
-            ariaLabel="Confirmed achievements"
-            className="space-y-2"
-            renderItem={(ach) => (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 font-caption1">
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-ink-primary">{ach.title || "Achievement"}</span>
-                    <span className={`font-caption2 font-medium ${ach.isEstimate ? "text-state-warning" : "text-state-success"}`}>
-                      {ach.isEstimate ? "User estimate" : "Verified achievement"}
-                    </span>
-                    <span className="font-caption2 text-ink-muted">
-                      {ach.provenance.sourceLabel} · confirmed{" "}
-                      {formatShortDate(ach.provenance.lastConfirmedAt ?? ach.provenance.updatedAt)}
-                    </span>
+            <VirtualList
+              items={career.achievements}
+              itemKey={(ach) => ach.id}
+              estimatedItemHeight={120}
+              role="list"
+              ariaLabel="Confirmed achievements"
+              className="space-y-2"
+              renderItem={(ach) => (
+                <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                        {ach.title || "Achievement"}
+                      </span>
+                      <span className={`${semanticClasses.type.caption2} font-medium ${ach.isEstimate ? semanticClasses.status.warning.text : semanticClasses.status.success.text}`}>
+                        {ach.isEstimate ? "User estimate" : "Verified achievement"}
+                      </span>
+                      <span className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                        {ach.provenance.sourceLabel} · confirmed{" "}
+                        {formatShortDate(ach.provenance.lastConfirmedAt ?? ach.provenance.updatedAt)}
+                      </span>
+                    </div>
+                    <p className={`${semanticClasses.text.secondary}`}>{ach.impact}</p>
                   </div>
-                  <p className="text-ink-secondary">{ach.impact}</p>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      label={`Include ${ach.title} in AI context`}
+                      checked={ach.provenance.includeInAiContext}
+                      onChange={(val) =>
+                        void onSaveCareer({
+                          ...career,
+                          achievements: career.achievements.map((x) =>
+                            x.id === ach.id
+                              ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                              : x,
+                          ),
+                        })
+                      }
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Delete ${ach.title}`}
+                      className="text-ink-muted hover:text-state-error"
+                      onClick={() =>
+                        void onSaveCareer({
+                          ...career,
+                          achievements: career.achievements.filter((x) => x.id !== ach.id),
+                        })
+                      }
+                    >
+                      <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Switch
-                    label={`Include ${ach.title} in AI context`}
-                    checked={ach.provenance.includeInAiContext}
-                    onChange={(val) =>
-                      void onSaveCareer({
-                        ...career,
-                        achievements: career.achievements.map((x) =>
-                          x.id === ach.id
-                            ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
-                            : x,
-                        ),
-                      })
-                    }
-                  />
-                  <button
-                    type="button"
-                    aria-label={`Delete ${ach.title}`}
-                    className="text-ink-muted hover:text-state-error"
-                    onClick={() =>
-                      void onSaveCareer({
-                        ...career,
-                        achievements: career.achievements.filter((x) => x.id !== ach.id),
-                      })
-                    }
-                  >
-                    <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                  </button>
-                </div>
-              </div>
+              )}
+            />
+          </>
+        ) : (
+          <div className="space-y-2.5">
+            {career.summaries.length === 0 && career.verifiedMetrics.length === 0 ? (
+              <Notice
+                tone="info"
+                compact
+                message="No confirmed memory items yet. Approve queued suggestions above or add records in Career Profile."
+              />
+            ) : (
+              <>
+                <VirtualList
+                  items={career.summaries}
+                  itemKey={(sum) => sum.id}
+                  estimatedItemHeight={120}
+                  role="list"
+                  ariaLabel="Confirmed career highlights"
+                  className="space-y-2"
+                  renderItem={(sum) => (
+                    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                            {sum.label || "Highlight"}
+                          </span>
+                          <span className={`${semanticClasses.type.caption2} font-medium ${
+                            sum.provenance.verification === "user-estimate"
+                              ? semanticClasses.status.warning.text
+                              : sum.provenance.verification === "ai-suggested"
+                                ? semanticClasses.text.muted
+                                : semanticClasses.status.success.text
+                          }`}>
+                            {sum.provenance.verification === "user-estimate"
+                              ? "User estimate"
+                              : sum.provenance.verification === "ai-suggested"
+                                ? "Unverified / Excluded"
+                                : "Confirmed"}
+                          </span>
+                          <span className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                            {sum.provenance.sourceLabel} ·{" "}
+                            {formatShortDate(sum.provenance.lastConfirmedAt ?? sum.provenance.updatedAt)}
+                          </span>
+                        </div>
+                        <p className={`${semanticClasses.text.secondary}`}>{sum.text}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          label={`Include ${sum.label || "highlight"} in AI context`}
+                          checked={sum.provenance.includeInAiContext}
+                          onChange={(val) =>
+                            void onSaveCareer({
+                              ...career,
+                              summaries: career.summaries.map((x) =>
+                                x.id === sum.id
+                                  ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                                  : x,
+                              ),
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Delete ${sum.label || "highlight"}`}
+                          className="text-ink-muted hover:text-state-error"
+                          onClick={() =>
+                            void onSaveCareer({
+                              ...career,
+                              summaries: career.summaries.filter((x) => x.id !== sum.id),
+                            })
+                          }
+                        >
+                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                />
+
+                <VirtualList
+                  items={career.verifiedMetrics}
+                  itemKey={(metric) => metric.id}
+                  estimatedItemHeight={100}
+                  role="list"
+                  ariaLabel="Verified career metrics"
+                  className="space-y-2"
+                  renderItem={(metric) => (
+                    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                            {metric.label}
+                          </span>
+                          <span className={`${semanticClasses.type.caption2} font-medium ${metric.isEstimate ? semanticClasses.status.warning.text : semanticClasses.status.success.text}`}>
+                            {metric.isEstimate ? "User estimate" : "Verified metric"}
+                          </span>
+                          <span className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                            {metric.provenance.sourceLabel} ·{" "}
+                            {formatShortDate(metric.provenance.lastConfirmedAt ?? metric.provenance.updatedAt)}
+                          </span>
+                        </div>
+                        <p className={`${semanticClasses.text.secondary}`}>
+                          {metric.value}{metric.unit ? ` ${metric.unit}` : ""}{metric.timeframe ? ` (${metric.timeframe})` : ""}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          label={`Include ${metric.label} in AI context`}
+                          checked={metric.provenance.includeInAiContext}
+                          onChange={(val) =>
+                            void onSaveCareer({
+                              ...career,
+                              verifiedMetrics: career.verifiedMetrics.map((x) =>
+                                x.id === metric.id
+                                  ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                                  : x,
+                              ),
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Delete ${metric.label}`}
+                          className="text-ink-muted hover:text-state-error"
+                          onClick={() =>
+                            void onSaveCareer({
+                              ...career,
+                              verifiedMetrics: career.verifiedMetrics.filter((x) => x.id !== metric.id),
+                            })
+                          }
+                        >
+                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                />
+              </>
             )}
-        />
+          </div>
+        )}
       </Card>
-      )}
 
       <Dialog
         open={resetOpen}

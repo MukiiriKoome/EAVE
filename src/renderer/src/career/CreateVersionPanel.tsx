@@ -11,7 +11,7 @@ import {
   Zap,
   X,
 } from "../components/icons";
-import { Button, Card, Input, Textarea, Tabs } from "../components/ui";
+import { Button, Card, Input, Notice, Textarea, Tabs } from "../components/ui";
 import type { CareerProfileUnion } from "@shared/career";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
@@ -61,13 +61,13 @@ export function CreateVersionPanel({
   workflowState,
   aiReady,
 }: CreateVersionPanelProps): JSX.Element | null {
-  if (!isOpen) return null;
-
-const [tab, setTab] = useState<"tailored" | "specialized">("tailored");
+  const [tab, setTab] = useState<"tailored" | "specialized">("tailored");
   const [jdText, setJdText] = useState("");
   const [targetRole, setTargetRole] = useState(career.targetRoles[0] || career.identity.headline || "");
   const [targetCompany, setTargetCompany] = useState("");
   const [targetCountry, setTargetCountry] = useState(career.identity.targetCountry || "Kenya");
+
+  if (!isOpen) return null;
 
   const cvDrafts = isMasterProfile(career) ? career.cvDrafts : undefined;
 
@@ -155,6 +155,28 @@ const [tab, setTab] = useState<"tailored" | "specialized">("tailored");
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-2xl space-y-6">
+          {workflowState.pendingConsent && (
+            <Notice
+              tone="warning"
+              compact
+              title="External AI consent required"
+              message="Generating a tailored CV version sends your verified Career records and job description to your configured AI provider."
+              action={
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" size="sm" onClick={workflowState.approveOnce}>
+                    Approve Once
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={workflowState.alwaysAllow}>
+                    Always Allow
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={workflowState.dismissConsent}>
+                    Cancel
+                  </Button>
+                </div>
+              }
+            />
+          )}
+
           {/* Tab Navigation */}
           <Tabs<"tailored" | "specialized">
             ariaLabel="Version type"

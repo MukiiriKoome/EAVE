@@ -445,6 +445,7 @@ export interface MasterProfile {
   jobAnalyses: MasterJobAnalysis[];
   materials: MasterApplicationMaterial[];
   sourceDocuments: MasterSourceDocument[];
+  pendingSuggestions?: CareerMemorySuggestion[];
   contextSettings: CareerContextSettings;
 }
 
@@ -482,7 +483,7 @@ export function isMasterProfile(profile: CareerProfileUnion): profile is MasterP
 
 /** Type guard to check if profile is CareerProfile (v1) */
 export function isCareerProfile(profile: CareerProfileUnion): profile is CareerProfile {
-  return "resumeVersions" in profile && "pendingSuggestions" in profile;
+  return !("cvDrafts" in profile) && "resumeVersions" in profile && "pendingSuggestions" in profile;
 }
 
 export type CareerImportResolution = "add" | "replace" | "skip";
@@ -621,6 +622,7 @@ export function createDefaultMasterProfile(): MasterProfile {
     jobAnalyses: [],
     materials: [],
     sourceDocuments: [],
+    pendingSuggestions: [],
     contextSettings: createDefaultCareerContextSettings(),
   };
 }
@@ -648,7 +650,7 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     })),
   };
 
-  // Map summaries
+  // Map summaries + preserve v1 careerFacts & unlinked achievements
   const summaries: MasterSummary[] = legacy.summaries.map(s => ({
     id: s.id,
     label: s.label,
@@ -663,8 +665,25 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
       includeInAiContext: s.provenance.includeInAiContext,
     },
   }));
+  for (const fact of legacy.careerFacts) {
+    if (!fact.text.trim()) continue;
+    summaries.push({
+      id: fact.id,
+      label: fact.label || "Career Fact",
+      text: fact.text,
+      provenance: {
+        sourceType: fact.provenance.sourceType,
+        sourceLabel: fact.provenance.sourceLabel,
+        addedAt: fact.provenance.addedAt,
+        updatedAt: fact.provenance.updatedAt,
+        lastConfirmedAt: fact.provenance.lastConfirmedAt,
+        verification: fact.provenance.verification,
+        includeInAiContext: fact.provenance.includeInAiContext,
+      },
+    });
+  }
 
-  // Map experience
+  // Map experience (and preserve achievements linked by experienceId, or promote remaining achievements to summaries)
   const experience: MasterExperience[] = legacy.experience.map(e => ({
     id: e.id,
     role: e.role,
@@ -699,6 +718,33 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
       includeInAiContext: e.provenance.includeInAiContext,
     },
   }));
+  for (const ach of legacy.achievements) {
+    const achText = [ach.impact, ach.metric ? `(${ach.metric}${ach.isEstimate ? " est." : ""})` : ""]
+      .filter(Boolean)
+      .join(" ");
+    const fullText = ach.title && achText ? `${ach.title}: ${achText}` : ach.title || achText;
+    if (!fullText.trim()) continue;
+    const achProvenance = {
+      sourceType: ach.provenance.sourceType,
+      sourceLabel: ach.provenance.sourceLabel,
+      addedAt: ach.provenance.addedAt,
+      updatedAt: ach.provenance.updatedAt,
+      lastConfirmedAt: ach.provenance.lastConfirmedAt,
+      verification: ach.provenance.verification,
+      includeInAiContext: ach.provenance.includeInAiContext,
+    };
+    const linkedExp = ach.experienceId ? experience.find((exp) => exp.id === ach.experienceId) : undefined;
+    if (linkedExp) {
+      linkedExp.bullets.push({ id: ach.id, text: fullText, provenance: achProvenance });
+    } else {
+      summaries.push({
+        id: ach.id,
+        label: ach.title || "Achievement",
+        text: achText || ach.title,
+        provenance: achProvenance,
+      });
+    }
+  }
 
   // Map skills
   const skills: MasterSkill[] = legacy.skills.map(s => ({
@@ -736,22 +782,39 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     },
   }));
 
-  // Map certifications
-  const certifications: MasterCertification[] = legacy.certifications.map(c => ({
-    id: c.id,
-    name: c.name,
-    issuer: c.issuer,
-    date: c.date,
-    provenance: {
-      sourceType: c.provenance.sourceType,
-      sourceLabel: c.provenance.sourceLabel,
-      addedAt: c.provenance.addedAt,
-      updatedAt: c.provenance.updatedAt,
-      lastConfirmedAt: c.provenance.lastConfirmedAt,
-      verification: c.provenance.verification,
-      includeInAiContext: c.provenance.includeInAiContext,
-    },
-  }));
+  // Map certifications + preserve v1 publicationsAndAwards
+  const certifications: MasterCertification[] = [
+    ...legacy.certifications.map(c => ({
+      id: c.id,
+      name: c.name,
+      issuer: c.issuer,
+      date: c.date,
+      provenance: {
+        sourceType: c.provenance.sourceType,
+        sourceLabel: c.provenance.sourceLabel,
+        addedAt: c.provenance.addedAt,
+        updatedAt: c.provenance.updatedAt,
+        lastConfirmedAt: c.provenance.lastConfirmedAt,
+        verification: c.provenance.verification,
+        includeInAiContext: c.provenance.includeInAiContext,
+      },
+    })),
+    ...legacy.publicationsAndAwards.map(pub => ({
+      id: pub.id,
+      name: pub.title,
+      issuer: pub.venueOrIssuer,
+      date: pub.date,
+      provenance: {
+        sourceType: pub.provenance.sourceType,
+        sourceLabel: pub.provenance.sourceLabel,
+        addedAt: pub.provenance.addedAt,
+        updatedAt: pub.provenance.updatedAt,
+        lastConfirmedAt: pub.provenance.lastConfirmedAt,
+        verification: pub.provenance.verification,
+        includeInAiContext: pub.provenance.includeInAiContext,
+      },
+    })),
+  ];
 
   // Map projects
   const projects: MasterProject[] = legacy.projects.map(p => ({
@@ -887,36 +950,80 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     jobAnalyses,
     materials,
     sourceDocuments,
+    pendingSuggestions: legacy.pendingSuggestions.map((s) => ({ ...s })),
     contextSettings: legacy.contextSettings,
   };
 }
 
+export const MASTER_ARRAY_KEYS = [
+  "summaries",
+  "experience",
+  "skills",
+  "education",
+  "certifications",
+  "projects",
+  "languages",
+  "targetRoles",
+  "verifiedMetrics",
+  "cvDrafts",
+  "jobAnalyses",
+  "materials",
+  "sourceDocuments",
+] as const;
+
+export const MASTER_ALLOWED_TOP_KEYS = new Set<string>([
+  "schemaVersion",
+  "updatedAt",
+  "identity",
+  "contextSettings",
+  "pendingSuggestions",
+  ...MASTER_ARRAY_KEYS,
+]);
+
 /**
- * Validates a MasterProfile has all required fields and passes integrity checks.
- * Used after migration to ensure data integrity before saving.
+ * Validates a MasterProfile (v2) has all required fields and passes integrity checks
+ * (plain objects only, no unknown keys, valid version/timestamp, typed arrays).
  */
 export function validateMasterProfile(profile: unknown): profile is MasterProfile {
-  if (!profile || typeof profile !== "object") return false;
-  const p = profile as Record<string, unknown>;
+  if (!isPlainRecord(profile)) return false;
 
-  // Check required top-level fields
-  if (typeof p.schemaVersion !== "number" || p.schemaVersion !== CAREER_SCHEMA_VERSION) return false;
-  if (typeof p.updatedAt !== "number") return false;
-  if (!p.identity || typeof p.identity !== "object") return false;
-  if (!Array.isArray(p.summaries)) return false;
-  if (!Array.isArray(p.experience)) return false;
-  if (!Array.isArray(p.skills)) return false;
-  if (!Array.isArray(p.education)) return false;
-  if (!Array.isArray(p.certifications)) return false;
-  if (!Array.isArray(p.projects)) return false;
-  if (!Array.isArray(p.languages)) return false;
-  if (!Array.isArray(p.targetRoles)) return false;
-  if (!Array.isArray(p.verifiedMetrics)) return false;
-  if (!Array.isArray(p.cvDrafts)) return false;
-  if (!Array.isArray(p.jobAnalyses)) return false;
-  if (!Array.isArray(p.materials)) return false;
-  if (!Array.isArray(p.sourceDocuments)) return false;
-  if (!p.contextSettings || typeof p.contextSettings !== "object") return false;
+  const keys = Object.keys(profile).filter(
+    (k) => k !== "__proto__" && k !== "constructor" && k !== "prototype",
+  );
+  if (keys.length === 0) return false;
+  for (const key of keys) {
+    if (!MASTER_ALLOWED_TOP_KEYS.has(key)) return false;
+  }
+
+  if (typeof profile.schemaVersion !== "number" || profile.schemaVersion !== CAREER_SCHEMA_VERSION) {
+    return false;
+  }
+  if (
+    typeof profile.updatedAt !== "number" ||
+    !Number.isFinite(profile.updatedAt) ||
+    profile.updatedAt < 0
+  ) {
+    return false;
+  }
+  if (!isPlainRecord(profile.identity)) return false;
+  if (profile.identity.links !== undefined && !Array.isArray(profile.identity.links)) return false;
+  if (profile.identity.targetRegions !== undefined && !Array.isArray(profile.identity.targetRegions)) {
+    return false;
+  }
+  if (!isPlainRecord(profile.contextSettings)) return false;
+  if (
+    profile.contextSettings.allowedModes !== undefined &&
+    !isPlainRecord(profile.contextSettings.allowedModes)
+  ) {
+    return false;
+  }
+  if (profile.pendingSuggestions !== undefined && !Array.isArray(profile.pendingSuggestions)) {
+    return false;
+  }
+
+  for (const arrayKey of MASTER_ARRAY_KEYS) {
+    if (!Array.isArray(profile[arrayKey])) return false;
+  }
 
   return true;
 }
@@ -946,7 +1053,7 @@ export function restoreProfileFromBackup<T extends CareerProfile | MasterProfile
 
 export function createEmptyCareerProfile(): CareerProfile {
   return {
-    schemaVersion: CAREER_SCHEMA_VERSION,
+    schemaVersion: CAREER_SCHEMA_VERSION_LEGACY,
     updatedAt: Date.now(),
     identity: {
       fullName: "",
@@ -1039,6 +1146,35 @@ function normalizeProvenance(raw: unknown, now: number): CareerProvenance {
           ? raw.includeInAiContext
           : true,
   };
+}
+
+function normalizeSuggestionList(raw: unknown, now: number): CareerMemorySuggestion[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter(isPlainRecord)
+    .slice(0, 40)
+    .map((s) => ({
+      id: str(s.id, 64) || createCareerId("sug"),
+      category: (s.category === "achievement" ||
+      s.category === "skill" ||
+      s.category === "experience"
+        ? s.category
+        : "fact") as CareerSuggestionCategory,
+      title: str(s.title, 180) || "Suggested career item",
+      content: str(s.content, 1_500),
+      sourceType: (s.sourceType === "cv-import" ||
+      s.sourceType === "conversation" ||
+      s.sourceType === "manual"
+        ? s.sourceType
+        : "ai-draft") as CareerSourceType,
+      sourceLabel: str(s.sourceLabel, 140) || "AI suggestion",
+      createdAt: num(s.createdAt, now),
+      duplicateOfId: str(s.duplicateOfId, 64) || undefined,
+      duplicateSummary: str(s.duplicateSummary, 240) || undefined,
+      conflictWithId: str(s.conflictWithId, 64) || undefined,
+      conflictSummary: str(s.conflictSummary, 240) || undefined,
+      needsEstimateFlag: typeof s.needsEstimateFlag === "boolean" ? s.needsEstimateFlag : undefined,
+    }))
+    .filter((s) => s.content.length > 0);
 }
 
 export const CAREER_ARRAY_KEYS = [
@@ -1203,11 +1339,14 @@ export function validateCareerRecordShape(
   }
 
   if (input.schemaVersion !== undefined) {
+    const maxAllowedVersion = opts.requireFullSchema
+      ? CAREER_SCHEMA_VERSION_LEGACY
+      : CAREER_SCHEMA_VERSION;
     if (
       typeof input.schemaVersion !== "number" ||
       !Number.isInteger(input.schemaVersion) ||
       input.schemaVersion < 1 ||
-      input.schemaVersion > CAREER_SCHEMA_VERSION
+      input.schemaVersion > maxAllowedVersion
     ) {
       throw new Error("Invalid career profile schema version.");
     }
@@ -1579,34 +1718,10 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
       updatedAt: num(m.updatedAt, now),
     }));
 
-  const pendingSuggestions: CareerMemorySuggestion[] = (
-    Array.isArray(input.pendingSuggestions) ? input.pendingSuggestions : []
-  )
-    .filter(isPlainRecord)
-    .slice(0, 40)
-    .map((s) => ({
-      id: str(s.id, 64) || createCareerId("sug"),
-      category: (s.category === "achievement" ||
-      s.category === "skill" ||
-      s.category === "experience"
-        ? s.category
-        : "fact") as CareerSuggestionCategory,
-      title: str(s.title, 180) || "Suggested career item",
-      content: str(s.content, 1_500),
-      sourceType: (s.sourceType === "cv-import" ||
-      s.sourceType === "conversation" ||
-      s.sourceType === "manual"
-        ? s.sourceType
-        : "ai-draft") as CareerSourceType,
-      sourceLabel: str(s.sourceLabel, 140) || "AI suggestion",
-      createdAt: num(s.createdAt, now),
-      duplicateOfId: str(s.duplicateOfId, 64) || undefined,
-      duplicateSummary: str(s.duplicateSummary, 240) || undefined,
-      conflictWithId: str(s.conflictWithId, 64) || undefined,
-      conflictSummary: str(s.conflictSummary, 240) || undefined,
-      needsEstimateFlag: typeof s.needsEstimateFlag === "boolean" ? s.needsEstimateFlag : undefined,
-    }))
-    .filter((s) => s.content.length > 0);
+  const pendingSuggestions: CareerMemorySuggestion[] = normalizeSuggestionList(
+    input.pendingSuggestions,
+    now,
+  );
 
   const csRaw = isPlainRecord(input.contextSettings) ? input.contextSettings : {};
   const defaults = createDefaultCareerContextSettings();
@@ -1635,7 +1750,7 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
   };
 
   return {
-    schemaVersion: CAREER_SCHEMA_VERSION,
+    schemaVersion: CAREER_SCHEMA_VERSION_LEGACY,
     updatedAt: now,
     identity,
     summaries,
@@ -1977,6 +2092,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     jobAnalyses,
     materials,
     sourceDocuments,
+    pendingSuggestions: normalizeSuggestionList(input.pendingSuggestions, now),
     contextSettings,
   };
 }
@@ -2042,7 +2158,7 @@ function splitDateRangeParts(dateRange: string): {
 export function buildCareerImportPreview(
   parsed: ParsedCvStructure,
   sourceDoc: Omit<CareerSourceDocument, "id">,
-  existing: CareerProfile,
+  existing: CareerProfileUnion,
 ): CareerImportPreview {
   const now = Date.now();
   const warnings: string[] = [];
@@ -2185,14 +2301,16 @@ export function buildCareerImportPreview(
       provenance: prov,
     }));
 
-  const existingPubKeys = new Set(
-    existing.publicationsAndAwards.map((p) => normalizeCmp(p.title)),
-  );
+  const existingPubKeys = isCareerProfile(existing)
+    ? new Set(existing.publicationsAndAwards.map((p) => normalizeCmp(p.title)))
+    : existingCertKeys;
   const newPublications = parsed.publicationsAndAwards.filter(
     (p) => !existingPubKeys.has(normalizeCmp(p)),
   );
 
-  const existingLangKeys = new Set(existing.languages.map(normalizeCmp));
+  const existingLangKeys = new Set(
+    existing.languages.map((l) => normalizeCmp(typeof l === "string" ? l : l.name)),
+  );
   const newLanguages = parsed.languages.filter((l) => !existingLangKeys.has(normalizeCmp(l)));
 
   const targetRoleCandidate =
@@ -2243,7 +2361,43 @@ export function applyCareerImportPreview(
     addNewOtherSections?: boolean;
     createMasterVersion?: boolean;
   },
-): CareerProfile {
+): CareerProfile;
+export function applyCareerImportPreview(
+  existing: MasterProfile,
+  preview: CareerImportPreview,
+  options?: {
+    applyIdentity?: boolean;
+    summaryResolution?: CareerImportResolution;
+    addNewExperience?: boolean;
+    addNewSkills?: boolean;
+    addNewOtherSections?: boolean;
+    createMasterVersion?: boolean;
+  },
+): MasterProfile;
+export function applyCareerImportPreview(
+  existing: CareerProfileUnion,
+  preview: CareerImportPreview,
+  options?: {
+    applyIdentity?: boolean;
+    summaryResolution?: CareerImportResolution;
+    addNewExperience?: boolean;
+    addNewSkills?: boolean;
+    addNewOtherSections?: boolean;
+    createMasterVersion?: boolean;
+  },
+): CareerProfileUnion;
+export function applyCareerImportPreview(
+  existing: CareerProfileUnion,
+  preview: CareerImportPreview,
+  options?: {
+    applyIdentity?: boolean;
+    summaryResolution?: CareerImportResolution;
+    addNewExperience?: boolean;
+    addNewSkills?: boolean;
+    addNewOtherSections?: boolean;
+    createMasterVersion?: boolean;
+  },
+): CareerProfileUnion {
   const now = Date.now();
   const prov = createProvenance(
     {
@@ -2316,6 +2470,77 @@ export function applyCareerImportPreview(
   const nextProjects = includeOther
     ? [...existing.projects, ...preview.newProjects]
     : existing.projects;
+  const nextTargetRoles =
+    preview.targetRoleCandidate && !existing.targetRoles.includes(preview.targetRoleCandidate)
+      ? [preview.targetRoleCandidate, ...existing.targetRoles]
+      : existing.targetRoles;
+
+  const nextDocs = [preview.sourceDocument, ...existing.sourceDocuments].slice(0, 15);
+
+  if (isMasterProfile(existing)) {
+    const importedPubCerts: MasterCertification[] = includeOther
+      ? preview.newPublications.map((title) => ({
+          id: createCareerId("crt"),
+          name: title,
+          issuer: "Publication / Award",
+          date: "",
+          provenance: prov,
+        }))
+      : [];
+    const nextLanguages: MasterLanguage[] = includeOther
+      ? [
+          ...existing.languages,
+          ...preview.newLanguages.map((name) => ({
+            id: createCareerId("lang"),
+            name,
+            proficiency: "proficient",
+            provenance: prov,
+          })),
+        ]
+      : existing.languages;
+
+    const assembled: MasterProfile = normalizeMasterProfile({
+      ...existing,
+      updatedAt: now,
+      identity: nextIdentity,
+      summaries: nextSummaries,
+      experience: nextExperience,
+      skills: nextSkills,
+      education: nextEducation,
+      certifications: [...nextCertifications, ...importedPubCerts],
+      projects: nextProjects,
+      languages: nextLanguages,
+      targetRoles: nextTargetRoles,
+      sourceDocuments: nextDocs,
+    });
+
+    if (
+      options?.createMasterVersion !== false &&
+      !assembled.cvDrafts.some((v) => v.kind === "master" && v.status !== "archived")
+    ) {
+      const masterMd = composeMasterResumeMarkdown(assembled);
+      if (masterMd.trim()) {
+        assembled.cvDrafts = [
+          createResumeVersion(
+            {
+              name: `Master CV (${preview.sourceDocument.fileName})`,
+              kind: "master",
+              targetRole: assembled.identity.headline || assembled.targetRoles[0] || "General",
+              company: "",
+              status: "ready",
+              contentMarkdown: masterMd,
+            },
+            now,
+          ),
+          ...assembled.cvDrafts,
+        ];
+      }
+    }
+
+    assertCareerProfileNoSecrets(assembled);
+    return assembled;
+  }
+
   const nextPublications = includeOther
     ? [
         ...existing.publicationsAndAwards,
@@ -2332,12 +2557,6 @@ export function applyCareerImportPreview(
   const nextLanguages = includeOther
     ? [...existing.languages, ...preview.newLanguages]
     : existing.languages;
-  const nextTargetRoles =
-    preview.targetRoleCandidate && !existing.targetRoles.includes(preview.targetRoleCandidate)
-      ? [preview.targetRoleCandidate, ...existing.targetRoles]
-      : existing.targetRoles;
-
-  const nextDocs = [preview.sourceDocument, ...existing.sourceDocuments].slice(0, 15);
 
   const assembled: CareerProfile = normalizeCareerProfile({
     ...existing,
@@ -2396,7 +2615,40 @@ export function proposeCareerMemorySuggestion(
     sourceLabel: string;
     needsEstimateFlag?: boolean;
   },
-): { profile: CareerProfile; suggestion: CareerMemorySuggestion | null } {
+): { profile: CareerProfile; suggestion: CareerMemorySuggestion | null };
+export function proposeCareerMemorySuggestion(
+  profile: MasterProfile,
+  input: {
+    category: CareerSuggestionCategory;
+    title: string;
+    content: string;
+    sourceType: CareerSourceType;
+    sourceLabel: string;
+    needsEstimateFlag?: boolean;
+  },
+): { profile: MasterProfile; suggestion: CareerMemorySuggestion | null };
+export function proposeCareerMemorySuggestion(
+  profile: CareerProfileUnion,
+  input: {
+    category: CareerSuggestionCategory;
+    title: string;
+    content: string;
+    sourceType: CareerSourceType;
+    sourceLabel: string;
+    needsEstimateFlag?: boolean;
+  },
+): { profile: CareerProfileUnion; suggestion: CareerMemorySuggestion | null };
+export function proposeCareerMemorySuggestion(
+  profile: CareerProfileUnion,
+  input: {
+    category: CareerSuggestionCategory;
+    title: string;
+    content: string;
+    sourceType: CareerSourceType;
+    sourceLabel: string;
+    needsEstimateFlag?: boolean;
+  },
+): { profile: CareerProfileUnion; suggestion: CareerMemorySuggestion | null } {
   const cleanContent = input.content.trim().slice(0, 1_500);
   if (!cleanContent || looksLikeSecretValue(cleanContent)) {
     return { profile, suggestion: null };
@@ -2404,42 +2656,58 @@ export function proposeCareerMemorySuggestion(
 
   const normNew = normalizeCmp(cleanContent);
   const normTitle = normalizeCmp(input.title);
+  const existingPending = profile.pendingSuggestions ?? [];
 
   // Check existing pending queue for exact duplicates
-  if (profile.pendingSuggestions.some((s) => normalizeCmp(s.content) === normNew)) {
+  if (existingPending.some((s) => normalizeCmp(s.content) === normNew)) {
     return { profile, suggestion: null };
   }
 
-  // Check confirmed career facts & achievements for duplicate / potential conflict
+  // Check confirmed career facts, achievements, or v2 summaries for duplicate / potential conflict
   let duplicateOfId: string | undefined;
   let duplicateSummary: string | undefined;
   let conflictWithId: string | undefined;
   let conflictSummary: string | undefined;
 
-  for (const fact of profile.careerFacts) {
-    const normFact = normalizeCmp(fact.text);
-    if (normFact === normNew) {
-      duplicateOfId = fact.id;
-      duplicateSummary = fact.text.slice(0, 140);
-      break;
-    }
-    if (normTitle && normalizeCmp(fact.label) === normTitle) {
-      conflictWithId = fact.id;
-      conflictSummary = `${fact.label}: ${fact.text.slice(0, 120)}`;
-    }
-  }
-
-  if (!duplicateOfId) {
-    for (const ach of profile.achievements) {
-      const combined = `${ach.title} ${ach.impact}`;
-      if (normalizeCmp(combined) === normNew || normalizeCmp(ach.impact) === normNew) {
-        duplicateOfId = ach.id;
-        duplicateSummary = ach.impact.slice(0, 140);
+  if (isCareerProfile(profile)) {
+    for (const fact of profile.careerFacts) {
+      const normFact = normalizeCmp(fact.text);
+      if (normFact === normNew) {
+        duplicateOfId = fact.id;
+        duplicateSummary = fact.text.slice(0, 140);
         break;
       }
-      if (normTitle && normalizeCmp(ach.title) === normTitle && normalizeCmp(ach.impact) !== normNew) {
-        conflictWithId = ach.id;
-        conflictSummary = `${ach.title}: ${ach.impact.slice(0, 120)}`;
+      if (normTitle && normalizeCmp(fact.label) === normTitle) {
+        conflictWithId = fact.id;
+        conflictSummary = `${fact.label}: ${fact.text.slice(0, 120)}`;
+      }
+    }
+
+    if (!duplicateOfId) {
+      for (const ach of profile.achievements) {
+        const combined = `${ach.title} ${ach.impact}`;
+        if (normalizeCmp(combined) === normNew || normalizeCmp(ach.impact) === normNew) {
+          duplicateOfId = ach.id;
+          duplicateSummary = ach.impact.slice(0, 140);
+          break;
+        }
+        if (normTitle && normalizeCmp(ach.title) === normTitle && normalizeCmp(ach.impact) !== normNew) {
+          conflictWithId = ach.id;
+          conflictSummary = `${ach.title}: ${ach.impact.slice(0, 120)}`;
+        }
+      }
+    }
+  } else {
+    for (const sum of profile.summaries) {
+      const normSum = normalizeCmp(sum.text);
+      if (normSum === normNew) {
+        duplicateOfId = sum.id;
+        duplicateSummary = sum.text.slice(0, 140);
+        break;
+      }
+      if (normTitle && normalizeCmp(sum.label) === normTitle && normSum !== normNew) {
+        conflictWithId = sum.id;
+        conflictSummary = `${sum.label}: ${sum.text.slice(0, 120)}`;
       }
     }
   }
@@ -2471,7 +2739,7 @@ export function proposeCareerMemorySuggestion(
     profile: {
       ...profile,
       updatedAt: Date.now(),
-      pendingSuggestions: [suggestion, ...profile.pendingSuggestions].slice(0, 40),
+      pendingSuggestions: [suggestion, ...existingPending].slice(0, 40),
     },
     suggestion,
   };
@@ -2492,12 +2760,49 @@ export function reviewCareerMemorySuggestion(
     replaceConflict?: boolean;
     includeInAiContext?: boolean;
   },
-): CareerProfile {
-  const idx = profile.pendingSuggestions.findIndex((s) => s.id === suggestionId);
+): CareerProfile;
+export function reviewCareerMemorySuggestion(
+  profile: MasterProfile,
+  suggestionId: string,
+  decision: "approve" | "reject",
+  opts?: {
+    editedTitle?: string;
+    editedContent?: string;
+    isEstimate?: boolean;
+    replaceConflict?: boolean;
+    includeInAiContext?: boolean;
+  },
+): MasterProfile;
+export function reviewCareerMemorySuggestion(
+  profile: CareerProfileUnion,
+  suggestionId: string,
+  decision: "approve" | "reject",
+  opts?: {
+    editedTitle?: string;
+    editedContent?: string;
+    isEstimate?: boolean;
+    replaceConflict?: boolean;
+    includeInAiContext?: boolean;
+  },
+): CareerProfileUnion;
+export function reviewCareerMemorySuggestion(
+  profile: CareerProfileUnion,
+  suggestionId: string,
+  decision: "approve" | "reject",
+  opts?: {
+    editedTitle?: string;
+    editedContent?: string;
+    isEstimate?: boolean;
+    replaceConflict?: boolean;
+    includeInAiContext?: boolean;
+  },
+): CareerProfileUnion {
+  const existingPending = profile.pendingSuggestions ?? [];
+  const idx = existingPending.findIndex((s) => s.id === suggestionId);
   if (idx < 0) return profile;
 
-  const suggestion = profile.pendingSuggestions[idx];
-  const remaining = profile.pendingSuggestions.filter((s) => s.id !== suggestionId);
+  const suggestion = existingPending[idx];
+  const remaining = existingPending.filter((s) => s.id !== suggestionId);
   const now = Date.now();
 
   if (decision === "reject") {
@@ -2529,6 +2834,48 @@ export function reviewCareerMemorySuggestion(
     },
     now,
   );
+
+  if (isMasterProfile(profile)) {
+    let nextSkills = [...profile.skills];
+    let nextSummaries = [...profile.summaries];
+
+    if (suggestion.category === "skill") {
+      const item: MasterSkill = {
+        id: createCareerId("skl"),
+        name: content.slice(0, 100),
+        category: "Confirmed",
+        proficiency: "proficient",
+        evidence: suggestion.sourceLabel,
+        provenance: prov,
+      };
+      if (!nextSkills.some((s) => normalizeCmp(s.name) === normalizeCmp(item.name))) {
+        nextSkills = [item, ...nextSkills];
+      }
+    } else {
+      const item: MasterSummary = {
+        id:
+          opts?.replaceConflict && suggestion.conflictWithId
+            ? suggestion.conflictWithId
+            : createCareerId(suggestion.category === "achievement" ? "ach" : "fct"),
+        label: title.slice(0, 100) || (suggestion.category === "achievement" ? "Achievement" : "Confirmed fact"),
+        text: content,
+        provenance: prov,
+      };
+      if (opts?.replaceConflict && suggestion.conflictWithId && nextSummaries.some((s) => s.id === suggestion.conflictWithId)) {
+        nextSummaries = nextSummaries.map((s) => (s.id === suggestion.conflictWithId ? item : s));
+      } else {
+        nextSummaries = [item, ...nextSummaries];
+      }
+    }
+
+    return normalizeMasterProfile({
+      ...profile,
+      updatedAt: now,
+      skills: nextSkills,
+      summaries: nextSummaries,
+      pendingSuggestions: remaining,
+    });
+  }
 
   let nextAchievements = [...profile.achievements];
   let nextSkills = [...profile.skills];
@@ -2584,9 +2931,9 @@ export function reviewCareerMemorySuggestion(
   });
 }
 
-/** Projects verified `CareerProfile` records into a concise Persistent `UserProfile` draft. */
+/** Projects verified `CareerProfile` or `MasterProfile` records into a concise Persistent `UserProfile` draft. */
 export function careerProfileToUserProfileDraft(
-  career: CareerProfile,
+  career: CareerProfileUnion,
   existingProfile: UserProfile,
 ): UserProfile {
   const confirmedExp = career.experience
@@ -2655,8 +3002,8 @@ export function careerProfileToUserProfileDraft(
   });
 }
 
-/** Composes a clean, ATS-friendly Master Resume Markdown string from verified career records. */
-export function composeMasterResumeMarkdown(career: CareerProfile): string {
+/** Composes a clean, ATS-friendly Master Resume Markdown string from verified career records (v1 or v2). */
+export function composeMasterResumeMarkdown(career: CareerProfileUnion): string {
   const lines: string[] = [];
   if (career.identity.fullName) lines.push(`# ${career.identity.fullName}`);
   if (career.identity.headline) lines.push(`**${career.identity.headline}**`);
@@ -2700,10 +3047,22 @@ export function composeMasterResumeMarkdown(career: CareerProfile): string {
     }
   }
 
-  if (career.achievements.length > 0) {
+  if (isCareerProfile(career) && career.achievements.length > 0) {
     lines.push("", "## Verified Achievements");
     for (const a of career.achievements.filter((x) => x.provenance.verification !== "ai-suggested")) {
       lines.push(`- ${a.title ? `**${a.title}:** ` : ""}${a.impact}${a.isEstimate ? " [Estimate]" : ""}`);
+    }
+  } else if (career.verifiedMetrics.length > 0) {
+    const confirmedMetrics = career.verifiedMetrics.filter(
+      (m) => m.provenance.verification !== "ai-suggested",
+    );
+    if (confirmedMetrics.length > 0) {
+      lines.push("", "## Key Metrics");
+      for (const m of confirmedMetrics) {
+        lines.push(
+          `- **${m.label}:** ${m.value}${m.unit ? ` ${m.unit}` : ""}${m.timeframe ? ` (${m.timeframe})` : ""}${m.isEstimate ? " [Estimate]" : ""}`,
+        );
+      }
     }
   }
 
@@ -2728,7 +3087,7 @@ export function composeMasterResumeMarkdown(career: CareerProfile): string {
     }
   }
 
-  if (career.publicationsAndAwards.length > 0) {
+  if (isCareerProfile(career) && career.publicationsAndAwards.length > 0) {
     lines.push("", "## Publications & Awards");
     for (const pub of career.publicationsAndAwards) {
       lines.push(`- ${[pub.title, pub.venueOrIssuer, pub.date].filter(Boolean).join(" — ")}`);
@@ -2736,7 +3095,12 @@ export function composeMasterResumeMarkdown(career: CareerProfile): string {
   }
 
   if (career.languages.length > 0) {
-    lines.push("", "## Languages", "", career.languages.join(", "));
+    lines.push(
+      "",
+      "## Languages",
+      "",
+      career.languages.map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean).join(", "),
+    );
   }
 
   return lines.join("\n").trim();

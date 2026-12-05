@@ -581,45 +581,89 @@ export function exportResumeToPlainText(markdown: string): string {
     .trim();
 }
 
-export function exportResumeToAtsHtml(title: string, markdown: string): string {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const bodyParts: string[] = [];
-  let inList = false;
+export type AtsMarkdownBlock =
+  | { type: "h1" | "h2" | "h3" | "p"; text: string }
+  | { type: "ul"; items: string[] };
 
-  const closeList = (): void => {
-    if (inList) {
-      bodyParts.push("</ul>");
-      inList = false;
+export function parseAtsInlineRuns(text: string): Array<{ text: string; bold: boolean }> {
+  const runs: Array<{ text: string; bold: boolean }> = [];
+  const regex = /\*\*(.+?)\*\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      runs.push({ text: text.slice(lastIndex, match.index), bold: false });
+    }
+    if (match[1]) {
+      runs.push({ text: match[1], bold: true });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    runs.push({ text: text.slice(lastIndex), bold: false });
+  }
+  return runs.length > 0 ? runs : [{ text, bold: false }];
+}
+
+export function parseAtsMarkdownBlocks(markdown: string): AtsMarkdownBlock[] {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: AtsMarkdownBlock[] = [];
+  let listItems: string[] = [];
+
+  const flushList = (): void => {
+    if (listItems.length > 0) {
+      blocks.push({ type: "ul", items: listItems });
+      listItems = [];
     }
   };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) {
-      closeList();
+      flushList();
       continue;
     }
     if (line.startsWith("# ")) {
-      closeList();
-      bodyParts.push(`<h1>${escapeHtml(line.slice(2))}</h1>`);
+      flushList();
+      blocks.push({ type: "h1", text: line.slice(2) });
     } else if (line.startsWith("## ")) {
-      closeList();
-      bodyParts.push(`<h2>${escapeHtml(line.slice(3))}</h2>`);
+      flushList();
+      blocks.push({ type: "h2", text: line.slice(3) });
     } else if (line.startsWith("### ")) {
-      closeList();
-      bodyParts.push(`<h3>${escapeHtml(line.slice(4))}</h3>`);
+      flushList();
+      blocks.push({ type: "h3", text: line.slice(4) });
     } else if (/^[-*•]\s+/.test(line)) {
-      if (!inList) {
-        bodyParts.push("<ul>");
-        inList = true;
-      }
-      bodyParts.push(`<li>${escapeHtml(line.replace(/^[-*•]\s+/, ""))}</li>`);
+      listItems.push(line.replace(/^[-*•]\s+/, ""));
     } else {
-      closeList();
-      bodyParts.push(`<p>${escapeHtml(line.replace(/\*\*/g, ""))}</p>`);
+      flushList();
+      blocks.push({ type: "p", text: line });
     }
   }
-  closeList();
+  flushList();
+  return blocks;
+}
+
+function renderInlineEscapedHtml(text: string): string {
+  return parseAtsInlineRuns(text)
+    .map((run) => (run.bold ? `<strong>${escapeHtml(run.text)}</strong>` : escapeHtml(run.text)))
+    .join("");
+}
+
+/** Exports ATS-safe body HTML fragment with no wrapping `<html>`, `<head>`, or `body` styles. */
+export function exportResumeToAtsBodyHtml(markdown: string): string {
+  const blocks = parseAtsMarkdownBlocks(markdown);
+  return blocks
+    .map((block) => {
+      if (block.type === "ul") {
+        return `<ul>\n${block.items.map((item) => `<li>${renderInlineEscapedHtml(item)}</li>`).join("\n")}\n</ul>`;
+      }
+      return `<${block.type}>${renderInlineEscapedHtml(block.text)}</${block.type}>`;
+    })
+    .join("\n");
+}
+
+export function exportResumeToAtsHtml(title: string, markdown: string): string {
+  const bodyHtml = exportResumeToAtsBodyHtml(markdown);
 
   return `<!doctype html>
 <html lang="en">
@@ -638,7 +682,7 @@ export function exportResumeToAtsHtml(title: string, markdown: string): string {
 </style>
 </head>
 <body>
-${bodyParts.join("\n")}
+${bodyHtml}
 </body>
 </html>`;
 }

@@ -157,7 +157,7 @@ export function selectCareerContextBlocks(params: {
     });
   }
 
-  // careerFacts only exist in CareerProfile (v1)
+  // careerFacts only exist in CareerProfile (v1); in MasterProfile (v2) migrated facts/achievements live in summaries
   if (isCareerProfile(careerProfile)) {
     for (const fact of careerProfile.careerFacts) {
       if (!isApprovedForContext(fact.provenance)) continue;
@@ -166,6 +166,16 @@ export function selectCareerContextBlocks(params: {
         priority: 74,
         relevance: scoreTextRelevance(text, queryKeywords) * 3,
         line: `Confirmed note — ${text}`,
+      });
+    }
+  } else {
+    for (const sum of careerProfile.summaries) {
+      if (!isApprovedForContext(sum.provenance)) continue;
+      const text = `${sum.label ? `${sum.label}: ` : ""}${sum.text}${formatVerificationTag(sum.provenance.verification)}`;
+      candidates.push({
+        priority: 74,
+        relevance: scoreTextRelevance(text, queryKeywords) * 3,
+        line: `Profile highlight — ${text}`,
       });
     }
   }

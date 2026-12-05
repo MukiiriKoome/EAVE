@@ -8,7 +8,7 @@ export function isMasterProfile(profile: CareerProfile | MasterProfile): profile
 
 /** Type guard to check if profile is CareerProfile (v1) */
 export function isCareerProfile(profile: CareerProfile | MasterProfile): profile is CareerProfile {
-  return "resumeVersions" in profile && "pendingSuggestions" in profile;
+  return !("cvDrafts" in profile) && "resumeVersions" in profile && "pendingSuggestions" in profile;
 }
 
 /** Unified profile type for workflow functions */

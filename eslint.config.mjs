@@ -18,4 +18,19 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ["tools/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        document: "readonly",
+        getComputedStyle: "readonly",
+        innerHeight: "readonly",
+        innerWidth: "readonly",
+        NodeFilter: "readonly",
+        process: "readonly",
+        window: "readonly",
+      },
+    },
+  },
 );

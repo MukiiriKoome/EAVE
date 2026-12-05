@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -232,8 +233,7 @@ export function migrateProfileToV2(): { success: boolean; profile: CareerProfile
     // Clean up migration backup on success
     try {
       // Remove migration backup
-      const fs = require("node:fs");
-      fs.unlinkSync(migrationBackup);
+      unlinkSync(migrationBackup);
     } catch {
       // Ignore cleanup failure
     }
@@ -311,6 +311,16 @@ export function importCareerProfileJson(json: string): CareerProfileUnion {
   assertRawCareerPayloadWithinLimit(parsed, MAX_CAREER_JSON_BYTES);
 
   const stripped = stripDangerousKeys(parsed);
+  if (
+    typeof stripped.schemaVersion === "number" &&
+    stripped.schemaVersion >= CAREER_SCHEMA_VERSION
+  ) {
+    if (!validateMasterProfile(stripped)) {
+      throw new Error("Invalid MasterProfile backup format.");
+    }
+  } else {
+    validateCareerRecordShape(stripped, { requireFullSchema: false });
+  }
   assertCareerProfileNoSecrets(stripped);
 
   // Migrate if needed
