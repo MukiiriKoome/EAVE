@@ -440,9 +440,9 @@ export function ControlApp(): JSX.Element {
   const modKey = isMac ? "⌘" : "Ctrl";
 
   return (
-    <div className="flex h-screen flex-col bg-bg-app text-ink-primary">
-      {/* Compact single-row application header (54px) */}
-      <header className="relative z-30 flex h-[54px] shrink-0 items-center gap-2 border-b border-line-subtle bg-bg-app px-3.5">
+    <div className="flex h-screen flex-col overflow-hidden bg-bg-app text-ink-primary">
+      {/* Compact single-row application header (54px) - refined with design tokens */}
+      <header className="relative z-30 flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-bg-app px-4 overflow-hidden">
         {/* Left: Brand identity + Mode selector (or Settings back nav) */}
         <div className="flex min-w-0 items-center gap-2">
           {view !== "session" ? (
@@ -452,7 +452,7 @@ export function ControlApp(): JSX.Element {
                 <span>Session</span>
               </Button>
               <span className="h-4 w-px bg-line-subtle" aria-hidden="true" />
-              <span className="text-[14px] font-medium tracking-[-0.01em] text-ink-primary">
+              <span className="font-title3 text-ink-primary">
                 {view === "career" ? "Career" : "Settings"}
               </span>
             </>
@@ -460,12 +460,10 @@ export function ControlApp(): JSX.Element {
             <>
               <div className="mr-1 flex items-center gap-2" translate="no">
                 <EaveBrandTile size="sm" />
-                <span className="text-[15px] font-medium tracking-[-0.015em] text-ink-primary">
-                  {APP_NAME}
-                </span>
+                <span className="font-title2 text-ink-primary">{APP_NAME}</span>
               </div>
 
-              {/* Conversation Mode Dropdown - improved with clear active state */}
+              {/* Conversation Mode Dropdown - refined with clear active state */}
               <div className="relative ml-1">
                 <button
                   type="button"
@@ -477,7 +475,7 @@ export function ControlApp(): JSX.Element {
                   aria-expanded={modeMenuOpen}
                   aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
                   title={PERSONA_DESCRIPTIONS[activeMode]}
-                  className={`inline-flex h-[32px] items-center gap-2 rounded-lg border bg-bg-surface px-3 text-[13px] font-medium transition-colors ${FOCUS_RING} ${
+                  className={`inline-flex h-btn-sm items-center gap-2 rounded-lg border bg-bg-surface px-space-3 font-body-strong transition-colors ${FOCUS_RING} ${
                     modeMenuOpen
                       ? "border-accent bg-accent-tint text-accent-text"
                       : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
@@ -523,7 +521,7 @@ export function ControlApp(): JSX.Element {
                       }
                     }}
                   >
-                    <div className="px-2.5 pb-1.5 pt-1 text-[11.5px] font-medium text-ink-muted">
+                    <div className="px-2.5 pb-1.5 pt-1 font-caption1 font-medium text-ink-primary">
                       Conversation mode
                     </div>
                     {MODE_ORDER.map((id) => {
@@ -536,7 +534,7 @@ export function ControlApp(): JSX.Element {
                           aria-selected={selected}
                           type="button"
                           onClick={() => void handleModeChange(id)}
-                          className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS_RING} ${
+                          className={`flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors ${FOCUS_RING} ${
                             selected
                               ? "bg-accent-tint text-ink-primary"
                               : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
@@ -551,7 +549,7 @@ export function ControlApp(): JSX.Element {
                             aria-hidden="true"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2 text-[13px] font-medium">
+                            <div className="flex items-center justify-between gap-2 font-body-strong">
                               <span className={selected ? "text-accent-text" : "text-ink-primary"}>
                                 {PERSONA_LABELS[id]}
                               </span>
@@ -564,7 +562,7 @@ export function ControlApp(): JSX.Element {
                                 />
                               )}
                             </div>
-                            <div className="mt-0.5 text-[11.5px] leading-snug text-ink-muted">
+                            <div className="mt-0.5 font-caption1 leading-snug text-ink-primary/70 truncate">
                               {PERSONA_DESCRIPTIONS[id]}
                             </div>
                           </div>
@@ -592,13 +590,13 @@ export function ControlApp(): JSX.Element {
               title={`Overlay is ignoring clicks. Click to unlock (${modKey}+Shift+C).`}
             >
               <ShieldCheck size={13} strokeWidth={ICON_STROKE} className="mr-1" aria-hidden="true" />
-              Unlock overlay
+              <span className="font-body-strong">Unlock overlay</span>
             </Button>
           )}
 
           {view === "session" && (
             <>
-              {/* Setup readiness status - improved with clearer states */}
+              {/* Setup readiness status - refined with design tokens */}
               <div className="relative">
                 <button
                   type="button"
@@ -609,7 +607,7 @@ export function ControlApp(): JSX.Element {
                   }}
                   aria-expanded={setupOpen}
                   aria-haspopup="dialog"
-                  className={`inline-flex h-[32px] items-center gap-2 rounded-full border bg-bg-surface px-3 text-[12.5px] font-medium transition-colors ${FOCUS_RING} ${
+                  className={`inline-flex h-btn-sm items-center gap-2 rounded-full border bg-bg-surface px-space-3 font-body transition-colors ${FOCUS_RING} ${
                     allReady
                       ? "border-state-success-border bg-state-success-soft text-state-success"
                       : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
@@ -621,7 +619,7 @@ export function ControlApp(): JSX.Element {
                     }`}
                     aria-hidden="true"
                   />
-                  <span>{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
+                  <span className="font-body-strong">{allReady ? "Ready" : `Setup ${readyCount} of 3`}</span>
                   <ChevronDown
                     size={13}
                     strokeWidth={ICON_STROKE}
@@ -640,19 +638,23 @@ export function ControlApp(): JSX.Element {
                 />
               </div>
 
-              {/* AI Connection status indicator */}
+              {/* AI Connection status indicator - refined */}
               <div
-                className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors sm:flex ${
+                className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-body transition-colors sm:flex ${
                   readiness.ready
                     ? "border-state-success-border bg-state-success-soft text-state-success"
                     : "border-state-warning-border bg-state-warning-soft text-state-warning"
                 }`}
                 title={readiness.reason}
               >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{
-                  backgroundColor: readiness.ready ? "var(--color-state-success)" : "var(--color-state-warning)"
-                }} aria-hidden="true" />
-                <span>{readiness.ready ? "AI connected" : "AI needed"}</span>
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: readiness.ready ? "var(--color-state-success)" : "var(--color-state-warning)"
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="font-body-strong">{readiness.ready ? "AI connected" : "AI needed"}</span>
               </div>
             </>
           )}
@@ -668,10 +670,9 @@ export function ControlApp(): JSX.Element {
                 setView("career");
               }}
               title="Open Career Intelligence Workspace"
-              className="px-2.5"
             >
               <Briefcase size={14} strokeWidth={ICON_STROKE} />
-              <span>Career</span>
+              <span className="font-body-strong">Career</span>
             </Button>
           )}
 
@@ -706,23 +707,23 @@ export function ControlApp(): JSX.Element {
             <div className="ml-0.5 flex items-center gap-1.5" aria-live="polite">
               {listening ? (
                 <>
-                  {/* Live status indicator with clear visual states */}
+                  {/* Live status indicator with clear visual states - refined */}
                   <div
-                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-3 py-1.5 text-[12px] font-medium text-state-success sm:flex"
+                    className="hidden items-center gap-2 rounded-lg bg-state-success-soft px-3 py-1.5 font-body text-state-success sm:flex"
                     title={status}
                     role="status"
                     aria-live="polite"
                     aria-atomic="true"
                   >
-                    <span className="flex items-center gap-1">
+                    <span className="flex items-center gap-1 font-body-strong">
                       <span className="h-1.5 w-1.5 rounded-full bg-state-success animate-pulse-soft" aria-hidden="true" />
                       <span>{transcribing ? "Transcribing…" : "Listening"}</span>
                     </span>
                     <LiveAcousticBars />
                   </div>
-                  <Button variant="secondary" size="md" onClick={stop} className="px-3">
+                  <Button variant="secondary" size="md" onClick={stop}>
                     <Square size={13} strokeWidth={ICON_STROKE} className="fill-current" />
-                    <span>Stop</span>
+                    <span className="font-body-strong">Stop</span>
                   </Button>
                 </>
               ) : (
@@ -731,10 +732,9 @@ export function ControlApp(): JSX.Element {
                   size="md"
                   loading={starting}
                   onClick={() => void start()}
-                  className="px-3.5"
                 >
                   <Mic size={15} strokeWidth={ICON_STROKE} />
-                  <span>{starting ? "Starting…" : "Start listening"}</span>
+                  <span className="font-body-strong">{starting ? "Starting…" : "Start listening"}</span>
                 </Button>
               )}
             </div>
@@ -768,6 +768,8 @@ export function ControlApp(): JSX.Element {
           <CareerWorkspace
             onOpenAiSettings={() => openSettings("ai")}
             onBackToSession={() => setView("session")}
+            onLoadIntoSessionContext={async () => {}}
+            onResetCareer={async () => {}}
           />
         ) : (
           <SettingsPanel

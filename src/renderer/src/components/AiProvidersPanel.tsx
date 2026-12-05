@@ -47,7 +47,8 @@ import {
   FieldMessage,
   Input,
   Notice,
-  StatusPill,
+  Select,
+  StatusIndicator,
   type StatusTone,
 } from "./ui";
 
@@ -451,10 +452,10 @@ export function AiProvidersPanel({
     <div className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink-primary">
+          <h1 className="font-title2 font-semibold tracking-[-0.02em] text-ink-primary">
             AI providers &amp; diagnostics
           </h1>
-          <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
+          <p className="mt-1 font-body-strong leading-relaxed text-ink-secondary">
             Configure cloud or local AI models, verify authentication separately from speed, and
             compare real latency from your network.
           </p>
@@ -464,14 +465,14 @@ export function AiProvidersPanel({
         <div
           role="tablist"
           aria-label="AI provider views"
-          className="inline-flex rounded-xl border border-line-subtle bg-bg-subtle p-1"
+          className="inline-flex rounded-lg border border-line-subtle bg-bg-subtle p-1"
         >
           <button
             role="tab"
             type="button"
             aria-selected={tab === "setup"}
             onClick={() => setTab("setup")}
-            className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${FOCUS_RING} ${
+            className={`rounded-lg px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
               tab === "setup"
                 ? "bg-bg-elevated text-ink-primary shadow-sm"
                 : "text-ink-muted hover:text-ink-primary"
@@ -484,7 +485,7 @@ export function AiProvidersPanel({
             type="button"
             aria-selected={tab === "diagnostics"}
             onClick={() => setTab("diagnostics")}
-            className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${FOCUS_RING} ${
+            className={`rounded-lg px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
               tab === "diagnostics"
                 ? "bg-bg-elevated text-ink-primary shadow-sm"
                 : "text-ink-muted hover:text-ink-primary"
@@ -499,13 +500,10 @@ export function AiProvidersPanel({
       <Card variant="surface" className="px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
-              Active AI provider
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink-primary">
+            <div className="flex flex-wrap items-center gap-2 font-body-strong font-medium text-ink-primary">
               <span>{activeMeta.name}</span>
               <span className="text-ink-muted">·</span>
-              <span className="truncate font-mono text-[12.5px] text-ink-secondary">
+              <span className="truncate font-mono font-body text-ink-secondary">
                 {formatModelDisplayName(settings.llm.provider, settings.llm.model)}
               </span>
             </div>
@@ -513,16 +511,17 @@ export function AiProvidersPanel({
 
           <div className="flex flex-wrap items-center gap-1.5">
             {activeInFlight && (
-              <StatusPill tone="accent" pulse>
-                Request running
-              </StatusPill>
+              <StatusIndicator tone="accent" pulse label="Request running" />
             )}
-            <StatusPill tone={activeConfigured ? "neutral" : "warning"}>
-              {activeConfigured ? "Configured" : "Key / URL missing"}
-            </StatusPill>
-            <StatusPill tone={activeConfigState.tone} pulse={activeConfigState.pulse}>
-              {activeConfigState.label}
-            </StatusPill>
+            <StatusIndicator
+              tone={activeConfigured ? "neutral" : "warning"}
+              label={activeConfigured ? "Configured" : "Key / URL missing"}
+            />
+            <StatusIndicator
+              tone={activeConfigState.tone}
+              pulse={activeConfigState.pulse}
+              label={activeConfigState.label}
+            />
           </div>
         </div>
       </Card>
@@ -544,7 +543,7 @@ export function AiProvidersPanel({
                   aria-selected={selected}
                   type="button"
                   onClick={() => setSelectedProvider(id)}
-                  className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${FOCUS_RING} ${
+                  className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${FOCUS_RING} ${
                     selected
                       ? "border-accent-border bg-accent-tint text-ink-primary"
                       : "border-line-subtle bg-bg-surface text-ink-secondary hover:border-line hover:text-ink-primary"
@@ -564,16 +563,16 @@ export function AiProvidersPanel({
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                  <span className="min-w-0 flex-1 truncate font-body font-medium">
                     {meta.shortName}
                   </span>
                   {active && (
-                    <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-accent-text">
+                    <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-caption2 font-medium text-accent-text">
                       Active
                     </span>
                   )}
                   {configState.state === "configured" && !active && (
-                    <span className="rounded bg-bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                    <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-caption2 font-medium text-ink-muted">
                       Ready
                     </span>
                   )}
@@ -583,18 +582,16 @@ export function AiProvidersPanel({
           </div>
 
           {/* Right provider detail & configuration card */}
-          <Card variant="surface" className="space-y-4 p-4">
+          <Card variant="borderless" className="space-y-4 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line-subtle pb-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-[15px] font-semibold text-ink-primary">{selectedMeta.name}</h2>
+                  <h2 className="font-title4 font-semibold text-ink-primary">{selectedMeta.name}</h2>
                   {settings.llm.provider === selectedProvider && (
-                    <StatusPill tone="accent" dot={false}>
-                      Active provider
-                    </StatusPill>
+                    <span className="font-caption2 font-medium text-accent-text">Active provider</span>
                   )}
                 </div>
-                <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
+                <p className="mt-1 font-caption1 leading-relaxed text-ink-secondary">
                   {selectedMeta.description}
                 </p>
               </div>
@@ -604,7 +601,7 @@ export function AiProvidersPanel({
                   <button
                     type="button"
                     onClick={() => window.keet.app.openExternal(selectedMeta.websiteUrl!)}
-                    className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 text-[11.5px] text-ink-secondary hover:border-line hover:text-ink-primary ${FOCUS_RING}`}
+                    className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 font-caption2 text-ink-secondary hover:border-line hover:text-ink-primary ${FOCUS_RING}`}
                   >
                     <span>Website</span>
                     <ExternalLink size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -614,7 +611,7 @@ export function AiProvidersPanel({
                   <button
                     type="button"
                     onClick={() => window.keet.app.openExternal(selectedMeta.apiKeyUrl!)}
-                    className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 text-[11.5px] font-medium text-accent-text hover:border-accent-border ${FOCUS_RING}`}
+                    className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 font-caption2 font-medium text-accent-text hover:border-accent-border ${FOCUS_RING}`}
                   >
                     <span>{selectedMeta.apiKeyUrlLabel}</span>
                     <ExternalLink size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -624,7 +621,7 @@ export function AiProvidersPanel({
             </div>
 
             {/* Verified capabilities (honest — never invented) */}
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-2 font-caption2">
               <span className="rounded-md border border-line-subtle bg-bg-subtle px-2 py-0.5 text-ink-secondary">
                 Streaming: {selectedMeta.supportsStreaming ? "Supported" : "Not available"}
               </span>
@@ -691,69 +688,59 @@ export function AiProvidersPanel({
 
             {/* Endpoints for Ollama / OpenAI-compatible */}
             {selectedProvider === "ollama" && (
-              <div>
-                <label className="block">
-                  <span className="mb-1.5 block text-[12.5px] font-medium text-ink-primary">
-                    Ollama base URL
-                  </span>
-                  <Input
-                    value={settings.endpoints.ollamaBaseUrl}
-                    error={Boolean(ollamaUrlError)}
-                    placeholder="http://localhost:11434"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setOllamaUrlError(validateEndpointUrl(val, "Ollama base URL"));
-                      onSettingsUpdated({
-                        ...settings,
-                        endpoints: { ...settings.endpoints, ollamaBaseUrl: val },
-                      });
-                    }}
-                    onBlur={(e) => {
-                      const val = e.target.value.trim();
-                      const err = validateEndpointUrl(val, "Ollama base URL");
-                      setOllamaUrlError(err);
-                      if (!err) void savePatch({ endpoints: { ollamaBaseUrl: val } });
-                    }}
-                  />
-                  <FieldMessage tone="error" message={ollamaUrlError} />
-                </label>
-              </div>
+              <Input
+                label="Ollama base URL"
+                value={settings.endpoints.ollamaBaseUrl}
+                error={Boolean(ollamaUrlError)}
+                placeholder="http://localhost:11434"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOllamaUrlError(validateEndpointUrl(val, "Ollama base URL"));
+                  onSettingsUpdated({
+                    ...settings,
+                    endpoints: { ...settings.endpoints, ollamaBaseUrl: val },
+                  });
+                }}
+                onBlur={(e) => {
+                  const val = e.target.value.trim();
+                  const err = validateEndpointUrl(val, "Ollama base URL");
+                  setOllamaUrlError(err);
+                  if (!err) void savePatch({ endpoints: { ollamaBaseUrl: val } });
+                }}
+              >
+                <FieldMessage tone="error" message={ollamaUrlError} />
+              </Input>
             )}
 
             {selectedProvider === "openai-compatible" && (
-              <div>
-                <label className="block">
-                  <span className="mb-1.5 block text-[12.5px] font-medium text-ink-primary">
-                    Base URL
-                  </span>
-                  <Input
-                    value={settings.endpoints.openaiCompatibleBaseUrl}
-                    error={Boolean(customUrlError)}
-                    placeholder="https://openrouter.ai/api/v1"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCustomUrlError(validateEndpointUrl(val, "Base URL"));
-                      onSettingsUpdated({
-                        ...settings,
-                        endpoints: { ...settings.endpoints, openaiCompatibleBaseUrl: val },
-                      });
-                    }}
-                    onBlur={(e) => {
-                      const val = e.target.value.trim();
-                      const err = validateEndpointUrl(val, "Base URL");
-                      setCustomUrlError(err);
-                      if (!err) void savePatch({ endpoints: { openaiCompatibleBaseUrl: val } });
-                    }}
-                  />
-                  <FieldMessage tone="error" message={customUrlError} />
-                </label>
-              </div>
+              <Input
+                label="Base URL"
+                value={settings.endpoints.openaiCompatibleBaseUrl}
+                error={Boolean(customUrlError)}
+                placeholder="https://openrouter.ai/api/v1"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomUrlError(validateEndpointUrl(val, "Base URL"));
+                  onSettingsUpdated({
+                    ...settings,
+                    endpoints: { ...settings.endpoints, openaiCompatibleBaseUrl: val },
+                  });
+                }}
+                onBlur={(e) => {
+                  const val = e.target.value.trim();
+                  const err = validateEndpointUrl(val, "Base URL");
+                  setCustomUrlError(err);
+                  if (!err) void savePatch({ endpoints: { openaiCompatibleBaseUrl: val } });
+                }}
+              >
+                <FieldMessage tone="error" message={customUrlError} />
+              </Input>
             )}
 
             {/* Model selection */}
             <div className="space-y-2.5 border-t border-line-subtle pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-ink-primary">Model selection</span>
+                <span className="font-body font-medium text-ink-primary">Model selection</span>
                 {selectedMeta.supportsModelDiscovery && (
                   <Button
                     variant="secondary"
@@ -770,7 +757,7 @@ export function AiProvidersPanel({
 
               {availableModels.length > 0 && (
                 <Combobox
-                  ariaLabel={`${selectedMeta.name} discovered models`}
+                  ariaLabel={`${selectedMeta.name} model`}
                   value={modelDraft}
                   onChange={(nextId) => {
                     setModelDraft(nextId);
@@ -792,46 +779,43 @@ export function AiProvidersPanel({
               )}
 
               <div>
-                <label className="block">
-                  <span className="mb-1 block text-[11.5px] text-ink-muted">
-                    Exact model identifier (manual override always available)
-                  </span>
-                  <div className="flex gap-2">
-                    <Input
-                      value={modelDraft}
-                      error={Boolean(modelError)}
-                      placeholder={
-                        selectedMeta.defaultModel || "Enter model identifier…"
-                      }
-                      onChange={(e) => {
-                        setModelDraft(e.target.value);
-                        if (modelError) {
-                          setModelError(
-                            validateModelId(
-                              e.target.value,
-                              selectedProvider === "openai-compatible",
-                            ),
-                          );
-                        }
-                      }}
-                      onBlur={() => {
-                        if (modelDraft.trim() !== getProviderSelectedModel(settings.llm, selectedProvider)) {
-                          void commitModelSelection(selectedProvider, modelDraft);
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      onClick={() => void commitModelSelection(selectedProvider, modelDraft)}
-                    >
-                      Save model
-                    </Button>
-                  </div>
+                <Input
+                  label="Exact model identifier (manual override)"
+                  value={modelDraft}
+                  error={Boolean(modelError)}
+                  placeholder={
+                    selectedMeta.defaultModel || "Enter model identifier…"
+                  }
+                  onChange={(e) => {
+                    setModelDraft(e.target.value);
+                    if (modelError) {
+                      setModelError(
+                        validateModelId(
+                          e.target.value,
+                          selectedProvider === "openai-compatible",
+                        ),
+                      );
+                    }
+                  }}
+                  onBlur={() => {
+                    if (modelDraft.trim() !== getProviderSelectedModel(settings.llm, selectedProvider)) {
+                      void commitModelSelection(selectedProvider, modelDraft);
+                    }
+                  }}
+                >
                   <FieldMessage tone="error" message={modelError} />
-                </label>
+                </Input>
+                <div className="flex gap-2 mt-1.5">
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    onClick={() => void commitModelSelection(selectedProvider, modelDraft)}
+                  >
+                    Save model
+                  </Button>
+                </div>
 
-                <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-muted">
+                <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 font-caption2 text-ink-muted">
                   <span>
                     Exact ID: <code className="text-ink-secondary">{modelDraft || "Not set"}</code>
                   </span>
@@ -849,26 +833,28 @@ export function AiProvidersPanel({
                   )}
                 </div>
                 {selectedDiscovery?.error && (
-                  <p className="mt-1 text-[11.5px] text-state-warning">{selectedDiscovery.error}</p>
+                  <p className="mt-1 font-caption2 text-state-warning">{selectedDiscovery.error}</p>
                 )}
               </div>
             </div>
 
             {/* Provider health & action footer */}
             <div className="space-y-2.5 border-t border-line-subtle pt-3">
-              <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-ink-primary">
+                  <span className="font-caption1 font-medium text-ink-primary">
                     Provider health (reachability &amp; auth only)
                   </span>
-                  <StatusPill tone={selectedConfigState.tone} pulse={selectedConfigState.pulse}>
-                    {selectedConfigState.label}
-                  </StatusPill>
+                  <StatusIndicator
+                    tone={selectedConfigState.tone}
+                    pulse={selectedConfigState.pulse}
+                    label={selectedConfigState.label}
+                  />
                 </div>
-                <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] text-ink-secondary sm:grid-cols-3">
+                <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 font-caption2 text-ink-secondary sm:grid-cols-3">
                   <div>
                     <span className="text-ink-muted">Tested model:</span>{" "}
-                    <span className="font-mono text-[11px]">
+                    <span className="font-mono font-caption2">
                       {selectedHealth?.testedModelId
                         ? formatModelDisplayName(selectedProvider, selectedHealth.testedModelId)
                         : "Not tested"}
@@ -895,7 +881,7 @@ export function AiProvidersPanel({
                     {formatDiscoverySummary(selectedHealth)}
                   </div>
                 </div>
-                <p className="mt-1.5 text-[11px] text-ink-muted">
+                <p className="mt-1.5 font-caption2 text-ink-muted">
                   A passing connection test verifies credentials right now; it does not guarantee
                   speed or availability under load.
                 </p>
@@ -943,25 +929,26 @@ export function AiProvidersPanel({
           <Card variant="surface" className="p-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-[13.5px] font-semibold text-ink-primary">
+                <h2 className="font-body-strong font-semibold text-ink-primary">
                   A. Provider health
                 </h2>
-                <p className="text-[11.5px] text-ink-muted">
+                <p className="font-caption2 text-ink-muted">
                   Authentication &amp; reachability status — kept separate from generation speed.
                 </p>
               </div>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-[12px]">
+              <table className="w-full text-left font-caption1">
+                <caption className="sr-only">Provider health matrix showing configuration status, connection health, and model discovery information for each AI provider</caption>
                 <thead>
-                  <tr className="border-b border-line-subtle text-[11px] text-ink-muted">
-                    <th className="py-1.5 pr-3 font-medium">Provider</th>
-                    <th className="py-1.5 pr-3 font-medium">Configured</th>
-                    <th className="py-1.5 pr-3 font-medium">Health status</th>
-                    <th className="py-1.5 pr-3 font-medium">Last success</th>
-                    <th className="py-1.5 pr-3 font-medium">Error category</th>
-                    <th className="py-1.5 font-medium">Model list</th>
+                  <tr className="border-b border-line-subtle font-caption2 text-ink-muted">
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Provider</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Configured</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Health status</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Last success</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Error category</th>
+                    <th scope="col" className="py-1.5 font-medium">Model list</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line-subtle">
@@ -978,14 +965,28 @@ export function AiProvidersPanel({
                         <td className="py-2 pr-3 font-medium text-ink-primary">
                           {meta.shortName}
                           {settings.llm.provider === id && (
-                            <span className="ml-1.5 text-[10.5px] text-accent-text">(Active)</span>
+                            <span className="ml-1.5 font-caption2 text-accent-text">(Active)</span>
                           )}
                         </td>
                         <td className="py-2 pr-3 text-ink-secondary">{cfg ? "Yes" : "No"}</td>
                         <td className="py-2 pr-3">
-                          <StatusPill tone={configState.tone} pulse={configState.pulse}>
+                          <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                configState.tone === "success"
+                                  ? "bg-state-success"
+                                  : configState.tone === "warning"
+                                  ? "bg-state-warning"
+                                  : configState.tone === "error"
+                                  ? "bg-state-error"
+                                  : configState.tone === "accent"
+                                  ? "bg-accent"
+                                  : "bg-ink-muted"
+                              } ${configState.pulse ? "animate-pulse-soft" : ""}`}
+                              aria-hidden="true"
+                            />
                             {configState.label}
-                          </StatusPill>
+                          </span>
                         </td>
                         <td className="py-2 pr-3 text-ink-secondary">
                           {formatShortTime(h?.lastSuccessAt)}
@@ -1005,46 +1006,39 @@ export function AiProvidersPanel({
           </Card>
 
           {/* B. Real Request Performance */}
-          <Card variant="surface" className="space-y-3.5 p-4">
+          <Card variant="borderless" className="space-y-3.5 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-[13.5px] font-semibold text-ink-primary">
+                <h2 className="font-body-strong font-semibold text-ink-primary">
                   B. Request performance
                 </h2>
-                <p className="text-[11.5px] text-ink-muted">
+                <p className="font-caption2 text-ink-muted">
                   Measured from real Eave dispatches — stores timestamps &amp; counts only (never prompts or answers).
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Filter metrics by provider"
+                <Select
+                  label="Filter by provider"
                   value={filterProvider}
-                  onChange={(e) => setFilterProvider(e.target.value as LlmProviderId | "all")}
-                  className={`h-7 rounded-lg border border-line bg-bg-subtle px-2 text-[11.5px] text-ink-primary ${FOCUS_RING}`}
-                >
-                  <option value="all">All providers</option>
-                  {LLM_PROVIDER_ORDER.map((id) => (
-                    <option key={id} value={id}>
-                      {PROVIDER_CATALOG[id].shortName}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setFilterProvider(e.target.value as LlmProviderId | "all")}
+                  options={[
+                    ["all", "All providers"],
+                    ...LLM_PROVIDER_ORDER.map((id) => [id, PROVIDER_CATALOG[id].shortName] as [string, string]),
+                  ]}
+                />
 
-                <div className="inline-flex rounded-lg border border-line-subtle bg-bg-subtle p-0.5">
+                <div className="inline-flex rounded-lg border border-line-subtle bg-bg-subtle p-0.5" role="group" aria-label="Request window size">
                   {([10, 50, 100] as WindowSize[]).map((w) => (
-                    <button
+                    <Button
                       key={w}
                       type="button"
+                      variant={windowSize === w ? "secondary" : "ghost"}
+                      size="sm"
                       onClick={() => setWindowSize(w)}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${FOCUS_RING} ${
-                        windowSize === w
-                          ? "bg-bg-elevated text-ink-primary"
-                          : "text-ink-muted hover:text-ink-primary"
-                      }`}
                     >
                       Last {w}
-                    </button>
+                    </Button>
                   ))}
                 </div>
 
@@ -1061,38 +1055,38 @@ export function AiProvidersPanel({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
-                <div className="text-[11px] text-ink-muted">Avg time to first token</div>
-                <div className="mt-1 font-mono text-[15px] font-semibold text-ink-primary">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
+                <div className="font-caption2 text-ink-muted">Avg time to first token</div>
+                <div className="mt-1 font-mono font-title4 font-semibold text-ink-primary">
                   {formatMs(summary.avgTimeToFirstTokenMs)}
                 </div>
               </div>
-              <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
-                <div className="text-[11px] text-ink-muted">Avg total response</div>
-                <div className="mt-1 font-mono text-[15px] font-semibold text-ink-primary">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
+                <div className="font-caption2 text-ink-muted">Avg total response</div>
+                <div className="mt-1 font-mono font-title4 font-semibold text-ink-primary">
                   {formatMs(summary.avgTotalDurationMs)}
                 </div>
               </div>
-              <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
-                <div className="text-[11px] text-ink-muted">Avg generation speed</div>
-                <div className="mt-1 font-mono text-[15px] font-semibold text-ink-primary">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
+                <div className="font-caption2 text-ink-muted">Avg generation speed</div>
+                <div className="mt-1 font-mono font-title4 font-semibold text-ink-primary">
                   {summary.avgTokensPerSecond !== null
                     ? `${summary.avgTokensPerSecond} tok/s`
                     : "Not available"}
                 </div>
               </div>
-              <div className="rounded-xl border border-line-subtle bg-bg-subtle p-3">
-                <div className="text-[11px] text-ink-muted">Success rate / failures</div>
-                <div className="mt-1 font-mono text-[15px] font-semibold text-ink-primary">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
+                <div className="font-caption2 text-ink-muted">Success rate / failures</div>
+                <div className="mt-1 font-mono font-title4 font-semibold text-ink-primary">
                   {summary.successRatePct !== null ? `${summary.successRatePct}%` : "—"}{" "}
-                  <span className="text-[11.5px] font-normal text-ink-muted">
+                  <span className="font-caption2 font-normal text-ink-muted">
                     ({summary.failureCount} fail)
                   </span>
                 </div>
               </div>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-ink-muted">
+            <p className="font-caption2 leading-relaxed text-ink-muted">
               DNS/TCP/TLS connection setup is marked <strong className="text-ink-secondary">Not available</strong>{" "}
               because Electron&apos;s Fetch transport does not expose separate socket handshake phases.
               TTFB (stream open), TTFT (first generated text), Generation (first text to end), and Total
@@ -1100,25 +1094,26 @@ export function AiProvidersPanel({
             </p>
 
             {filteredHistory.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-line-subtle px-4 py-6 text-center text-[12px] text-ink-muted">
+              <div className="rounded-lg border border-dashed border-line-subtle px-4 py-6 text-center font-caption1 text-ink-muted">
                 No request telemetry recorded yet for this filter. Ask a live question or run a
                 comparison benchmark below.
               </div>
             ) : (
-              <div className="max-h-[260px] overflow-auto rounded-xl border border-line-subtle">
-                <table className="w-full text-left text-[11.5px]">
-                  <thead className="sticky top-0 bg-bg-elevated text-[10.5px] text-ink-muted">
+              <div className="max-h-[260px] overflow-auto rounded-lg border border-line-subtle">
+                <table className="w-full text-left font-caption2">
+                  <caption className="sr-only">Request performance history showing timing metrics for recent AI requests filtered by provider and window size</caption>
+                  <thead className="sticky top-0 bg-bg-elevated font-caption2 text-ink-muted">
                     <tr>
-                      <th className="px-2.5 py-2 font-medium">Time</th>
-                      <th className="px-2.5 py-2 font-medium">Provider / Model</th>
-                      <th className="px-2.5 py-2 font-medium">DNS/TLS</th>
-                      <th className="px-2.5 py-2 font-medium">TTFB</th>
-                      <th className="px-2.5 py-2 font-medium">TTFT</th>
-                      <th className="px-2.5 py-2 font-medium">Gen</th>
-                      <th className="px-2.5 py-2 font-medium">Total</th>
-                      <th className="px-2.5 py-2 font-medium">Tokens</th>
-                      <th className="px-2.5 py-2 font-medium">Speed</th>
-                      <th className="px-2.5 py-2 font-medium">Status</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Time</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Provider / Model</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">DNS/TLS</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">TTFB</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">TTFT</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Gen</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Total</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Tokens</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Speed</th>
+                      <th scope="col" className="px-2.5 py-2 font-medium">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line-subtle font-mono">
@@ -1130,11 +1125,11 @@ export function AiProvidersPanel({
                         <td className="px-2.5 py-1.5 font-sans">
                           <div className="font-medium text-ink-primary">
                             {PROVIDER_CATALOG[r.provider]?.shortName ?? r.provider}
-                            <span className="ml-1 text-[10px] uppercase text-ink-muted">
+                            <span className="ml-1 font-caption2 uppercase text-ink-muted">
                               {r.kind}
                             </span>
                           </div>
-                          <div className="max-w-[160px] truncate text-[10.5px] text-ink-muted">
+                          <div className="max-w-[160px] truncate font-caption2 text-ink-muted">
                             {formatModelDisplayName(r.provider, r.model)}
                           </div>
                         </td>
@@ -1160,7 +1155,7 @@ export function AiProvidersPanel({
                           </div>
                           {r.estimatedInputTokens !== null && r.estimatedInputTokens !== undefined && (
                             <div
-                              className="text-[10px] text-ink-muted"
+                              className="font-caption2 text-ink-muted"
                               title={
                                 r.contextWindowTokens
                                   ? `Context cap ${r.contextWindowTokens.toLocaleString()} (${r.contextWindowSource === "verified" ? "verified" : "fallback est."}), output limit ${r.requestedOutputTokens ?? "—"}`
@@ -1176,21 +1171,23 @@ export function AiProvidersPanel({
                           {r.tokensPerSecond !== null ? `${r.tokensPerSecond}/s` : "N/A"}
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-1.5 font-sans">
-                          <StatusPill
-                            tone={
-                              r.status === "success"
-                                ? "success"
-                                : r.status === "cancelled"
-                                  ? "neutral"
+                          <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                r.status === "success"
+                                  ? "bg-state-success"
+                                  : r.status === "cancelled"
+                                  ? "bg-ink-muted"
                                   : r.status === "timeout"
-                                    ? "warning"
-                                    : "error"
-                            }
-                          >
+                                  ? "bg-state-warning"
+                                  : "bg-state-error"
+                              }`}
+                              aria-hidden="true"
+                            />
                             {r.status === "success"
                               ? "OK"
                               : formatErrorCategoryLabel(r.errorCategory)}
-                          </StatusPill>
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -1201,13 +1198,13 @@ export function AiProvidersPanel({
           </Card>
 
           {/* C. Model Performance & On-Demand Benchmark Comparison */}
-          <Card variant="surface" className="space-y-3.5 p-4">
+          <Card variant="borderless" className="space-y-3.5 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h2 className="text-[13.5px] font-semibold text-ink-primary">
+                <h2 className="font-body-strong font-semibold text-ink-primary">
                   C. Model performance &amp; controlled benchmark
                 </h2>
-                <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
+                <p className="mt-0.5 font-caption2 leading-relaxed text-ink-secondary">
                   Runs sequentially on demand with one fixed prompt ({BENCHMARK_CONTROLLED_PROMPT.length}{" "}
                   chars, max {BENCHMARK_MAX_OUTPUT_TOKENS} output tokens). Never runs automatically.
                 </p>
@@ -1250,7 +1247,7 @@ export function AiProvidersPanel({
                 return (
                   <label
                     key={id}
-                    className={`flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-[12px] transition-colors ${
+                    className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 font-caption1 transition-colors ${
                       checked
                         ? "border-accent-border bg-accent-tint/60"
                         : "border-line-subtle bg-bg-subtle"
@@ -1266,10 +1263,10 @@ export function AiProvidersPanel({
                       <div className="flex items-center justify-between gap-1 font-medium text-ink-primary">
                         <span>{PROVIDER_CATALOG[id].shortName}</span>
                         {!configured && (
-                          <span className="text-[10px] text-state-warning">Not configured</span>
+                          <span className="font-caption2 text-state-warning">Not configured</span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10.5px] text-ink-muted">
+                      <div className="truncate font-mono font-caption2 text-ink-muted">
                         {formatModelDisplayName(id, model)}
                       </div>
                     </div>
@@ -1278,7 +1275,7 @@ export function AiProvidersPanel({
               })}
             </div>
 
-            <p className="text-[11px] leading-relaxed text-ink-muted">
+            <p className="font-caption2 leading-relaxed text-ink-muted">
               Results depend on your real-world network routing (for example from Nairobi),
               selected model size/architecture, prompt length, and current provider load rather than
               advertised synthetic throughput.
@@ -1288,7 +1285,7 @@ export function AiProvidersPanel({
 
             {latestBenchmark && (
               <div className="space-y-2.5 border-t border-line-subtle pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-muted">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-caption2 text-ink-muted">
                   <span>Latest benchmark ({formatShortTime(latestBenchmark.ranAt)})</span>
                   <span>
                     Prompt {latestBenchmark.promptChars} chars · Limit {latestBenchmark.maxOutputTokens}{" "}
@@ -1296,18 +1293,19 @@ export function AiProvidersPanel({
                   </span>
                 </div>
 
-                <div className="overflow-x-auto rounded-xl border border-line-subtle">
-                  <table className="w-full text-left text-[11.5px]">
-                    <thead className="bg-bg-elevated text-[10.5px] text-ink-muted">
+                <div className="overflow-x-auto rounded-lg border border-line-subtle">
+                  <table className="w-full text-left font-caption2">
+                    <caption className="sr-only">Benchmark comparison results showing timing and performance metrics for each tested provider and model</caption>
+                    <thead className="bg-bg-elevated font-caption2 text-ink-muted">
                       <tr>
-                        <th className="px-2.5 py-2 font-medium">Provider</th>
-                        <th className="px-2.5 py-2 font-medium">Model</th>
-                        <th className="px-2.5 py-2 font-medium">TTFB</th>
-                        <th className="px-2.5 py-2 font-medium">TTFT</th>
-                        <th className="px-2.5 py-2 font-medium">Total</th>
-                        <th className="px-2.5 py-2 font-medium">Out tokens</th>
-                        <th className="px-2.5 py-2 font-medium">Gen speed</th>
-                        <th className="px-2.5 py-2 font-medium">Status</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Provider</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Model</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">TTFB</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">TTFT</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Total</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Out tokens</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Gen speed</th>
+                        <th scope="col" className="px-2.5 py-2 font-medium">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line-subtle font-mono">
@@ -1335,19 +1333,21 @@ export function AiProvidersPanel({
                             {r.tokensPerSecond !== null ? `${r.tokensPerSecond} tok/s` : "N/A"}
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-2 font-sans">
-                            <StatusPill
-                              tone={
-                                r.status === "success"
-                                  ? "success"
-                                  : r.status === "cancelled"
-                                    ? "neutral"
-                                    : "error"
-                              }
-                            >
+                            <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  r.status === "success"
+                                    ? "bg-state-success"
+                                    : r.status === "cancelled"
+                                    ? "bg-ink-muted"
+                                    : "bg-state-error"
+                                }`}
+                                aria-hidden="true"
+                              />
                               {r.status === "success"
                                 ? "Success"
                                 : formatErrorCategoryLabel(r.errorCategory)}
-                            </StatusPill>
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -1382,7 +1382,7 @@ export function AiProvidersPanel({
                 <button
                   type="button"
                   onClick={() => setHistoryOpen((o) => !o)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] font-medium text-ink-secondary hover:text-ink-primary ${FOCUS_RING}`}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 font-caption1 font-medium text-ink-secondary hover:text-ink-primary ${FOCUS_RING}`}
                 >
                   {historyOpen ? (
                     <ChevronDown size={13} strokeWidth={ICON_STROKE} />
@@ -1397,7 +1397,7 @@ export function AiProvidersPanel({
                     {previousBenchmarks.map((run) => (
                       <div
                         key={run.id}
-                        className="rounded-xl border border-line-subtle bg-bg-subtle px-3 py-2 text-[11.5px]"
+                        className="rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 font-caption2"
                       >
                         <div className="mb-1 flex items-center justify-between text-ink-muted">
                           <span>{formatShortTime(run.ranAt)}</span>

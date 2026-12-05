@@ -18,7 +18,7 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
 } from "./types";
-import type { CareerProfile } from "./career";
+import type { CareerProfileUnion } from "./career";
 import type { CareerWorkflowId, ParsedWorkflowOutput } from "./careerWorkflows";
 import type { CvPickAndExtractResponse, DocumentExtractionResult } from "./cvImport";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
@@ -70,6 +70,7 @@ export interface KeetApi {
   };
   stt: {
     transcribe: (req: SttTranscribeRequest) => Promise<SttTranscribeResult>;
+    cancel: (requestId?: string) => void;
   };
   llm: {
     start: (req: LlmRequest) => void;
@@ -99,6 +100,7 @@ export interface KeetApi {
     dragStart: () => void;
     dragMove: () => void;
     dragEnd: () => void;
+    dragBy: (dx: number, dy: number) => void;
     push: (payload: OverlaySyncPayload) => void;
     requestSync: () => void;
     triggerAnswer: () => void;
@@ -116,16 +118,16 @@ export interface KeetApi {
     }) => Promise<DocumentExtractionResult>;
   };
   career: {
-    get: () => Promise<CareerProfile>;
-    save: (profile: CareerProfile) => Promise<CareerProfile>;
-    reset: () => Promise<CareerProfile>;
-    onChanged: (cb: (profile: CareerProfile) => void) => () => void;
+    get: () => Promise<CareerProfileUnion>;
+    save: (profile: CareerProfileUnion) => Promise<CareerProfileUnion>;
+    reset: () => Promise<CareerProfileUnion>;
+    onChanged: (cb: (profile: CareerProfileUnion) => void) => () => void;
     runWorkflow: (req: CareerWorkflowApiRequest) => Promise<CareerWorkflowApiResult>;
     cancelWorkflow: (requestId: string) => void;
     exportFile: (req: {
       suggestedName: string;
       content: string;
-      format: "md" | "html" | "txt" | "json";
+      format: "md" | "html" | "txt" | "json" | "pdf";
     }) => Promise<{ cancelled: boolean; fileName?: string; error?: string }>;
   };
   app: {

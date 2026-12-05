@@ -1,0 +1,226 @@
+{
+  "totals": {},
+  "global": [],
+  "report": [
+    {
+      "screen": "session@1280x800",
+      "violations": [],
+      "metrics": {
+        "buttons": 5,
+        "buttonHeights": [
+          24,
+          28,
+          44
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 12
+        },
+        "fontWeights": [
+          400,
+          700
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.22
+      }
+    },
+    {
+      "screen": "mode-menu@1280x800",
+      "violations": [],
+      "metrics": {
+        "buttons": 5,
+        "buttonHeights": [
+          24,
+          28,
+          44
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 12
+        },
+        "fontWeights": [
+          400,
+          700
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.22
+      }
+    },
+    {
+      "screen": "setup-popover@1280x800",
+      "violations": [],
+      "metrics": {
+        "buttons": 5,
+        "buttonHeights": [
+          24,
+          28,
+          44
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 12
+        },
+        "fontWeights": [
+          400,
+          700
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.22
+      }
+    },
+    {
+      "screen": "career-overview@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-my-career-profile@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-resume-studio@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-job-match@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-applications-versions@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-interview-prep@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "career-career-memory@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-general@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-appearance@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-ai-providers@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-conversation-modes@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-audio@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-speech-recognition@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-profile@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-session-context@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-saved-context@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-assistant-behaviour@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-privacy@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "settings-keyboard-shortcuts@1280x800",
+      "skipped": true,
+      "reason": "locator.click: Timeout 2500ms exceeded."
+    },
+    {
+      "screen": "mode-menu@900x600",
+      "violations": [],
+      "metrics": {
+        "buttons": 5,
+        "buttonHeights": [
+          24,
+          28,
+          44
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 12
+        },
+        "fontWeights": [
+          400,
+          700
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.22
+      }
+    },
+    {
+      "screen": "setup-popover@900x600",
+      "violations": [],
+      "metrics": {
+        "buttons": 5,
+        "buttonHeights": [
+          24,
+          28,
+          44
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 12
+        },
+        "fontWeights": [
+          400,
+          700
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.22
+      }
+    }
+  ]
+}

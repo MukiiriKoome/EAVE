@@ -26,6 +26,7 @@ export const IPC = {
 
   // stt (cloud, batch-per-utterance)
   sttTranscribe: "stt:transcribe",
+  sttCancel: "stt:cancel",
 
   // overlay / window control
   overlayToggle: "overlay:toggle",
@@ -38,6 +39,7 @@ export const IPC = {
   overlayDragStart: "overlay:drag-start",
   overlayDragMove: "overlay:drag-move",
   overlayDragEnd: "overlay:drag-end",
+  overlayDragBy: "overlay:drag-by",
   panicToggle: "app:panic-toggle",
 
   // control renderer pushes UI state -> main relays to the overlay renderer

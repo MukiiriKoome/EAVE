@@ -7,6 +7,43 @@ import {
   type ModelInfo,
 } from "./types";
 
+export type ProviderProtocolFamily = "anthropic" | "gemini" | "openai-compatible";
+export type ProviderMessageFormat = "anthropic-messages" | "gemini-contents" | "openai-chat";
+export type ProviderSystemInstructionMode =
+  | "top-level-system"
+  | "system-instruction"
+  | "system-message";
+export type ProviderOutputLimitParam =
+  | "max_tokens"
+  | "max_completion_tokens"
+  | "maxOutputTokens";
+
+export interface ProviderMessageOverheadSpec {
+  systemWrapperTokens: number;
+  perMessageTokens: number;
+  replyPrimingTokens: number;
+}
+
+export interface ProviderCapabilities {
+  protocolFamily: ProviderProtocolFamily;
+  messageFormat: ProviderMessageFormat;
+  systemInstructionMode: ProviderSystemInstructionMode;
+  requiresStrictAlternation: boolean;
+  supportsSystemInstructions: boolean;
+  supportsStreaming: boolean;
+  supportsCancellation: boolean;
+  supportsModelDiscovery: boolean;
+  supportsStreamUsage: boolean | "unknown";
+  outputLimitParam: ProviderOutputLimitParam | "model-dependent";
+  defaultFallbackContextWindow: number;
+  messageOverhead: ProviderMessageOverheadSpec;
+}
+
+export interface KnownModelContextSpec {
+  contextWindow: number;
+  maxOutputTokens?: number;
+}
+
 export interface ProviderMetadata {
   id: LlmProviderId;
   name: string;
@@ -18,12 +55,20 @@ export interface ProviderMetadata {
   apiBaseUrl?: string;
   requiresApiKey: boolean;
   apiKeyProvider?: ApiKeyProvider;
+  endpointField?: "ollamaBaseUrl" | "openaiCompatibleBaseUrl";
   supportsStreaming: boolean;
   supportsModelDiscovery: boolean;
   /** True when streaming endpoints report token counts with stream_options / native metadata. */
   supportsStreamUsage: boolean | "unknown";
   defaultModel: string;
+  capabilities: ProviderCapabilities;
 }
+
+const DEFAULT_OPENAI_OVERHEAD: ProviderMessageOverheadSpec = {
+  systemWrapperTokens: 4,
+  perMessageTokens: 4,
+  replyPrimingTokens: 3,
+};
 
 export const LLM_PROVIDER_ORDER: LlmProviderId[] = [
   "gemini",
@@ -52,6 +97,20 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.groq,
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
   },
   fireworks: {
     id: "fireworks",
@@ -69,6 +128,20 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.fireworks,
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
   },
   gemini: {
     id: "gemini",
@@ -85,6 +158,20 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.gemini,
+    capabilities: {
+      protocolFamily: "gemini",
+      messageFormat: "gemini-contents",
+      systemInstructionMode: "system-instruction",
+      requiresStrictAlternation: true,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "maxOutputTokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: { systemWrapperTokens: 6, perMessageTokens: 5, replyPrimingTokens: 3 },
+    },
   },
   anthropic: {
     id: "anthropic",
@@ -101,6 +188,20 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: false,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.anthropic,
+    capabilities: {
+      protocolFamily: "anthropic",
+      messageFormat: "anthropic-messages",
+      systemInstructionMode: "top-level-system",
+      requiresStrictAlternation: true,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: false,
+      supportsStreamUsage: true,
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: { systemWrapperTokens: 8, perMessageTokens: 6, replyPrimingTokens: 4 },
+    },
   },
   openai: {
     id: "openai",
@@ -118,6 +219,20 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.openai,
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "model-dependent",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
   },
   ollama: {
     id: "ollama",
@@ -128,10 +243,25 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     websiteUrl: "https://ollama.com",
     apiBaseUrl: "http://localhost:11434",
     requiresApiKey: false,
+    endpointField: "ollamaBaseUrl",
     supportsStreaming: true,
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.ollama,
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 4_096,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
   },
   "openai-compatible": {
     id: "openai-compatible",
@@ -141,12 +271,84 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
       "Any custom OpenAI-compatible Chat Completions URL (OpenRouter, LiteLLM, LM Studio, vLLM).",
     requiresApiKey: false,
     apiKeyProvider: "openai-compatible",
+    endpointField: "openaiCompatibleBaseUrl",
     supportsStreaming: true,
     supportsModelDiscovery: false,
     supportsStreamUsage: "unknown",
     defaultModel: LLM_DEFAULT_MODELS["openai-compatible"],
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: false,
+      supportsStreamUsage: "unknown",
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
   },
 };
+
+/**
+ * Vendor-documented context windows for well-known built-in model IDs only.
+ * Never guesses limits for custom, Ollama, or unverified model IDs.
+ */
+const DOCUMENTED_MODEL_CONTEXT_WINDOWS: Partial<
+  Record<LlmProviderId, Record<string, KnownModelContextSpec>>
+> = {
+  anthropic: {
+    "claude-sonnet-4-5-20250929": { contextWindow: 200_000 },
+    "claude-haiku-4-5-20251001": { contextWindow: 200_000 },
+    "claude-opus-4-5-20251101": { contextWindow: 200_000 },
+  },
+  openai: {
+    "gpt-4o-mini": { contextWindow: 128_000, maxOutputTokens: 16_384 },
+    "gpt-4o": { contextWindow: 128_000, maxOutputTokens: 16_384 },
+    "o4-mini": { contextWindow: 200_000 },
+  },
+  gemini: {
+    "gemini-2.5-flash": { contextWindow: 1_048_576, maxOutputTokens: 65_536 },
+    "gemini-2.5-flash-lite": { contextWindow: 1_048_576, maxOutputTokens: 65_536 },
+    "gemini-2.5-pro": { contextWindow: 1_048_576, maxOutputTokens: 65_536 },
+  },
+};
+
+/** Returns the declarative capability specification for a provider. */
+export function getProviderCapabilities(provider: LlmProviderId): ProviderCapabilities {
+  return PROVIDER_CATALOG[provider].capabilities;
+}
+
+/**
+ * Resolves a vendor-documented context window only for known built-in models.
+ * Returns null for custom endpoints, Ollama, or unrecognized model IDs.
+ */
+export function getDocumentedModelContextSpec(
+  provider: LlmProviderId,
+  modelId: string | undefined | null,
+): KnownModelContextSpec | null {
+  const raw = (modelId ?? "").trim();
+  if (!raw) return null;
+  const normalized = provider === "gemini" ? raw.replace(/^models\//, "") : raw;
+  return DOCUMENTED_MODEL_CONTEXT_WINDOWS[provider]?.[normalized] ?? null;
+}
+
+/** Resolves the token-limit parameter name for a provider and selected model. */
+export function resolveProviderOutputLimitParam(
+  provider: LlmProviderId,
+  model: string,
+): ProviderOutputLimitParam {
+  const cap = getProviderCapabilities(provider);
+  if (cap.outputLimitParam !== "model-dependent") {
+    return cap.outputLimitParam;
+  }
+  return provider === "openai" && /^o[134](-|$)/i.test(model.trim())
+    ? "max_completion_tokens"
+    : "max_tokens";
+}
 
 export function formatModelDisplayName(provider: LlmProviderId, modelId: string): string {
   const clean = modelId.trim();
@@ -249,22 +451,11 @@ export function isLlmProviderConfigured(
     return false;
   };
 
-  switch (provider) {
-    case "ollama":
-      return opts.endpoints.ollamaBaseUrl.trim().length > 0;
-    case "openai-compatible":
-      return opts.endpoints.openaiCompatibleBaseUrl.trim().length > 0;
-    case "groq":
-      return hasKey("groq");
-    case "fireworks":
-      return hasKey("fireworks");
-    case "gemini":
-      return hasKey("gemini");
-    case "anthropic":
-      return hasKey("anthropic");
-    case "openai":
-      return hasKey("openai");
+  const meta = PROVIDER_CATALOG[provider];
+  if (meta.endpointField) {
+    return opts.endpoints[meta.endpointField].trim().length > 0;
   }
+  return meta.apiKeyProvider ? hasKey(meta.apiKeyProvider) : false;
 }
 
 const GROQ_NON_TEXT_RE = /(whisper|tts|playai|orpheus|guard|safeguard|prompt-guard|distil-whisper|audio)/i;

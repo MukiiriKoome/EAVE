@@ -26,7 +26,6 @@ import {
   Input,
   Notice,
   Spinner,
-  StatusPill,
   Textarea,
 } from "./ui";
 
@@ -61,6 +60,7 @@ export function CvImportModal({
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -116,16 +116,14 @@ export function CvImportModal({
   const handlePickFile = async (): Promise<void> => {
     if (extracting || saving) return;
     setErrorMsg(null);
-    setExtracting(true);
-    try {
-      const response = await window.keet.documents.pickAndExtract();
-      if (response.cancelled || !response.result) return;
-      processExtractionResult(response.result);
-    } catch {
-      setErrorMsg("Could not open or read the selected document. Please try another file.");
-    } finally {
-      setExtracting(false);
-    }
+    fileInputRef.current?.click();
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = ""; // Reset to allow same file selection
+    await handleDroppedFile(file);
   };
 
   const handleDroppedFile = async (file: File): Promise<void> => {
@@ -192,11 +190,13 @@ export function CvImportModal({
     previewMergedProfile.ongoingContext.length +
     previewMergedProfile.notes.length;
 
-  const secretError = proposal
-    ? FIELD_ORDER.some(
+  const secretFields = proposal
+    ? FIELD_ORDER.filter(
         (k) => proposal.fields[k].accepted && looksLikeSecretValue(proposal.fields[k].proposedValue),
       )
-    : false;
+    : [];
+
+  const secretError = secretFields.length > 0;
 
   const handleConfirm = async (): Promise<void> => {
     if (!proposal || secretError || acceptedCount === 0 || saving) return;
@@ -222,12 +222,12 @@ export function CvImportModal({
           <div className="min-w-0">
             <h2
               id={titleId}
-              className="flex items-center gap-2 text-[15.5px] font-semibold tracking-[-0.01em] text-ink-primary"
+              className="flex items-center gap-2 font-title4 font-semibold tracking-[-0.01em] text-ink-primary"
             >
               <FileText size={16} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
               <span>Import CV / Resume into Persistent Profile</span>
             </h2>
-            <p className="mt-1 text-[12.5px] leading-snug text-ink-secondary">
+            <p className="mt-1 font-body leading-snug text-ink-secondary">
               Extract structured background details locally on your device. Review every field before saving.
             </p>
           </div>
@@ -251,61 +251,81 @@ export function CvImportModal({
           />
 
           {!proposal && (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (!dragging) setDragging(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setDragging(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setDragging(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) void handleDroppedFile(file);
-              }}
-              className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-9 text-center transition-colors ${
-                dragging
-                  ? "border-accent bg-accent-tint"
-                  : "border-line bg-bg-surface hover:border-line-strong"
-              }`}
-            >
-              {extracting ? (
-                <div className="flex flex-col items-center gap-2.5">
-                  <Spinner size={20} className="text-accent-text" />
-                  <div className="text-[13.5px] font-medium text-ink-primary">
-                    Extracting CV text locally…
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.txt"
+                className="sr-only"
+                onChange={handleFileInputChange}
+                aria-hidden="true"
+                tabIndex={-1}
+              />
+              <div
+                role="region"
+                aria-label="CV file drop zone"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && !extracting && !saving) {
+                    e.preventDefault();
+                    handlePickFile();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!dragging) setDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDragging(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDragging(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleDroppedFile(file);
+                }}
+                className={`flex flex-col items-center justify-center rounded-lg border border-dashed px-6 py-9 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app ${
+                  dragging
+                    ? "border-accent bg-accent-tint"
+                    : "border-line bg-bg-surface hover:border-line-strong"
+                }`}
+              >
+                {extracting ? (
+                  <div className="flex flex-col items-center gap-2.5">
+                    <Spinner size={20} className="text-accent-text" />
+                    <div className="font-body-strong font-medium text-ink-primary">
+                      Extracting CV text locally…
+                    </div>
+                    <div className="font-caption1 text-ink-muted">
+                      Detecting sections, skills, experience, and credentials
+                    </div>
                   </div>
-                  <div className="text-[12px] text-ink-muted">
-                    Detecting sections, skills, experience, and credentials
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="mb-3 grid h-10 w-10 place-items-center rounded-xl bg-accent-tint text-accent-text">
-                    <Upload size={18} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  </div>
-                  <div className="text-[14px] font-medium text-ink-primary">
-                    Drop your CV or resume here
-                  </div>
-                  <p className="mt-1 max-w-[420px] text-[12.5px] text-ink-secondary">
-                    Supports text-based <span className="font-medium text-ink-primary">.pdf</span>,{" "}
-                    <span className="font-medium text-ink-primary">.docx</span>, and{" "}
-                    <span className="font-medium text-ink-primary">.txt</span> files up to 10 MB.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    <Button variant="primary" size="md" onClick={() => void handlePickFile()}>
-                      Choose file…
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
+                ) : (
+                  <>
+                    <div className="mb-3 grid h-10 w-10 place-items-center rounded-lg bg-accent-tint text-accent-text">
+                      <Upload size={18} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    </div>
+                    <div className="font-body-strong font-medium text-ink-primary">
+                      Drop your CV or resume here
+                    </div>
+                    <p className="mt-1 max-w-[420px] font-body text-ink-secondary">
+                      Supports text-based <span className="font-medium text-ink-primary">.pdf</span>,{" "}
+                      <span className="font-medium text-ink-primary">.docx</span>, and{" "}
+                      <span className="font-medium text-ink-primary">.txt</span> files up to 10 MB.
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <Button variant="primary" size="md" onClick={() => void handlePickFile()}>
+                        Choose file…
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
           )}
 
           {errorMsg && <FieldMessage tone="error" message={errorMsg} />}
@@ -313,25 +333,28 @@ export function CvImportModal({
           {proposal && (
             <div className="space-y-3.5">
               {/* Summary banner */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-bg-surface px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-surface px-3.5 py-2.5">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-[13px] font-medium text-ink-primary">
+                    <span className="truncate font-caption1 font-medium text-ink-primary">
                       {proposal.fileName}
                     </span>
-                    <StatusPill tone="accent" dot={false}>
+                    <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
                       {proposal.format.toUpperCase()}
-                    </StatusPill>
-                    <StatusPill tone="success" dot={false}>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-success" aria-hidden="true" />
                       {proposal.extractedCount} extracted
-                    </StatusPill>
+                    </span>
                     {proposal.missingCount > 0 && (
-                      <StatusPill tone="warning" dot={false}>
+                      <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning" aria-hidden="true" />
                         {proposal.missingCount} needs input
-                      </StatusPill>
+                      </span>
                     )}
                   </div>
-                  <div className="mt-1 text-[11.5px] text-ink-muted">
+                  <div className="mt-1 font-caption2 text-ink-muted">
                     Sections detected:{" "}
                     {proposal.parsed.detectedSections.length > 0
                       ? proposal.parsed.detectedSections.join(", ")
@@ -386,7 +409,7 @@ export function CvImportModal({
                   return (
                     <div
                       key={key}
-                      className={`rounded-xl border p-3.5 transition-colors ${
+                      className={`rounded-lg border p-3.5 transition-colors ${
                         item.accepted
                           ? "border-line bg-bg-surface"
                           : "border-line-subtle bg-bg-subtle opacity-80"
@@ -402,38 +425,64 @@ export function CvImportModal({
                             }
                             className={`h-3.5 w-3.5 accent-accent ${FOCUS_RING}`}
                           />
-                          <span className="text-[13px] font-medium text-ink-primary">
+                          <span className="font-caption1 font-medium text-ink-primary">
                             {item.label}
                           </span>
                         </label>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusPill tone={statusTone} dot={false}>
+                          <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                statusTone === "success"
+                                  ? "bg-state-success"
+                                  : statusTone === "warning"
+                                  ? "bg-state-warning"
+                                  : statusTone === "accent"
+                                  ? "bg-accent"
+                                  : "bg-ink-muted"
+                              }`}
+                              aria-hidden="true"
+                            />
                             {statusText}
-                          </StatusPill>
+                          </span>
                           {hasCurrent && item.accepted && (
-                            <div className="inline-flex rounded-md border border-line-subtle bg-bg-subtle p-0.5 text-[11px]">
-                              {(["merge", "replace"] as CvFieldMergeMode[]).map((mode) => (
-                                <button
-                                  key={mode}
-                                  type="button"
-                                  onClick={() => updateProposalField(key, { mergeMode: mode })}
-                                  className={`rounded px-1.5 py-0.5 capitalize transition-colors ${FOCUS_RING} ${
-                                    item.mergeMode === mode
-                                      ? "bg-bg-elevated font-medium text-ink-primary"
-                                      : "text-ink-muted hover:text-ink-primary"
-                                  }`}
-                                >
-                                  {mode === "merge" ? "Append / Merge" : "Replace"}
-                                </button>
-                              ))}
-                            </div>
+                            <fieldset className="inline-flex rounded-md border border-line-subtle bg-bg-subtle p-0.5 font-caption2" aria-label={`Merge mode for ${item.label}`}>
+                              <legend className="sr-only">Merge mode for {item.label}</legend>
+                              <div role="radiogroup" className="inline-flex" aria-label={`Merge mode for ${item.label}`}>
+                                {(["merge", "replace"] as CvFieldMergeMode[]).map((mode, idx, arr) => (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={item.mergeMode === mode}
+                                    onClick={() => updateProposalField(key, { mergeMode: mode })}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "ArrowRight" && idx < arr.length - 1) {
+                                        e.preventDefault();
+                                        updateProposalField(key, { mergeMode: arr[idx + 1] });
+                                      } else if (e.key === "ArrowLeft" && idx > 0) {
+                                        e.preventDefault();
+                                        updateProposalField(key, { mergeMode: arr[idx - 1] });
+                                      }
+                                    }}
+                                    className={`rounded px-1.5 py-0.5 capitalize transition-colors ${FOCUS_RING} ${
+                                      item.mergeMode === mode
+                                        ? "bg-bg-elevated font-medium text-ink-primary"
+                                        : "text-ink-muted hover:text-ink-primary"
+                                    }`}
+                                  >
+                                    {mode === "merge" ? "Append / Merge" : "Replace"}
+                                  </button>
+                                ))}
+                              </div>
+                            </fieldset>
                           )}
                         </div>
                       </div>
 
                       {item.sourceNotes.length > 0 && (
-                        <div className="mt-1 text-[11px] text-ink-muted">
+                        <div className="mt-1 font-caption2 text-ink-muted">
                           {item.sourceNotes.join(" · ")}
                         </div>
                       )}
@@ -471,7 +520,7 @@ export function CvImportModal({
                       {hasCurrent && (
                         <div className="mt-2">
                           <Disclosure summary="View currently saved value">
-                            <div className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">
+                            <div className="whitespace-pre-wrap font-caption2 leading-relaxed text-ink-secondary">
                               {item.currentValue}
                             </div>
                           </Disclosure>
@@ -485,7 +534,7 @@ export function CvImportModal({
               {secretError && (
                 <FieldMessage
                   tone="error"
-                  message="Remove API keys or credentials from the reviewed text before saving."
+                  message={`Remove API keys or credentials from the reviewed text before saving. Affected field${secretFields.length > 1 ? "s" : ""}: ${secretFields.map((k) => proposal!.fields[k].label).join(", ")}.`}
                 />
               )}
             </div>
@@ -494,7 +543,7 @@ export function CvImportModal({
 
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-5 py-3.5">
-          <div className="flex items-center gap-1.5 text-[11.5px] text-ink-muted">
+          <div className="flex items-center gap-1.5 font-caption2 text-ink-muted">
             <ShieldCheck size={13} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
             {proposal ? (
               <span>

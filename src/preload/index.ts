@@ -1,6 +1,6 @@
 import { clipboard, contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AppWindowEvent, type OverlaySyncPayload } from "@shared/ipc";
-import type { CareerProfile } from "@shared/career";
+import type { CareerProfileUnion } from "@shared/career";
 import type { CvPickAndExtractResponse, DocumentExtractionResult } from "@shared/cvImport";
 import type {
   CareerWorkflowApiRequest,
@@ -40,6 +40,7 @@ const api: KeetApi = {
   },
   stt: {
     transcribe: (req: SttTranscribeRequest) => ipcRenderer.invoke(IPC.sttTranscribe, req),
+    cancel: (requestId?: string) => ipcRenderer.send(IPC.sttCancel, requestId),
   },
   llm: {
     start: (req: LlmRequest) => ipcRenderer.send(IPC.llmStart, req),
@@ -75,6 +76,7 @@ const api: KeetApi = {
     dragStart: () => ipcRenderer.send(IPC.overlayDragStart),
     dragMove: () => ipcRenderer.send(IPC.overlayDragMove),
     dragEnd: () => ipcRenderer.send(IPC.overlayDragEnd),
+    dragBy: (dx: number, dy: number) => ipcRenderer.send(IPC.overlayDragBy, dx, dy),
     push: (payload: OverlaySyncPayload) => ipcRenderer.send(IPC.overlayPush, payload),
     requestSync: () => ipcRenderer.send(IPC.overlayRequestSync),
     triggerAnswer: () => ipcRenderer.send(IPC.overlayTriggerAnswer),
@@ -90,11 +92,11 @@ const api: KeetApi = {
       ipcRenderer.invoke(IPC.cvExtractBuffer, req),
   },
   career: {
-    get: (): Promise<CareerProfile> => ipcRenderer.invoke(IPC.careerGet),
-    save: (profile: CareerProfile): Promise<CareerProfile> =>
+    get: (): Promise<CareerProfileUnion> => ipcRenderer.invoke(IPC.careerGet),
+    save: (profile: CareerProfileUnion): Promise<CareerProfileUnion> =>
       ipcRenderer.invoke(IPC.careerSave, profile),
-    reset: (): Promise<CareerProfile> => ipcRenderer.invoke(IPC.careerReset),
-    onChanged: (cb) => subscribe<CareerProfile>(IPC.careerChanged, cb),
+    reset: (): Promise<CareerProfileUnion> => ipcRenderer.invoke(IPC.careerReset),
+    onChanged: (cb) => subscribe<CareerProfileUnion>(IPC.careerChanged, cb),
     runWorkflow: (req: CareerWorkflowApiRequest): Promise<CareerWorkflowApiResult> =>
       ipcRenderer.invoke(IPC.careerRunWorkflow, req),
     cancelWorkflow: (requestId: string) => ipcRenderer.send(IPC.careerCancelWorkflow, requestId),

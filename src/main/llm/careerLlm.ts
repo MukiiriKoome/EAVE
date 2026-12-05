@@ -1,12 +1,17 @@
 import { budgetConversation, ContextBudgetError } from "./budget";
-import type { CareerProfile } from "../../shared/career";
 import {
   buildCareerWorkflowConversation,
   parseCareerWorkflowOutput,
   type CareerWorkflowId,
   type ParsedWorkflowOutput,
+  type UnifiedCareerProfile,
 } from "../../shared/careerWorkflows";
-import { classifyProviderError, formatProviderError, redactSecrets } from "../../shared/feedback";
+import {
+  CategorizedStreamError,
+  classifyProviderError,
+  formatProviderError,
+  redactSecrets,
+} from "../../shared/feedback";
 import { getProviderSelectedModel } from "../../shared/providers";
 import type {
   LlmConversation,
@@ -86,7 +91,7 @@ export type CareerWorkflowTransport = (
  */
 export async function runCareerWorkflowWithTransport(opts: {
   settings: Settings;
-  careerProfile: CareerProfile;
+  careerProfile: UnifiedCareerProfile;
   request: CareerWorkflowRunRequest;
   callerSignal: AbortSignal;
   isCurrentRequest?: () => boolean;
@@ -186,13 +191,33 @@ export async function runCareerWorkflowWithTransport(opts: {
     controller.abort();
   }, Math.max(10, timeoutMs));
 
+  let abortRejectListener: (() => void) | null = null;
   try {
-    const res = await transport(
+    const transportPromise = transport(
       settings,
       budget.conversation,
       budget.requestedOutputTokens,
       controller.signal,
     );
+    transportPromise.catch(() => undefined);
+
+    const abortPromise = new Promise<never>((_, reject) => {
+      if (controller.signal.aborted) {
+        reject(new DOMException("Career workflow aborted", "AbortError"));
+        return;
+      }
+      abortRejectListener = (): void => {
+        reject(
+          new DOMException(
+            timedOut ? "Career workflow timed out" : "Career workflow aborted",
+            "AbortError",
+          ),
+        );
+      };
+      controller.signal.addEventListener("abort", abortRejectListener, { once: true });
+    });
+
+    const res = await Promise.race([transportPromise, abortPromise]);
 
     if (callerSignal.aborted || (isCurrentRequest && !isCurrentRequest())) {
       return {
@@ -276,27 +301,37 @@ export async function runCareerWorkflowWithTransport(opts: {
       };
     }
 
-    const category = classifyProviderError(err, { secrets, timedOut });
-    const formatted = formatProviderError(provider, err, { secrets, timedOut });
+    const category =
+      err instanceof CategorizedStreamError
+        ? err.category
+        : classifyProviderError(err, { secrets, timedOut });
+    const message =
+      err instanceof CategorizedStreamError
+        ? redactSecrets(err.message, secrets)
+        : redactSecrets(formatProviderError(provider, err, { secrets, timedOut }).message, secrets);
     return {
       ok: false,
       requestId: request.requestId,
       workflowId: request.workflowId,
       provider,
       model,
-      errorCode: timedOut
-        ? "timeout"
-        : category === "missing-config"
-          ? "missing-config"
-          : category === "context-length"
-            ? "context-length"
-            : "provider-error",
+      errorCode:
+        timedOut || category === "timeout"
+          ? "timeout"
+          : category === "missing-config"
+            ? "missing-config"
+            : category === "context-length"
+              ? "context-length"
+              : "provider-error",
       errorCategory: category,
-      message: redactSecrets(formatted.message, secrets),
+      message,
       durationMs: Date.now() - startedAt,
     };
   } finally {
     clearTimeout(timer);
     callerSignal.removeEventListener("abort", onCallerAbort);
+    if (abortRejectListener) {
+      controller.signal.removeEventListener("abort", abortRejectListener);
+    }
   }
 }

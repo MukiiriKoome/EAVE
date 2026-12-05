@@ -24,7 +24,7 @@ export const Disclosure = forwardRef<HTMLDetailsElement, DisclosureProps>(
         open={isOpen}
         onToggle={(e) => setIsOpen(e.currentTarget.open)}
         className={cn(
-          "group overflow-hidden rounded-xl border border-line bg-bg-surface",
+          "group overflow-hidden rounded-lg border border-line bg-bg-surface",
           className,
         )}
       >

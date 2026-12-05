@@ -1,20 +1,21 @@
 import { useState } from "react";
 import {
+  isCareerProfile,
   reviewCareerMemorySuggestion,
-  type CareerProfile,
+  type CareerProfileUnion,
 } from "@shared/career";
 import type { PersonaId } from "@shared/types";
 import { PERSONA_LABELS } from "../lib/readiness";
 import { Check, ICON_STROKE, Trash2, X } from "../components/icons";
-import { Button, Card, Dialog, Input, Notice, Select, StatusPill, Switch } from "../components/ui";
+import { Button, Card, Dialog, Input, Notice, Select, Switch, VirtualList } from "../components/ui";
 import { formatShortDate } from "./careerUiHelpers";
 
 const MODE_LIST: PersonaId[] = ["interview", "coding", "meeting", "sales", "custom", "lecture"];
 
 interface Props {
-  career: CareerProfile;
+  career: CareerProfileUnion;
   saving: boolean;
-  onSaveCareer: (next: CareerProfile, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
   onResetCareer: () => Promise<void>;
 }
 
@@ -24,6 +25,8 @@ export function CareerMemoryPanel({
   onSaveCareer,
   onResetCareer,
 }: Props): JSX.Element {
+  const isV1 = isCareerProfile(career);
+
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
@@ -33,6 +36,9 @@ export function CareerMemoryPanel({
     decision: "approve" | "reject",
     opts?: { editedContent?: string; isEstimate?: boolean; replaceConflict?: boolean },
   ): Promise<void> => {
+    if (!isV1) {
+      return;
+    }
     const next = reviewCareerMemorySuggestion(career, id, decision, opts);
     await onSaveCareer(
       next,
@@ -45,22 +51,22 @@ export function CareerMemoryPanel({
   return (
     <div className="space-y-4">
       {/* Live AI Injection & External Consent Settings */}
-      <Card className="p-4 space-y-3.5">
+      <Card variant="borderless" className="p-4 space-y-3.5">
         <div>
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Career Memory Controls &amp; Conversation Injection
           </h3>
-          <p className="text-[12px] text-ink-secondary">
+          <p className="font-caption1 text-ink-secondary">
             Only confirmed items with AI-context enabled reach live Eave conversations — unapproved AI suggestions never enter prompts, and Lecture mode is excluded by default.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3">
           <div>
-            <div className="text-[12.5px] font-medium text-ink-primary">
+            <div className="font-body font-medium text-ink-primary">
               Enable Career Memory in live Eave answers
             </div>
-            <div className="text-[11.5px] text-ink-muted">
+            <div className="font-caption2 text-ink-muted">
               Selectively injects relevant verified skills, achievements, and facts within the token budget.
             </div>
           </div>
@@ -78,10 +84,10 @@ export function CareerMemoryPanel({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3">
           <div>
-            <div className="text-[12.5px] font-medium text-ink-primary">
+            <div className="font-body font-medium text-ink-primary">
               Allow external AI provider workflows in Career Workspace
             </div>
-            <div className="text-[11.5px] text-ink-muted">
+            <div className="font-caption2 text-ink-muted">
               When off, Eave asks for explicit confirmation before sending Career records or job descriptions to external cloud AI providers.
             </div>
           </div>
@@ -102,12 +108,12 @@ export function CareerMemoryPanel({
 
         <div className="space-y-2 border-t border-line-subtle pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-ink-primary">
+            <span className="font-caption1 font-medium text-ink-primary">
               Allowed conversation modes
             </span>
-            <div className="flex items-center gap-2 text-[12px]">
-              <span className="text-ink-muted">Context budget cap:</span>
+            <div className="flex items-center gap-2 font-caption1">
               <Select
+                label="Context budget cap"
                 value={String(career.contextSettings.maxContextTokens)}
                 onChange={(e) =>
                   void onSaveCareer({
@@ -148,7 +154,7 @@ export function CareerMemoryPanel({
                       },
                     })
                   }
-                  className={`rounded-full border px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                  className={`rounded-full border px-space-3 py-1 font-caption2 font-medium transition-colors ${
                     active
                       ? "border-accent bg-accent-tint text-accent-text"
                       : "border-line-subtle bg-bg-subtle text-ink-muted hover:text-ink-primary"
@@ -162,15 +168,14 @@ export function CareerMemoryPanel({
         </div>
       </Card>
 
-      {/* Pending Suggestions Queue */}
-      <Card className="p-4 space-y-3">
+      {/* Pending Suggestions Queue (v1 only) */}
+      {isV1 && (
+        <Card variant="borderless" className="p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Pending Review Queue ({career.pendingSuggestions.length})
           </h3>
-          <StatusPill tone="warning" dot={false}>
-            Excluded from AI until approved
-          </StatusPill>
+          <span className="font-caption2 text-state-warning">Excluded from AI until approved</span>
         </div>
 
         {career.pendingSuggestions.length === 0 ? (
@@ -180,23 +185,24 @@ export function CareerMemoryPanel({
             message="No pending suggestions. You can propose facts from completed live session answers or AI career workflows for review here."
           />
         ) : (
-          <div className="space-y-2.5">
-            {career.pendingSuggestions.map((s) => {
+          <VirtualList
+            items={career.pendingSuggestions}
+            itemKey={(s) => s.id}
+            estimatedItemHeight={200}
+            role="list"
+            ariaLabel="Pending career memory suggestions"
+            className="space-y-2.5"
+            renderItem={(s, _index) => {
               const isEditing = editingId === s.id;
               return (
-                <div
-                  key={s.id}
-                  className="rounded-xl border border-line bg-bg-subtle p-3 space-y-2 text-[12px]"
-                >
+                <div className="rounded-lg bg-bg-subtle p-3 space-y-2 font-caption1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-ink-primary">{s.title}</span>
-                      <StatusPill tone="accent" dot={false}>
-                        {s.category}
-                      </StatusPill>
+                      <span className="font-caption2 font-medium text-accent-text">{s.category}</span>
                       <span className="text-ink-muted">Source: {s.sourceLabel}</span>
                     </div>
-                    <span className="text-[11px] text-ink-muted">
+                    <span className="font-caption2 text-ink-muted">
                       {formatShortDate(s.createdAt)}
                     </span>
                   </div>
@@ -218,9 +224,9 @@ export function CareerMemoryPanel({
 
                   {isEditing ? (
                     <Input
+                      label="Edit suggestion content"
                       value={editText}
                       onChange={(e) => setEditText(e.target.value)}
-                      aria-label="Edit suggestion content"
                     />
                   ) : (
                     <p className="text-ink-secondary">{s.content}</p>
@@ -276,138 +282,148 @@ export function CareerMemoryPanel({
                   </div>
                 </div>
               );
-            })}
-          </div>
+            }}
+          />
         )}
       </Card>
+      )}
 
-      {/* Confirmed Career Facts & Achievements Provenance Table */}
-      <Card className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-[13.5px] font-semibold text-ink-primary">
-              Confirmed Career Memory &amp; Provenance ({career.careerFacts.length + career.achievements.length})
-            </h3>
-            <p className="text-[12px] text-ink-secondary">
-              Toggle whether individual confirmed records can appear in live session context, or remove outdated entries.
-            </p>
+      {/* Confirmed Career Facts & Achievements Provenance Table (v1 only) */}
+      {isV1 && (
+        <Card variant="borderless" className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-body-strong font-semibold text-ink-primary">
+                Confirmed Career Memory &amp; Provenance ({career.careerFacts.length + career.achievements.length})
+              </h3>
+              <p className="font-caption1 text-ink-secondary">
+                Toggle whether individual confirmed records can appear in live session context, or remove outdated entries.
+              </p>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-state-error"
+              onClick={() => setResetOpen(true)}
+            >
+              <Trash2 size={12} strokeWidth={ICON_STROKE} />
+              <span>Reset All Career Data</span>
+            </Button>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-state-error"
-            onClick={() => setResetOpen(true)}
-          >
-            <Trash2 size={12} strokeWidth={ICON_STROKE} />
-            <span>Reset All Career Data</span>
-          </Button>
-        </div>
 
-        <div className="space-y-2">
-          {career.careerFacts.map((fact) => (
-            <div
-              key={fact.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]"
-            >
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-ink-primary">{fact.label}</span>
-                  <StatusPill
-                    tone={fact.provenance.verification === "user-estimate" ? "warning" : "success"}
-                    dot={false}
+          <VirtualList
+              items={career.careerFacts}
+              itemKey={(fact) => fact.id}
+              estimatedItemHeight={120}
+              role="list"
+              ariaLabel="Confirmed career facts"
+              className="space-y-2"
+            renderItem={(fact) => (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 font-caption1">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-ink-primary">{fact.label}</span>
+                    <span className={`font-caption2 font-medium ${
+                      fact.provenance.verification === "user-estimate" ? "text-state-warning" : "text-state-success"
+                    }`}>
+                      {fact.provenance.verification === "user-estimate" ? "User estimate" : "Confirmed"}
+                    </span>
+                    <span className="font-caption2 text-ink-muted">
+                      {fact.provenance.sourceLabel} · confirmed{" "}
+                      {formatShortDate(fact.provenance.lastConfirmedAt ?? fact.provenance.updatedAt)}
+                    </span>
+                  </div>
+                  <p className="text-ink-secondary">{fact.text}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    label={`Include ${fact.label} in AI context`}
+                    checked={fact.provenance.includeInAiContext}
+                    onChange={(val) =>
+                      void onSaveCareer({
+                        ...career,
+                        careerFacts: career.careerFacts.map((x) =>
+                          x.id === fact.id
+                            ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                            : x,
+                        ),
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete ${fact.label}`}
+                    className="text-ink-muted hover:text-state-error"
+                    onClick={() =>
+                      void onSaveCareer({
+                        ...career,
+                        careerFacts: career.careerFacts.filter((x) => x.id !== fact.id),
+                      })
+                    }
                   >
-                    {fact.provenance.verification === "user-estimate" ? "User estimate" : "Confirmed"}
-                  </StatusPill>
-                  <span className="text-[11px] text-ink-muted">
-                    {fact.provenance.sourceLabel} · confirmed{" "}
-                    {formatShortDate(fact.provenance.lastConfirmedAt ?? fact.provenance.updatedAt)}
-                  </span>
+                    <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                  </button>
                 </div>
-                <p className="text-ink-secondary">{fact.text}</p>
               </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  label={`Include ${fact.label} in AI context`}
-                  checked={fact.provenance.includeInAiContext}
-                  onChange={(val) =>
-                    void onSaveCareer({
-                      ...career,
-                      careerFacts: career.careerFacts.map((x) =>
-                        x.id === fact.id
-                          ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
-                          : x,
-                      ),
-                    })
-                  }
-                />
-                <button
-                  type="button"
-                  aria-label={`Delete ${fact.label}`}
-                  className="text-ink-muted hover:text-state-error"
-                  onClick={() =>
-                    void onSaveCareer({
-                      ...career,
-                      careerFacts: career.careerFacts.filter((x) => x.id !== fact.id),
-                    })
-                  }
-                >
-                  <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                </button>
-              </div>
-            </div>
-          ))}
+            )}
+          />
 
-          {career.achievements.map((ach) => (
-            <div
-              key={ach.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]"
-            >
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-ink-primary">{ach.title || "Achievement"}</span>
-                  <StatusPill tone={ach.isEstimate ? "warning" : "success"} dot={false}>
-                    {ach.isEstimate ? "User estimate" : "Verified achievement"}
-                  </StatusPill>
-                  <span className="text-[11px] text-ink-muted">
-                    {ach.provenance.sourceLabel} · confirmed{" "}
-                    {formatShortDate(ach.provenance.lastConfirmedAt ?? ach.provenance.updatedAt)}
-                  </span>
+          <VirtualList
+            items={career.achievements}
+            itemKey={(ach) => ach.id}
+            estimatedItemHeight={120}
+            role="list"
+            ariaLabel="Confirmed achievements"
+            className="space-y-2"
+            renderItem={(ach) => (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3 py-2 font-caption1">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-ink-primary">{ach.title || "Achievement"}</span>
+                    <span className={`font-caption2 font-medium ${ach.isEstimate ? "text-state-warning" : "text-state-success"}`}>
+                      {ach.isEstimate ? "User estimate" : "Verified achievement"}
+                    </span>
+                    <span className="font-caption2 text-ink-muted">
+                      {ach.provenance.sourceLabel} · confirmed{" "}
+                      {formatShortDate(ach.provenance.lastConfirmedAt ?? ach.provenance.updatedAt)}
+                    </span>
+                  </div>
+                  <p className="text-ink-secondary">{ach.impact}</p>
                 </div>
-                <p className="text-ink-secondary">{ach.impact}</p>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    label={`Include ${ach.title} in AI context`}
+                    checked={ach.provenance.includeInAiContext}
+                    onChange={(val) =>
+                      void onSaveCareer({
+                        ...career,
+                        achievements: career.achievements.map((x) =>
+                          x.id === ach.id
+                            ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
+                            : x,
+                        ),
+                      })
+                    }
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete ${ach.title}`}
+                    className="text-ink-muted hover:text-state-error"
+                    onClick={() =>
+                      void onSaveCareer({
+                        ...career,
+                        achievements: career.achievements.filter((x) => x.id !== ach.id),
+                      })
+                    }
+                  >
+                    <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  label={`Include ${ach.title} in AI context`}
-                  checked={ach.provenance.includeInAiContext}
-                  onChange={(val) =>
-                    void onSaveCareer({
-                      ...career,
-                      achievements: career.achievements.map((x) =>
-                        x.id === ach.id
-                          ? { ...x, provenance: { ...x.provenance, includeInAiContext: val } }
-                          : x,
-                      ),
-                    })
-                  }
-                />
-                <button
-                  type="button"
-                  aria-label={`Delete ${ach.title}`}
-                  className="text-ink-muted hover:text-state-error"
-                  onClick={() =>
-                    void onSaveCareer({
-                      ...career,
-                      achievements: career.achievements.filter((x) => x.id !== ach.id),
-                    })
-                  }
-                >
-                  <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+            )}
+        />
       </Card>
+      )}
 
       <Dialog
         open={resetOpen}

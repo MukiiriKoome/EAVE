@@ -6,22 +6,32 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   assertCareerProfileNoSecrets,
-  createEmptyCareerProfile,
+  assertRawCareerPayloadWithinLimit,
+  createDefaultMasterProfile,
   MAX_CAREER_JSON_BYTES,
   migrateCareerProfile,
+  migrateCareerProfileToMaster,
   normalizeCareerProfile,
+  normalizeMasterProfile,
+  validateCareerRecordShape,
+  validateMasterProfile,
   type CareerProfile,
+  type MasterProfile,
+  CAREER_SCHEMA_VERSION,
 } from "../shared/career";
 import { IPC } from "../shared/ipc";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
 import { safeSendToWebContents } from "./safeIpc";
 
-let cache: CareerProfile | null = null;
+type CareerProfileUnion = CareerProfile | MasterProfile;
+
+let cache: CareerProfileUnion | null = null;
 let overridePathForTests: string | null = null;
 let resolveControlWindow: (() => BrowserWindow | null) | null = null;
 let resolveUserDataDir: (() => string) | null = null;
@@ -56,24 +66,55 @@ function getCareerFilePath(): string {
   return join(dir, "career-profile.json");
 }
 
+function getMigrationBackupFilePath(): string {
+  const target = getCareerFilePath();
+  return `${target}.migrate-backup`;
+}
+
 function tryReadCareerJson(filePath: string): Record<string, unknown> | null {
   if (!existsSync(filePath)) return null;
   try {
+    const stats = statSync(filePath);
+    if (!stats.isFile() || stats.size > MAX_CAREER_JSON_BYTES) return null;
     const raw = readFileSync(filePath, "utf-8");
     if (raw.length > MAX_CAREER_JSON_BYTES) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!isPlainObject(parsed)) return null;
-    return stripDangerousKeys(parsed);
+    assertRawCareerPayloadWithinLimit(parsed, MAX_CAREER_JSON_BYTES);
+    const stripped = stripDangerousKeys(parsed);
+    validateCareerRecordShape(stripped, { requireFullSchema: false });
+    assertCareerProfileNoSecrets(stripped);
+    return stripped;
   } catch {
     return null;
   }
 }
 
-function persistCareerProfile(profile: CareerProfile): void {
+function tryReadMasterJson(filePath: string): Record<string, unknown> | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const stats = statSync(filePath);
+    if (!stats.isFile() || stats.size > MAX_CAREER_JSON_BYTES) return null;
+    const raw = readFileSync(filePath, "utf-8");
+    if (raw.length > MAX_CAREER_JSON_BYTES) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    assertRawCareerPayloadWithinLimit(parsed, MAX_CAREER_JSON_BYTES);
+    const stripped = stripDangerousKeys(parsed);
+    // Validate MasterProfile structure
+    if (!validateMasterProfile(stripped)) return null;
+    assertCareerProfileNoSecrets(stripped);
+    return stripped;
+  } catch {
+    return null;
+  }
+}
+
+function persistCareerProfile(profile: CareerProfileUnion): void {
   const target = getCareerFilePath();
   if (existsSync(target)) {
     // Only refresh `.bak` if primary parses as a valid plain object so a corrupt primary never clobbers the last good backup.
-    if (tryReadCareerJson(target)) {
+    if (tryReadCareerJson(target) || tryReadMasterJson(target)) {
       try {
         copyFileSync(target, `${target}.bak`);
         chmodSync(`${target}.bak`, 0o600);
@@ -97,7 +138,7 @@ function persistCareerProfile(profile: CareerProfile): void {
   }
 }
 
-function broadcastCareerToControl(profile: CareerProfile): void {
+function broadcastCareerToControl(profile: CareerProfileUnion): void {
   try {
     const control = resolveControlWindow?.();
     if (control && !control.isDestroyed()) {
@@ -109,10 +150,11 @@ function broadcastCareerToControl(profile: CareerProfile): void {
 }
 
 /** Loads the local Career Source of Truth (`career-profile.json`), recovering from `.bak` if corrupt. */
-export function getCareerProfile(): CareerProfile {
+export function getCareerProfile(): CareerProfileUnion {
   if (cache) return cache;
   const target = getCareerFilePath();
-  const primary = tryReadCareerJson(target);
+  const primary = tryReadMasterJson(target) ?? tryReadCareerJson(target);
+
   if (!primary && existsSync(target)) {
     try {
       copyFileSync(target, `${target}.corrupt`);
@@ -121,30 +163,121 @@ export function getCareerProfile(): CareerProfile {
       // Best-effort snapshot of corrupt primary file.
     }
   }
-  const raw = primary ?? tryReadCareerJson(`${target}.bak`);
+
+  const raw = primary ?? tryReadMasterJson(`${target}.bak`) ?? tryReadCareerJson(`${target}.bak`);
 
   if (!raw) {
-    cache = createEmptyCareerProfile();
+    cache = createDefaultMasterProfile();
     return cache;
   }
 
   try {
     assertCareerProfileNoSecrets(raw);
-    cache = migrateCareerProfile(raw);
+    const migrated = migrateCareerProfile(raw);
+    cache = migrated;
   } catch {
-    cache = createEmptyCareerProfile();
+    cache = createDefaultMasterProfile();
   }
   return cache;
 }
 
-/** Validates and atomically persists an updated `CareerProfile` locally. */
-export function saveCareerProfile(nextInput: CareerProfile): CareerProfile {
+/**
+ * Migrates the stored profile from v1 to v2 with full backup/rollback.
+ * Creates a migration backup before attempting migration.
+ * On failure, restores from backup and returns the original profile.
+ */
+export function migrateProfileToV2(): { success: boolean; profile: CareerProfileUnion; error?: string } {
+  const target = getCareerFilePath();
+  const migrationBackup = getMigrationBackupFilePath();
+
+  // Read current profile
+  const current = tryReadCareerJson(target) ?? tryReadMasterJson(target);
+  if (!current) {
+    return { success: true, profile: createDefaultMasterProfile() };
+  }
+
+  // Check if already v2
+  if (typeof current.schemaVersion === "number" && current.schemaVersion >= CAREER_SCHEMA_VERSION) {
+    try {
+      const profile = normalizeMasterProfile(current);
+      return { success: true, profile };
+    } catch {
+      return { success: false, profile: createDefaultMasterProfile(), error: "Failed to normalize v2 profile" };
+    }
+  }
+
+  // Create migration backup before attempting migration
+  try {
+    copyFileSync(target, migrationBackup);
+    chmodSync(migrationBackup, 0o600);
+  } catch {
+    return { success: false, profile: normalizeCareerProfile(current), error: "Failed to create migration backup" };
+  }
+
+  try {
+    // Attempt migration
+    const legacyProfile = normalizeCareerProfile(current);
+    const masterProfile = migrateCareerProfileToMaster(legacyProfile);
+
+    // Validate migrated profile
+    if (!validateMasterProfile(masterProfile)) {
+      throw new Error("Migrated profile failed validation");
+    }
+
+    // Persist migrated profile
+    persistCareerProfile(masterProfile);
+    cache = masterProfile;
+    broadcastCareerToControl(masterProfile);
+
+    // Clean up migration backup on success
+    try {
+      // Remove migration backup
+      const fs = require("node:fs");
+      fs.unlinkSync(migrationBackup);
+    } catch {
+      // Ignore cleanup failure
+    }
+
+    return { success: true, profile: masterProfile };
+  } catch (error) {
+    // Rollback from migration backup
+    try {
+      if (existsSync(migrationBackup)) {
+        copyFileSync(migrationBackup, target);
+        chmodSync(target, 0o600);
+      }
+    } catch {
+      // Rollback failed
+    }
+    const errorMessage = error instanceof Error ? error.message : "Unknown migration error";
+    return { success: false, profile: normalizeCareerProfile(current), error: `Migration failed: ${errorMessage}` };
+  }
+}
+
+/** Validates and atomically persists an updated `CareerProfile` or `MasterProfile` locally. */
+export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileUnion {
+  if (!isPlainObject(nextInput)) {
+    throw new Error("Invalid career profile payload.");
+  }
+  assertRawCareerPayloadWithinLimit(nextInput, MAX_CAREER_JSON_BYTES);
   const stripped = stripDangerousKeys(nextInput);
+
+  // Validate based on schema version
+  if (stripped.schemaVersion >= CAREER_SCHEMA_VERSION) {
+    if (!validateMasterProfile(stripped)) {
+      throw new Error("Invalid MasterProfile structure.");
+    }
+  } else {
+    validateCareerRecordShape(stripped, { requireFullSchema: false });
+  }
+
   assertCareerProfileNoSecrets(stripped);
-  const normalized = normalizeCareerProfile({
-    ...stripped,
-    updatedAt: Date.now(),
-  });
+
+  // Normalize based on version
+  const normalized = stripped.schemaVersion >= CAREER_SCHEMA_VERSION
+    ? normalizeMasterProfile({ ...stripped, updatedAt: Date.now() })
+    : normalizeCareerProfile({ ...stripped, updatedAt: Date.now() });
+
   persistCareerProfile(normalized);
   cache = normalized;
   broadcastCareerToControl(normalized);
@@ -152,10 +285,41 @@ export function saveCareerProfile(nextInput: CareerProfile): CareerProfile {
 }
 
 /** Clears and resets all local Career Intelligence data on explicit user confirmation. */
-export function resetCareerProfile(): CareerProfile {
-  const fresh = createEmptyCareerProfile();
+export function resetCareerProfile(): CareerProfileUnion {
+  const fresh = createDefaultMasterProfile();
   persistCareerProfile(fresh);
   cache = fresh;
   broadcastCareerToControl(fresh);
   return fresh;
+}
+
+/** Exports the current profile as JSON for backup/download. */
+export function exportCareerProfileJson(): string {
+  const profile = getCareerProfile();
+  return JSON.stringify(profile, null, 2);
+}
+
+/** Imports a profile from JSON, validating and migrating if needed. */
+export function importCareerProfileJson(json: string): CareerProfileUnion {
+  if (json.length > MAX_CAREER_JSON_BYTES) {
+    throw new Error("Career backup file exceeds the 8 MB import limit.");
+  }
+  const parsed: unknown = JSON.parse(json);
+  if (!isPlainObject(parsed)) {
+    throw new Error("Invalid Career Profile backup format.");
+  }
+  assertRawCareerPayloadWithinLimit(parsed, MAX_CAREER_JSON_BYTES);
+
+  const stripped = stripDangerousKeys(parsed);
+  assertCareerProfileNoSecrets(stripped);
+
+  // Migrate if needed
+  const migrated = migrateCareerProfile(stripped);
+
+  // Persist and update cache
+  persistCareerProfile(migrated);
+  cache = migrated;
+  broadcastCareerToControl(migrated);
+
+  return migrated;
 }

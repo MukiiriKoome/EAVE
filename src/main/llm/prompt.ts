@@ -8,18 +8,27 @@ import type {
   PersonaId,
   Settings,
 } from "@shared/types";
-import type { CareerProfile } from "../../shared/career";
+import type { CareerProfileUnion } from "../../shared/career";
 import { selectCareerContextBlocks } from "../../shared/careerContext";
 import {
   selectContextForMode,
   selectProfileForMode,
   selectSummaryForMode,
 } from "../../shared/contextModes";
+import {
+  DEFAULT_MAX_HISTORY_TURNS,
+  resolveConversationTurnRole,
+  selectConversationHistoryWindow,
+} from "../../shared/history";
 import { COMMUNICATION_STYLE_GUIDANCE, normalizeSessionContext } from "../../shared/profile";
+import {
+  getProviderCapabilities,
+  resolveProviderOutputLimitParam,
+} from "../../shared/providers";
 import { formatRollingSummaryText, validateRollingSummary } from "../../shared/summary";
 import type { SystemContextBlock } from "./budget";
 
-export const MAX_HISTORY_TURNS_IN_PROMPT = 14;
+export const MAX_HISTORY_TURNS_IN_PROMPT = DEFAULT_MAX_HISTORY_TURNS;
 export const MAX_ASSISTANT_HISTORY_CHARS = 1600;
 
 interface ModePromptSpec {
@@ -74,10 +83,7 @@ function styleGuidance(style: Settings["behavior"]["answerStyle"]): string {
 
 /** Resolves a conversation turn's semantic role cleanly for legacy and multi-turn turns. */
 export function normalizeTurnRole(turn: ConversationTurn): ConversationRole {
-  if (turn.role === "assistant" || turn.role === "user" || turn.role === "other") {
-    return turn.role;
-  }
-  return turn.speaker === "you" ? "user" : "other";
+  return resolveConversationTurnRole(turn);
 }
 
 function truncateHistoryAssistantText(text: string): string {
@@ -128,39 +134,14 @@ function prepareDeduplicatedHistory(
     isRefinement: boolean;
     previousAnswer: string;
     summarizedUpToSeq?: number;
+    hasCoveredObjectiveSummary?: boolean;
+    hasExplicitSessionFocus?: boolean;
   },
-): ConversationTurn[] {
-  const watermark = opts.summarizedUpToSeq ?? 0;
-  const normalized = history
-    .filter((t) => t.seq === undefined || t.seq > watermark)
-    .map((t) => ({
-      ...(t.seq !== undefined ? { seq: t.seq } : {}),
-      role: normalizeTurnRole(t),
-      ...(t.speaker ? { speaker: t.speaker } : {}),
-      ...(t.source ? { source: t.source } : {}),
-      text: t.text.trim(),
-    }))
-    .filter((t) => t.text.length > 0);
-
-  // When refining an answer, strip the trailing assistant turn if it matches the
-  // explicit previousAnswer so it is emitted cleanly once in the refinement tail.
-  if (opts.isRefinement && normalized.length > 0) {
-    const last = normalized[normalized.length - 1];
-    if (last.role === "assistant" && (!opts.previousAnswer || last.text === opts.previousAnswer)) {
-      normalized.pop();
-    }
-  }
-
-  // Strip a trailing non-assistant entry that duplicates the current question.
-  if (normalized.length > 0 && opts.focusText) {
-    const last = normalized[normalized.length - 1];
-    const roleMatches = !opts.explicitFocusRole || last.role === opts.focusRole;
-    if (last.role !== "assistant" && roleMatches && last.text === opts.focusText) {
-      normalized.pop();
-    }
-  }
-
-  return normalized.slice(-MAX_HISTORY_TURNS_IN_PROMPT);
+): { turns: ConversationTurn[]; preservedOpeningAnchor: boolean } {
+  return selectConversationHistoryWindow(history, {
+    ...opts,
+    maxTurns: MAX_HISTORY_TURNS_IN_PROMPT,
+  });
 }
 
 export interface BuiltConversationSegments {
@@ -170,6 +151,7 @@ export interface BuiltConversationSegments {
     contextBlocks: SystemContextBlock[];
   };
   preserveTrailingRefinementTurns: boolean;
+  preserveOpeningTurn: boolean;
 }
 
 /**
@@ -179,7 +161,7 @@ export interface BuiltConversationSegments {
 export function buildConversationWithSegments(
   settings: Settings,
   req: LlmRequest,
-  options?: { careerProfile?: CareerProfile | null },
+  options?: { careerProfile?: CareerProfileUnion | null },
 ): BuiltConversationSegments {
   const { context, behavior } = settings;
   const mode = context.persona;
@@ -381,16 +363,21 @@ export function buildConversationWithSegments(
   }
 
   // 3. Structured chronological messages (history + active turn / refinement)
-  const historyTurns = prepareDeduplicatedHistory(req.history, {
+  const hasCoveredObjectiveSummary = Boolean(
+    validSummary && validSummary.sections.objective.trim().length > 0,
+  );
+  const selectedHistory = prepareDeduplicatedHistory(req.history, {
     focusText,
     focusRole,
     explicitFocusRole: req.focusRole !== undefined,
     isRefinement,
     previousAnswer: prevAnswer,
     summarizedUpToSeq: validSummary?.lastSummarizedTurnSeq,
+    hasCoveredObjectiveSummary,
+    hasExplicitSessionFocus: Boolean(sessionCtx.focus),
   });
 
-  const messages: LlmMessage[] = historyTurns
+  const messages: LlmMessage[] = selectedHistory.turns
     .map(toLlmMessage)
     .filter((m) => m.content.length > 0);
 
@@ -427,6 +414,7 @@ export function buildConversationWithSegments(
       contextBlocks,
     },
     preserveTrailingRefinementTurns: isRefinement && Boolean(prevAnswer),
+    preserveOpeningTurn: selectedHistory.preservedOpeningAnchor,
   };
 }
 
@@ -437,7 +425,7 @@ export function buildConversationWithSegments(
 export function buildConversation(
   settings: Settings,
   req: LlmRequest,
-  options?: { careerProfile?: CareerProfile | null },
+  options?: { careerProfile?: CareerProfileUnion | null },
 ): LlmConversation {
   return buildConversationWithSegments(settings, req, options).conversation;
 }
@@ -501,13 +489,9 @@ export type FormattedProviderPayload =
       messages: { role: "system" | "user" | "assistant"; content: string }[];
     };
 
-function usesMaxCompletionTokens(provider: LlmProviderId, model: string): boolean {
-  return provider === "openai" && /^o[134](-|$)/i.test(model.trim());
-}
-
 /**
  * Translates a provider-independent `LlmConversation` into each provider family's
- * native multi-turn payload without discarding assistant history or flattening turns.
+ * native multi-turn payload using declarative `ProviderCapabilities`.
  */
 export function formatProviderRequestPayload(
   provider: LlmProviderId,
@@ -516,24 +500,29 @@ export function formatProviderRequestPayload(
   maxTokens: number,
 ): FormattedProviderPayload {
   const systemText = conversation.system.trim();
+  const cap = getProviderCapabilities(provider);
+  const preparedMessages = cap.requiresStrictAlternation
+    ? normalizeStrictAlternation(conversation.messages)
+    : conversation.messages
+        .map((m) => ({ role: m.role, content: m.content.trim() }))
+        .filter((m) => m.content.length > 0);
 
-  if (provider === "anthropic") {
+  if (cap.messageFormat === "anthropic-messages") {
     return {
       kind: "anthropic",
       model,
       max_tokens: maxTokens,
       outputLimitParam: "max_tokens",
       system: systemText || undefined,
-      messages: normalizeStrictAlternation(conversation.messages),
+      messages: preparedMessages,
     };
   }
 
-  if (provider === "gemini") {
-    const alternating = normalizeStrictAlternation(conversation.messages);
+  if (cap.messageFormat === "gemini-contents") {
     return {
       kind: "gemini",
       model: model || "gemini-2.5-flash",
-      contents: alternating.map((m) => ({
+      contents: preparedMessages.map((m) => ({
         role: m.role === "assistant" ? ("model" as const) : ("user" as const),
         parts: [{ text: m.content }] as [{ text: string }],
       })),
@@ -544,25 +533,22 @@ export function formatProviderRequestPayload(
   }
 
   const messages: { role: "system" | "user" | "assistant"; content: string }[] = [];
-  if (systemText) {
+  if (systemText && cap.supportsSystemInstructions) {
     messages.push({ role: "system", content: systemText });
   }
-  for (const msg of conversation.messages) {
-    const trimmed = msg.content.trim();
-    if (trimmed) {
-      messages.push({ role: msg.role, content: trimmed });
-    }
+  for (const msg of preparedMessages) {
+    messages.push({ role: msg.role, content: msg.content });
   }
 
+  const outputLimitParam = resolveProviderOutputLimitParam(provider, model);
   return {
     kind: "openai-compatible",
-    provider,
+    provider: provider as Exclude<LlmProviderId, "anthropic" | "gemini">,
     model,
     max_tokens: maxTokens,
-    outputLimitParam: usesMaxCompletionTokens(provider, model)
-      ? "max_completion_tokens"
-      : "max_tokens",
-    includeUsage: provider !== "openai-compatible",
+    outputLimitParam:
+      outputLimitParam === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
+    includeUsage: cap.supportsStreamUsage === true,
     messages,
   };
 }

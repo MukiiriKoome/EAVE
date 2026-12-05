@@ -7,6 +7,11 @@ import type {
   ModelInfo,
   TokenCountMethod,
 } from "@shared/types";
+import {
+  getDocumentedModelContextSpec,
+  getProviderCapabilities,
+  type ProviderMessageOverheadSpec,
+} from "../../shared/providers";
 
 export const DEFAULT_UNKNOWN_CLOUD_CONTEXT_WINDOW = 8_192;
 export const DEFAULT_UNKNOWN_OLLAMA_CONTEXT_WINDOW = 4_096;
@@ -38,6 +43,7 @@ export interface ContextBudgetInput {
   systemEssential?: string;
   systemContextBlocks?: SystemContextBlock[];
   preserveTrailingRefinementTurns?: boolean;
+  preserveOpeningTurn?: boolean;
   desiredOutputTokens?: number;
   historyBudgetScale?: number;
 }
@@ -96,20 +102,10 @@ export class ContextBudgetError extends Error {
   }
 }
 
-export interface ProviderMessageOverhead {
-  systemWrapperTokens: number;
-  perMessageTokens: number;
-  replyPrimingTokens: number;
-}
+export type ProviderMessageOverhead = ProviderMessageOverheadSpec;
 
 export function getProviderOverheadAssumptions(provider: LlmProviderId): ProviderMessageOverhead {
-  if (provider === "anthropic") {
-    return { systemWrapperTokens: 8, perMessageTokens: 6, replyPrimingTokens: 4 };
-  }
-  if (provider === "gemini") {
-    return { systemWrapperTokens: 6, perMessageTokens: 5, replyPrimingTokens: 3 };
-  }
-  return { systemWrapperTokens: 4, perMessageTokens: 4, replyPrimingTokens: 3 };
+  return getProviderCapabilities(provider).messageOverhead;
 }
 
 /**
@@ -258,17 +254,21 @@ export function estimateConversationTokens(
 }
 
 export function getDefaultUnknownContextWindow(provider: LlmProviderId): number {
-  return provider === "ollama"
-    ? DEFAULT_UNKNOWN_OLLAMA_CONTEXT_WINDOW
-    : DEFAULT_UNKNOWN_CLOUD_CONTEXT_WINDOW;
+  return getProviderCapabilities(provider).defaultFallbackContextWindow;
 }
 
 export function resolveModelContextWindow(
   provider: LlmProviderId,
   modelInfo?: ModelInfo | null,
   fallbackOverride?: number,
+  modelId?: string,
 ): { tokens: number; source: ContextWindowSource; maxOutputTokens: number | null } {
   const rawCtx = modelInfo?.contextWindow;
+  const documented =
+    rawCtx === undefined || rawCtx === null
+      ? getDocumentedModelContextSpec(provider, modelId ?? modelInfo?.id)
+      : null;
+
   let tokens: number;
   let source: ContextWindowSource;
 
@@ -281,19 +281,27 @@ export function resolveModelContextWindow(
   ) {
     tokens = rawCtx;
     source = "verified";
+  } else if (
+    typeof fallbackOverride === "number" &&
+    Number.isFinite(fallbackOverride) &&
+    fallbackOverride >= MIN_VALID_CONTEXT_WINDOW &&
+    fallbackOverride <= MAX_VALID_CONTEXT_WINDOW
+  ) {
+    tokens = Math.trunc(fallbackOverride);
+    source = "estimated-fallback";
+  } else if (
+    documented !== null &&
+    documented.contextWindow >= MIN_VALID_CONTEXT_WINDOW &&
+    documented.contextWindow <= MAX_VALID_CONTEXT_WINDOW
+  ) {
+    tokens = documented.contextWindow;
+    source = "documented-default";
   } else {
-    const candidateFallback =
-      typeof fallbackOverride === "number" &&
-      Number.isFinite(fallbackOverride) &&
-      fallbackOverride >= MIN_VALID_CONTEXT_WINDOW &&
-      fallbackOverride <= MAX_VALID_CONTEXT_WINDOW
-        ? Math.trunc(fallbackOverride)
-        : getDefaultUnknownContextWindow(provider);
-    tokens = candidateFallback;
+    tokens = getDefaultUnknownContextWindow(provider);
     source = "estimated-fallback";
   }
 
-  const rawMaxOut = modelInfo?.maxOutputTokens;
+  const rawMaxOut = modelInfo?.maxOutputTokens ?? documented?.maxOutputTokens;
   const maxOutputTokens =
     typeof rawMaxOut === "number" &&
     Number.isFinite(rawMaxOut) &&
@@ -377,6 +385,7 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     systemEssential,
     systemContextBlocks,
     preserveTrailingRefinementTurns = false,
+    preserveOpeningTurn = false,
     desiredOutputTokens = DEFAULT_REQUESTED_OUTPUT_TOKENS,
     historyBudgetScale = 1,
   } = input;
@@ -385,7 +394,7 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     tokens: contextWindowTokens,
     source: contextWindowSource,
     maxOutputTokens: modelMaxOutput,
-  } = resolveModelContextWindow(provider, modelInfo, fallbackContextWindow);
+  } = resolveModelContextWindow(provider, modelInfo, fallbackContextWindow, model);
 
   const overhead = getProviderOverheadAssumptions(provider);
   const safetyMarginTokens = Math.min(
@@ -521,9 +530,15 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
   const summaryBlockNeed = contextBlocks
     .filter((b) => b.category === "summary")
     .reduce((sum, b) => sum + estimateTextTokens(b.content).tokens + 2, 0);
-  const hasProfileAndSummary =
-    summaryBlockNeed > 0 && contextBlocks.some((b) => b.category === "profile");
-  let pendingSummaryReserve = hasProfileAndSummary
+  const lastSummaryIdx = contextBlocks.reduce(
+    (last, b, idx) => (b.category === "summary" ? idx : last),
+    -1,
+  );
+  const hasPrecedingBlocksAndSummary =
+    summaryBlockNeed > 0 &&
+    contextBlocks.some((b, idx) => idx < lastSummaryIdx && b.category !== "summary");
+  // Protect rolling summary against session, profile, and career context without reserving unused tokens.
+  let pendingSummaryReserve = hasPrecedingBlocksAndSummary
     ? Math.min(summaryBlockNeed, Math.floor(contextAllocationBudget * 0.35))
     : 0;
 
@@ -540,16 +555,18 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
   let estimatedSummaryTokens = 0;
   let summaryReducedOrOmitted = false;
 
-  for (const block of contextBlocks) {
+  for (let idx = 0; idx < contextBlocks.length; idx++) {
+    const block = contextBlocks[idx];
     const isProfile = block.category === "profile";
     const isCareer = block.category === "career";
     const isSummary = block.category === "summary";
-    if (isSummary) {
+    if (isSummary && idx >= lastSummaryIdx) {
       pendingSummaryReserve = 0;
     }
-    const availableForBlock = isProfile
-      ? Math.max(0, contextAllocationBudget - pendingSummaryReserve)
-      : contextAllocationBudget;
+    const availableForBlock =
+      !isSummary && idx < lastSummaryIdx
+        ? Math.max(0, contextAllocationBudget - pendingSummaryReserve)
+        : contextAllocationBudget;
     const blockLabel = isSummary
       ? "conversation summary"
       : isCareer
@@ -641,25 +658,85 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       ? Math.floor(totalSlackForHistory * clampedScale)
       : totalSlackForHistory;
 
-  // Select newest chronological history turns first
+  // Select newest chronological history turns first, while preserving a compact opening goal anchor when flagged.
   const retainedFromTail: LlmMessage[] = [];
   let oldestRetainedOriginalIdx = historyPool.length;
+  let retainedOpeningAnchor = false;
 
-  for (let i = historyPool.length - 1; i >= 0; i--) {
-    const turn = historyPool[i];
-    const turnCost = estimateMessageTokens(turn, provider).tokens;
-    if (turnCost <= historyBudget) {
-      retainedFromTail.unshift(turn);
-      historyBudget -= turnCost;
-      oldestRetainedOriginalIdx = i;
-    } else {
-      // Stop on first turn that doesn't fit so newer chronological continuity never skips over gaps
-      break;
+  const packTailContiguously = (endIdx: number, minIdx: number, budget: number): {
+    items: LlmMessage[];
+    remainingBudget: number;
+    oldestIdx: number;
+  } => {
+    const items: LlmMessage[] = [];
+    let rem = budget;
+    let oldestIdx = endIdx + 1;
+    for (let i = endIdx; i >= minIdx; i--) {
+      const turn = historyPool[i];
+      const turnCost = estimateMessageTokens(turn, provider).tokens;
+      if (turnCost <= rem) {
+        items.unshift(turn);
+        rem -= turnCost;
+        oldestIdx = i;
+      } else {
+        // Stop on first turn that doesn't fit so newer chronological continuity never skips over gaps.
+        break;
+      }
     }
+    return { items, remainingBudget: rem, oldestIdx };
+  };
+
+  if (preserveOpeningTurn && historyPool.length > 1) {
+    const openingTurn = historyPool[0];
+    const openingCost = estimateMessageTokens(openingTurn, provider).tokens;
+    const maxAnchorShare = Math.min(240, Math.floor(historyBudget * 0.3));
+    const tailCount = historyPool.length - 1;
+    let usedAnchorFirst = false;
+
+    if (openingCost <= maxAnchorShare) {
+      const withReserve = packTailContiguously(
+        historyPool.length - 1,
+        1,
+        Math.max(0, historyBudget - openingCost),
+      );
+      // Keep the opening anchor only if at least two recent turns (or all tail turns) still fit.
+      if (withReserve.items.length >= Math.min(2, tailCount)) {
+        retainedFromTail.push(openingTurn, ...withReserve.items);
+        historyBudget = withReserve.remainingBudget;
+        oldestRetainedOriginalIdx = withReserve.oldestIdx === 1 ? 0 : withReserve.oldestIdx;
+        retainedOpeningAnchor = true;
+        usedAnchorFirst = true;
+      }
+    }
+
+    if (!usedAnchorFirst) {
+      const fullTail = packTailContiguously(historyPool.length - 1, 1, historyBudget);
+      retainedFromTail.push(...fullTail.items);
+      historyBudget = fullTail.remainingBudget;
+      oldestRetainedOriginalIdx = fullTail.oldestIdx;
+      // Opportunistically include opening anchor only if tail already fit with room to spare.
+      if (oldestRetainedOriginalIdx === 1 && openingCost <= historyBudget) {
+        retainedFromTail.unshift(openingTurn);
+        historyBudget -= openingCost;
+        oldestRetainedOriginalIdx = 0;
+        retainedOpeningAnchor = true;
+      }
+    }
+  } else {
+    const packed = packTailContiguously(historyPool.length - 1, 0, historyBudget);
+    retainedFromTail.push(...packed.items);
+    historyBudget = packed.remainingBudget;
+    oldestRetainedOriginalIdx = packed.oldestIdx;
   }
 
   // Avoid orphaned assistant answer when its preceding user question was omitted
-  if (
+  if (retainedOpeningAnchor && retainedFromTail.length > 1) {
+    // Anchor at index 0 has role "user"; ensure newest tail after an elided gap does not start with an orphaned assistant answer.
+    if (oldestRetainedOriginalIdx > 1 && retainedFromTail[1].role === "assistant") {
+      const dropped = retainedFromTail.splice(1, 1)[0];
+      historyBudget += estimateMessageTokens(dropped, provider).tokens;
+    }
+  } else if (
     retainedFromTail.length > 0 &&
     retainedFromTail[0].role === "assistant" &&
     oldestRetainedOriginalIdx > 0

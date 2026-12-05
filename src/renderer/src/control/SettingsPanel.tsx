@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { APP_NAME, APP_TAGLINE } from "@shared/branding";
 import {
@@ -58,6 +58,7 @@ import {
   ICON_STROKE,
   KeyRound,
   Keyboard,
+  MessageSquare,
   MODE_ICONS,
   Monitor,
   Moon,
@@ -66,7 +67,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -84,7 +84,6 @@ import {
   Kbd,
   Notice,
   Select,
-  StatusPill,
   Switch,
   Textarea,
 } from "../components/ui";
@@ -129,7 +128,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "AI",
     items: [
       { id: "ai", label: "AI providers", icon: Cpu },
-      { id: "modes", label: "Conversation modes", icon: Sparkles },
+      { id: "modes", label: "Conversation modes", icon: MessageSquare },
     ],
   },
   {
@@ -143,7 +142,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Context",
     items: [
       { id: "profile", label: "Profile", icon: UserRound },
-      { id: "session-context", label: "Session context", icon: Sparkles },
+      { id: "session-context", label: "Session context", icon: MessageSquare },
       { id: "saved-context", label: "Saved context", icon: BookOpen },
     ],
   },
@@ -162,6 +161,16 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
 ];
+
+// Convert to sentence case for sidebar group labels
+const GROUP_LABELS: Record<string, string> = {
+  Workspace: "Workspace",
+  AI: "AI",
+  Input: "Input",
+  Context: "Context",
+  Preferences: "Preferences",
+  Help: "Help",
+};
 
 const PERSONA_ORDER: PersonaId[] = [
   "interview",
@@ -241,6 +250,7 @@ export function SettingsPanel({
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
   const [clearProfileDialogOpen, setClearProfileDialogOpen] = useState(false);
+  const [clearSessionContextDialogOpen, setClearSessionContextDialogOpen] = useState(false);
   const [cvImportOpen, setCvImportOpen] = useState(false);
   const [profileDraft, setProfileDraft] = useState<UserProfile | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -471,24 +481,22 @@ export function SettingsPanel({
         <nav className="space-y-3" aria-label="Settings sections">
           {NAV_GROUPS.map((group, groupIndex) => (
             <div key={group.label} className="space-y-1">
-              <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-ink-muted">
-                {group.label}
+              <div className="px-1 pb-0.5 font-caption1 font-medium text-ink-muted">
+                {GROUP_LABELS[group.label] ?? group.label}
               </div>
               {group.items.map((item) => {
                 const active = section === item.id;
                 const needsDot = !readiness.ready && (item.id === "keys" || item.id === "ai");
                 const Icon = item.icon;
                 return (
-                  <button
+                  <Button
                     key={item.id}
                     type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={`w-full justify-start gap-2 ${active ? "bg-accent-tint text-accent-text font-medium" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
                     aria-current={active ? "page" : undefined}
                     onClick={() => setSection(item.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${FOCUS_RING} ${
-                      active
-                        ? "bg-accent-tint font-medium text-accent-text"
-                        : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-                    }`}
                   >
                     <Icon
                       size={15}
@@ -503,7 +511,7 @@ export function SettingsPanel({
                         aria-label="Needs configuration"
                       />
                     )}
-                  </button>
+                  </Button>
                 );
               })}
               {groupIndex < NAV_GROUPS.length - 1 && (
@@ -515,14 +523,14 @@ export function SettingsPanel({
           {/* Legacy keys section (shown when AI not ready) */}
           {!readiness.ready && (
             <div className="pt-2 border-t border-line-subtle">
-              <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+              <div className="px-1 pb-0.5 font-caption1 font-medium text-ink-muted">
                 Setup
               </div>
               <button
                 type="button"
                 aria-current={section === "keys" ? "page" : undefined}
                 onClick={() => setSection("keys")}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${FOCUS_RING} ${
+                className={`flex w-full items-center gap-2 rounded-md px-space-3 py-1.5 text-left font-body transition-colors ${FOCUS_RING} ${
                   section === "keys"
                     ? "bg-accent-tint font-medium text-accent-text"
                     : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
@@ -536,7 +544,7 @@ export function SettingsPanel({
           )}
         </nav>
 
-        <div className="mt-auto border-t border-line-subtle px-2 pt-3 text-[11.5px] text-ink-muted">
+        <div className="mt-auto border-t border-line-subtle px-1 pt-2 font-caption2 text-ink-muted">
           <div className="flex items-center gap-2">
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -555,11 +563,11 @@ export function SettingsPanel({
       <div className="flex min-h-0 flex-1 flex-col bg-bg-app">
         {onBannerAction && <BannerStack onAction={onBannerAction} />}
 
-        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-8 py-7">
+        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-2 py-2">
           <div
             key={section}
             className={`animate-entry mx-auto ${
-              section === "ai" || section === "how-it-works" ? "max-w-[780px]" : "max-w-[612px]"
+              section === "ai" || section === "how-it-works" ? "max-w-prose" : "max-w-form"
             }`}
           >
             {section === "general" && (
@@ -568,24 +576,24 @@ export function SettingsPanel({
                 description={`${APP_NAME} — ${APP_TAGLINE}. Settings and encrypted API keys stay locally on your device; transcripts and saved context are sent to your selected cloud provider when used.`}
               >
                 <SettingGroup title="Status & setup">
-                  <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                     <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
+                      <div className="font-body-strong text-ink-primary">
                         Assistant readiness
                       </div>
-                      <div className="mt-0.5 text-[12px] text-ink-secondary">{readiness.reason}</div>
+                      <div className="mt-0.5 font-caption1 text-ink-secondary">{readiness.reason}</div>
                     </div>
                     <Button variant="secondary" size="md" loading={testing} onClick={() => void runTest()}>
                       Test connection
                     </Button>
                   </div>
                   {onOpenOnboarding && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                       <div>
-                        <div className="text-[13.5px] font-medium text-ink-primary">
+                        <div className="font-body-strong text-ink-primary">
                           Guided setup
                         </div>
-                        <div className="mt-0.5 text-[12px] text-ink-secondary">
+                        <div className="mt-0.5 font-caption1 text-ink-secondary">
                           Reopen the 3-step setup guide to configure your AI provider, test audio, and try a sample question.
                         </div>
                       </div>
@@ -595,7 +603,7 @@ export function SettingsPanel({
                     </div>
                   )}
                   {testResult && (
-                    <div className="pb-3.5">
+                    <div className="pb-2">
                       <Notice
                         tone={testResult.ok ? "success" : "error"}
                         compact
@@ -606,12 +614,12 @@ export function SettingsPanel({
                 </SettingGroup>
 
                 <SettingGroup title="Reset">
-                  <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                     <div>
-                      <div className="text-[13.5px] font-medium text-ink-primary">
+                      <div className="font-body-strong text-ink-primary">
                         Reset to defaults
                       </div>
-                      <div className="mt-0.5 text-[12px] text-ink-secondary">
+                      <div className="mt-0.5 font-caption1 text-ink-secondary">
                         Restores every preference to its default and clears saved API keys.
                       </div>
                     </div>
@@ -630,7 +638,7 @@ export function SettingsPanel({
                 description="Customise the visual theme and how the floating assistant behaves on your desktop."
               >
                 <SettingGroup title="Theme">
-                  <div className="grid grid-cols-1 gap-2.5 py-3.5 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2.5 py-2 sm:grid-cols-3">
                     {(
                       [
                         ["dark", "Dark", "Deep navy & soft lavender", Moon],
@@ -650,7 +658,7 @@ export function SettingsPanel({
                               { toast: `Theme: ${label}`, dedupeKey: "theme:changed", tone: "info" },
                             )
                           }
-                          className={`rounded-xl border p-3 text-left transition-colors ${FOCUS_RING} ${
+                          className={`rounded-lg border p-3 text-left transition-colors ${FOCUS_RING} ${
                             active
                               ? "border-accent bg-accent-tint"
                               : "border-line-subtle bg-bg-surface hover:border-line hover:bg-bg-elevated"
@@ -673,13 +681,13 @@ export function SettingsPanel({
                             )}
                           </div>
                           <div
-                            className={`mt-2 text-[13px] font-medium ${
+                            className={`mt-2 font-body-strong ${
                               active ? "text-accent-text" : "text-ink-primary"
                             }`}
                           >
                             {label}
                           </div>
-                          <div className="mt-0.5 text-[11.5px] leading-snug text-ink-muted">
+                          <div className="mt-0.5 font-caption2 leading-snug text-ink-muted">
                             {desc}
                           </div>
                         </button>
@@ -689,7 +697,7 @@ export function SettingsPanel({
                 </SettingGroup>
 
                 <SettingGroup title="Floating assistant">
-                  <div className="grid grid-cols-1 gap-5 py-3.5 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-5 py-2 sm:grid-cols-2">
                     <RangeField
                       label="Surface opacity"
                       valueText={`${Math.round(Math.max(0.7, settings.overlay.opacity) * 100)}%`}
@@ -747,7 +755,7 @@ export function SettingsPanel({
                   {(privacyStatus || platformInfo) && (
                     <div className="mb-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-primary">
+                        <span className="inline-flex items-center gap-1.5 font-body-strong text-ink-primary">
                           {effectiveOverall === "native-requested-unverified" ? (
                             <ShieldCheck
                               size={15}
@@ -791,14 +799,14 @@ export function SettingsPanel({
 
                       {privacyStatus && (
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]">
+                          <div className="flex items-center justify-between rounded-md border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1">
                             <span className="text-ink-secondary">Floating assistant</span>
                             <PrivacyStatusPill
                               code={privacyStatus.overlay.status}
                               label={privacyStatus.overlay.label}
                             />
                           </div>
-                          <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]">
+                          <div className="flex items-center justify-between rounded-md border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1">
                             <span className="text-ink-secondary">Main control window</span>
                             <PrivacyStatusPill
                               code={privacyStatus.control.status}
@@ -860,12 +868,12 @@ export function SettingsPanel({
                       }}
                     />
                   )}
-                  <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                     <div className="min-w-0 flex-1 pr-2">
-                      <div className="text-[13.5px] font-medium text-ink-primary">
+                      <div className="font-body-strong text-ink-primary">
                         Quick fallback hide
                       </div>
-                      <div className="mt-0.5 text-[12px] text-ink-secondary">
+                      <div className="mt-0.5 font-caption1 text-ink-secondary">
                         Hide both Eave windows immediately without stopping background audio. Restore anytime from the tray menu.
                       </div>
                     </div>
@@ -888,7 +896,7 @@ export function SettingsPanel({
                       }}
                     />
                   ) : (
-                    <div className="py-3 text-[12px] leading-relaxed text-ink-muted">
+                    <div className="py-2 font-caption1 leading-relaxed text-ink-muted">
                       Focusability stays enabled on Linux so the floating assistant remains smoothly
                       draggable and resizable across Wayland and X11.
                     </div>
@@ -939,7 +947,7 @@ export function SettingsPanel({
                       <span>Advanced voice detection</span>
                     </span>
                   }
-                  className="rounded-xl border border-line-subtle bg-bg-surface"
+                  className="rounded-lg border border-line-subtle bg-bg-surface"
                 >
                   <div className="space-y-4 border-t border-line-subtle px-4 py-3.5">
                     <RangeField
@@ -1059,7 +1067,7 @@ export function SettingsPanel({
                 title="Conversation modes"
                 description="Choose how Eave shapes its system instructions, tone, and structure for each kind of conversation."
               >
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {PERSONA_ORDER.map((id) => {
                     const Icon = MODE_ICONS[id];
                     const active = settings.context.persona === id;
@@ -1100,23 +1108,28 @@ export function SettingsPanel({
                         key={id}
                         type="button"
                         onClick={() => void savePatch({ context: { persona: id } })}
-                        className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${FOCUS_RING} ${
+                        className={`flex flex-col items-start rounded-lg border p-3 text-left transition-colors ${FOCUS_RING} ${
                           active
                             ? "border-accent bg-accent-tint"
                             : "border-line-subtle bg-bg-surface hover:border-line hover:bg-bg-elevated"
                         }`}
                       >
                         <div className="flex w-full items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-ink-primary">
+                          <span className="inline-flex items-center gap-2 font-title3 text-ink-primary">
                             <Icon size={15} strokeWidth={ICON_STROKE} className="text-accent-text" />
                             {PERSONA_LABELS[id]}
                           </span>
-                          {active && <StatusPill tone="accent">Active</StatusPill>}
+                          {active && (
+                            <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                              Active
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-1.5 text-[12px] leading-relaxed text-ink-secondary">
+                        <p className="mt-1.5 font-caption1 leading-relaxed text-ink-secondary">
                           {PERSONA_DESCRIPTIONS[id]}
                         </p>
-                        <div className="mt-2.5 space-y-1 text-[11.5px] text-ink-muted">
+                        <div className="mt-2.5 space-y-1 font-caption2 text-ink-muted">
                           <div>
                             <span className="font-medium text-ink-secondary">Output:</span> {m.output}
                           </div>
@@ -1135,7 +1148,7 @@ export function SettingsPanel({
                   })}
                 </div>
                 {settings.context.persona === "custom" && (
-                  <div className="pt-3.5">
+                  <div className="pt-2">
                     <Field
                       label="Custom system instructions"
                       hint="Replaces the built-in mode instructions whenever Custom mode is active."
@@ -1162,7 +1175,7 @@ export function SettingsPanel({
                 description="Control when Eave responds automatically and how suggested answers are structured."
               >
                 <SettingGroup>
-                  <div className="py-3.5">
+                  <div className="py-2">
                     <Field label="Response style">
                       <Select
                         value={settings.behavior.answerStyle}
@@ -1198,7 +1211,7 @@ export function SettingsPanel({
 
             {section === "profile" && (
               <SectionShell
-                title="Persistent Profile"
+                title="Persistent profile"
                 description="Your long-term background, saved locally and reused across sessions. Only fields relevant to your active conversation mode reach the AI provider."
               >
                 <SettingGroup
@@ -1208,7 +1221,6 @@ export function SettingsPanel({
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="h-6 px-2.5 text-[11.5px]"
                         onClick={() => setCvImportOpen(true)}
                       >
                         <Upload size={12} strokeWidth={ICON_STROKE} />
@@ -1218,7 +1230,7 @@ export function SettingsPanel({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                          className="text-ink-muted hover:text-state-error"
                           onClick={() => setClearProfileDialogOpen(true)}
                         >
                           <Trash2 size={12} strokeWidth={ICON_STROKE} />
@@ -1228,7 +1240,7 @@ export function SettingsPanel({
                     </div>
                   }
                 >
-                  <div className="space-y-4 py-3.5">
+                  <div className="space-y-4 py-2">
                     <Notice
                       tone="info"
                       compact
@@ -1248,14 +1260,14 @@ export function SettingsPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Role or occupation
                         </span>
                         {activeProfileDraft.role.length > 0 && (
                           <button
                             type="button"
                             onClick={() => updateProfileField("role", "")}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
                           </button>
@@ -1315,14 +1327,14 @@ export function SettingsPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Professional background
                         </span>
                         {activeProfileDraft.background.length > 0 && (
                           <button
                             type="button"
                             onClick={() => updateProfileField("background", "")}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
                           </button>
@@ -1341,14 +1353,14 @@ export function SettingsPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Skills & areas of expertise
                         </span>
                         {activeProfileDraft.skills.length > 0 && (
                           <button
                             type="button"
                             onClick={() => updateProfileField("skills", "")}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
                           </button>
@@ -1367,14 +1379,14 @@ export function SettingsPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Ongoing professional context
                         </span>
                         {activeProfileDraft.ongoingContext.length > 0 && (
                           <button
                             type="button"
                             onClick={() => updateProfileField("ongoingContext", "")}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
                           </button>
@@ -1393,14 +1405,14 @@ export function SettingsPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Custom profile notes
                         </span>
                         {activeProfileDraft.notes.length > 0 && (
                           <button
                             type="button"
                             onClick={() => updateProfileField("notes", "")}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
                           </button>
@@ -1421,8 +1433,8 @@ export function SettingsPanel({
                       <FieldMessage tone="error" message={profileValidationError} />
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3">
-                      <span className="text-[11.5px] text-ink-muted">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                      <span className="font-caption2 text-ink-muted">
                         {profileTotalChars.toLocaleString()} /{" "}
                         {PROFILE_TOTAL_MAX_CHARS.toLocaleString()} chars ·{" "}
                         {profileDirty ? "Unsaved changes" : "Saved locally"}
@@ -1456,7 +1468,7 @@ export function SettingsPanel({
 
             {section === "session-context" && (
               <SectionShell
-                title="Session Context"
+                title="Session context"
                 description="Temporary details for your current conversation only. Cleared automatically when you end or start a new session, or restart the app."
               >
                 <SettingGroup
@@ -1466,8 +1478,8 @@ export function SettingsPanel({
                       <Button
                         variant="ghost"
                         size="sm"
-                        className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
-                        onClick={() => clearSessionContext()}
+                        className="text-ink-muted hover:text-state-error"
+                        onClick={() => setClearSessionContextDialogOpen(true)}
                       >
                         <Trash2 size={12} strokeWidth={ICON_STROKE} />
                         <span>Clear session</span>
@@ -1475,7 +1487,7 @@ export function SettingsPanel({
                     ) : undefined
                   }
                 >
-                  <div className="space-y-3.5 py-3.5">
+                  <div className="space-y-3.5 py-2">
                     <Notice
                       tone="info"
                       compact
@@ -1483,14 +1495,14 @@ export function SettingsPanel({
                     />
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Session focus or agenda
                         </span>
                         {sessionContext.focus.length > 0 && (
                           <button
                             type="button"
                             onClick={() => setSessionContext({ focus: "" })}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="px-space-2 py-0.5 font-caption2 text-ink-muted hover:text-ink-primary rounded transition-colors"
                           >
                             Clear
                           </button>
@@ -1508,14 +1520,14 @@ export function SettingsPanel({
                     </div>
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-medium text-ink-primary">
+                        <span className="font-body-strong text-ink-primary">
                           Session-specific instructions
                         </span>
                         {sessionContext.instructions.length > 0 && (
                           <button
                             type="button"
                             onClick={() => setSessionContext({ instructions: "" })}
-                            className="text-[11px] text-ink-muted hover:text-ink-primary"
+                            className="px-space-2 py-0.5 font-caption2 text-ink-muted hover:text-ink-primary rounded transition-colors"
                           >
                             Clear
                           </button>
@@ -1538,8 +1550,8 @@ export function SettingsPanel({
 
             {section === "saved-context" && (
               <SectionShell
-                title="Saved Context Notes"
-                description="Reusable context snippets sent to the AI when permitted by your active conversation mode. Deduplicated against your Persistent Profile."
+                title="Saved context notes"
+                description="Reusable context snippets sent to the AI when permitted by your active conversation mode. Deduplicated against your persistent profile."
               >
                 <Disclosure
                   summary={
@@ -1552,7 +1564,7 @@ export function SettingsPanel({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-2 text-[11.5px] text-ink-muted hover:text-state-error"
+                            className="h-7 px-2 font-caption2 text-ink-muted hover:text-state-error"
                             onClick={(e) => {
                               e.preventDefault();
                               setClearContextDialogOpen(true);
@@ -1566,9 +1578,9 @@ export function SettingsPanel({
                     </div>
                   }
                   defaultOpen={filledContextCount > 0}
-                  className="rounded-xl border border-line-subtle bg-bg-surface"
+                  className="rounded-lg bg-bg-surface"
                 >
-                  <div className="space-y-3.5 border-t border-line-subtle px-4 py-3.5">
+                  <div className="space-y-3.5 border-t border-line-subtle px-4 py-2">
                     <Notice
                       tone="info"
                       compact
@@ -1770,6 +1782,36 @@ export function SettingsPanel({
           </>
         }
       />
+
+      {/* Confirmation dialog for clearing session context */}
+      <Dialog
+        open={clearSessionContextDialogOpen}
+        onClose={() => setClearSessionContextDialogOpen(false)}
+        title="Clear session context?"
+        description="This removes your session focus and session-specific instructions for the current conversation. Your persistent profile, saved context, and API keys stay intact."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setClearSessionContextDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                setClearSessionContextDialogOpen(false);
+                clearSessionContext();
+              }}
+            >
+              Clear session context
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }
@@ -1788,8 +1830,8 @@ function SectionShell({
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-ink-primary">{title}</h1>
-        <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{description}</p>
+        <h2 className="font-title2 text-ink-primary">{title}</h2>
+        <p className="mt-1 font-body text-ink-secondary">{description}</p>
       </header>
       <div className="space-y-6">{children}</div>
     </div>
@@ -1809,11 +1851,11 @@ function SettingGroup({
     <section>
       {(title || action) && (
         <div className="mb-2 flex items-center justify-between gap-2">
-          {title ? <h2 className="text-[12px] font-medium text-ink-muted">{title}</h2> : <span />}
+          {title ? <h2 className="font-caption1 text-ink-muted">{title}</h2> : <span />}
           {action}
         </div>
       )}
-      <div className="divide-y divide-line-subtle border-y border-line-subtle">{children}</div>
+      <div className="divide-y divide-line-subtle">{children}</div>
     </section>
   );
 }
@@ -1833,14 +1875,14 @@ function Field({
 }): JSX.Element {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[12.5px] font-medium text-ink-primary">{label}</span>
+      <span className="mb-1.5 block font-body-strong text-ink-primary">{label}</span>
       {children}
       {error ? (
         <FieldMessage tone="error" message={error} />
       ) : warning ? (
         <FieldMessage tone="warning" message={warning} />
       ) : (
-        hint && <span className="mt-1 block text-[11.5px] text-ink-muted">{hint}</span>
+        hint && <span className="mt-1 block font-caption2 text-ink-muted">{hint}</span>
       )}
     </label>
   );
@@ -1945,19 +1987,16 @@ function ToggleRow({
   checked: boolean;
   onChange: (v: boolean) => void;
 }): JSX.Element {
+  const descId = useId();
   return (
-    <div className="flex items-center justify-between gap-4 py-3.5">
-      <button
-        type="button"
-        onClick={() => onChange(!checked)}
-        className="flex-1 text-left focus:outline-none"
-      >
-        <div className="text-[13.5px] font-medium text-ink-primary">{label}</div>
+    <div className="flex items-center justify-between gap-4 py-2">
+      <label className="flex-1 cursor-pointer">
+        <div className="font-body-strong text-ink-primary">{label}</div>
         {description && (
-          <div className="mt-0.5 text-[12px] leading-snug text-ink-secondary">{description}</div>
+          <div id={descId} className="mt-0.5 font-caption1 leading-snug text-ink-secondary">{description}</div>
         )}
-      </button>
-      <Switch checked={checked} onChange={onChange} label={label} />
+      </label>
+      <Switch checked={checked} onChange={onChange} label={label} describedBy={description ? descId : undefined} />
     </div>
   );
 }
@@ -1983,9 +2022,9 @@ function RangeField({
 }): JSX.Element {
   return (
     <label className="block">
-      <div className="mb-1.5 flex items-center justify-between text-[12.5px]">
+      <div className="mb-1.5 flex items-center justify-between font-caption1">
         <span className="font-medium text-ink-primary">{label}</span>
-        <span className="font-mono text-[11.5px] tabular-nums text-ink-secondary">{valueText}</span>
+        <span className="font-mono tabular-nums text-ink-secondary">{valueText}</span>
       </div>
       <input
         type="range"
@@ -1996,7 +2035,7 @@ function RangeField({
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
       />
-      {hint && <span className="mt-1 block text-[11.5px] text-ink-muted">{hint}</span>}
+      {hint && <span className="mt-1 block font-caption2 text-ink-muted">{hint}</span>}
     </label>
   );
 }
@@ -2016,7 +2055,20 @@ function PrivacyStatusPill({
         : code === "native-requested-unverified"
           ? "accent"
           : "neutral";
-  return <StatusPill tone={tone}>{label}</StatusPill>;
+  const dotColor =
+    tone === "error"
+      ? "bg-state-error"
+      : tone === "warning"
+      ? "bg-state-warning"
+      : tone === "accent"
+      ? "bg-accent"
+      : "bg-ink-muted";
+  return (
+    <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} aria-hidden="true" />
+      {label}
+    </span>
+  );
 }
 
 function ShortcutRow({
@@ -2031,19 +2083,25 @@ function ShortcutRow({
   registered?: boolean;
 }): JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-4 py-3.5">
+    <div className="flex items-center justify-between gap-4 py-2">
       <div>
         <div className="flex items-center gap-2">
-          <span className="text-[13.5px] font-medium text-ink-primary">{label}</span>
+          <span className="font-body-strong text-ink-primary">{label}</span>
           {registered !== undefined && (
-            <StatusPill tone={registered ? "success" : "warning"}>
+            <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  registered ? "bg-state-success" : "bg-state-warning"
+                }`}
+                aria-hidden="true"
+              />
               {registered ? "Active" : "Unavailable"}
-            </StatusPill>
+            </span>
           )}
         </div>
-        <div className="mt-0.5 text-[12px] text-ink-secondary">{desc}</div>
+        <div className="mt-0.5 font-caption1 text-ink-secondary">{desc}</div>
       </div>
-      <Kbd>{keys}</Kbd>
+      <Kbd ariaLabel={keys}>{keys}</Kbd>
     </div>
   );
 }

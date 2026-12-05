@@ -12,7 +12,7 @@ import {
   CircleDashed,
   ICON_STROKE,
 } from "./icons";
-import { Button, FOCUS_RING, LevelMeter, Popover, Spinner } from "./ui";
+import { Button, LevelMeter, Popover, Spinner } from "./ui";
 
 interface Props {
   open: boolean;
@@ -241,7 +241,7 @@ export function SetupPopover({
       ariaLabel="Setup checklist"
       role="dialog"
     >
-      <div className="px-3.5 pb-2 pt-3 text-[12px] font-medium text-ink-muted">
+      <div className="px-3.5 pb-2 pt-3 font-caption1 font-medium text-ink-primary">
         Before you start
       </div>
 
@@ -249,15 +249,15 @@ export function SetupPopover({
       <div className="flex items-center gap-3 border-t border-line-subtle px-3.5 py-2.5">
         <RowStatusIcon status={ai.ready ? "ready" : "not-configured"} />
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-ink-primary">AI provider</div>
-          <div className="truncate text-[12px] text-ink-muted" title={aiSubtitle}>
+          <div className="font-caption1 font-medium text-ink-primary">AI provider</div>
+          <div className="truncate font-caption1 text-ink-secondary" title={aiSubtitle}>
             {aiSubtitle}
           </div>
         </div>
         <Button
           variant={ai.ready ? "ghost" : "secondary"}
           size="sm"
-          className="h-[26px] px-2.5 text-[12px]"
+          className="px-space-3 font-caption1"
           onClick={() => {
             onClose();
             onOpenSettings("ai");
@@ -272,10 +272,10 @@ export function SetupPopover({
         <div className="flex items-center gap-3">
           <RowStatusIcon status={micStatus} />
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-ink-primary">Microphone</div>
+            <div className="font-caption1 font-medium text-ink-primary">Microphone</div>
             <div
-              className={`truncate text-[12px] ${
-                micStatus === "needs-attention" ? "text-state-warning" : "text-ink-muted"
+              className={`truncate font-caption1 ${
+                micStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
               }`}
               title={micSubtitle}
             >
@@ -286,7 +286,7 @@ export function SetupPopover({
             variant={micStatus === "ready" && !testingMic ? "ghost" : "secondary"}
             size="sm"
             disabled={listening}
-            className="h-[26px] px-2.5 text-[12px]"
+            className="px-space-3 font-caption1"
             onClick={() => void toggleMicTest()}
           >
             {testingMic ? "Stop" : micStatus === "ready" ? "Retest" : "Test"}
@@ -304,10 +304,10 @@ export function SetupPopover({
         <div className="flex items-center gap-3">
           <RowStatusIcon status={sysStatus} />
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-ink-primary">Call audio</div>
+            <div className="font-caption1 font-medium text-ink-primary">Call audio</div>
             <div
-              className={`truncate text-[12px] ${
-                sysStatus === "needs-attention" ? "text-state-warning" : "text-ink-muted"
+              className={`truncate font-caption1 ${
+                sysStatus === "needs-attention" ? "text-state-warning" : "text-ink-secondary"
               }`}
               title={sysSubtitle}
             >
@@ -318,7 +318,7 @@ export function SetupPopover({
             variant={sysStatus === "ready" && !testingSystem ? "ghost" : "secondary"}
             size="sm"
             disabled={listening}
-            className="h-[26px] px-2.5 text-[12px]"
+            className="px-space-3 font-caption1"
             onClick={() => void toggleSystemTest()}
           >
             {testingSystem ? "Stop" : sysStatus === "ready" ? "Retest" : "Test"}
@@ -333,42 +333,45 @@ export function SetupPopover({
 
       {/* Quiet link to full audio device selection & voice sensitivity */}
       <div className="border-t border-line-subtle px-3.5 py-2">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full justify-between gap-2"
           onClick={() => {
             stopAllProbes();
             onClose();
             onOpenSettings("audio");
           }}
-          className={`flex w-full items-center justify-between rounded-md py-0.5 text-[12px] text-ink-muted transition-colors hover:text-ink-primary ${FOCUS_RING}`}
         >
           <span>Audio devices &amp; diagnostics</span>
           <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-        </button>
+        </Button>
         {onOpenOnboarding && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-1.5 w-full justify-between gap-2 text-accent-text hover:opacity-85"
             onClick={() => {
               onClose();
               onOpenOnboarding();
             }}
-            className={`mt-1.5 flex w-full items-center justify-between rounded-md py-0.5 text-[12px] text-accent-text transition-colors hover:opacity-85 ${FOCUS_RING}`}
           >
             <span>Open 3-step setup guide</span>
             <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-1.5 w-full justify-between gap-2"
           onClick={() => {
             onClose();
             window.keet.app.panicToggle();
           }}
-          className={`mt-1.5 flex w-full items-center justify-between rounded-md py-0.5 text-[12px] text-ink-muted transition-colors hover:text-ink-primary ${FOCUS_RING}`}
         >
-          <span>Hide all Eave windows (restore from tray)</span>
-          <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-        </button>
+          <span className="truncate">Hide all Eave windows (restore from tray)</span>
+          <ArrowRight size={13} strokeWidth={ICON_STROKE} aria-hidden="true" className="shrink-0" />
+        </Button>
       </div>
     </Popover>
   );

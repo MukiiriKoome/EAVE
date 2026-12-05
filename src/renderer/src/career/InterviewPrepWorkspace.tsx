@@ -1,17 +1,18 @@
 import { useState } from "react";
-import { composeMasterResumeMarkdown, createCareerId, type CareerProfile } from "@shared/career";
+import { composeMasterResumeMarkdown, createCareerId, isCareerProfile, type CareerProfileUnion } from "@shared/career";
+import { formatShortDate } from "./careerUiHelpers";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { ICON_STROKE, Sparkles } from "../components/icons";
+import { ICON_STROKE, Zap } from "../components/icons";
 import { Button, Card, Input, Textarea } from "../components/ui";
-import { formatShortDate, WorkflowOutputCard } from "./careerUiHelpers";
+import { WorkflowOutputCard } from "./careerUiHelpers";
 
 interface Props {
-  career: CareerProfile;
+  career: CareerProfileUnion;
   settings: RendererSettings;
-  onSaveCareer: (next: CareerProfile, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
   onLoadIntoSessionContext: (focus: string, instructions: string) => void;
   onOpenAiSettings: () => void;
   workflowState: {
@@ -41,6 +42,13 @@ export function InterviewPrepWorkspace({
   onOpenAiSettings,
   workflowState,
 }: Props): JSX.Element {
+  const isV1 = isCareerProfile(career);
+
+  // For v2, use cvDrafts instead of resumeVersions
+  const masterVersions = isV1
+    ? career.resumeVersions.filter((v) => v.kind === "master" && v.status !== "archived")
+    : career.cvDrafts.filter((v) => v.kind === "master" && v.status !== "archived");
+
   const [targetRole, setTargetRole] = useState(
     career.targetRoles[0] || career.identity.headline || "",
   );
@@ -49,8 +57,7 @@ export function InterviewPrepWorkspace({
   const [focusAreas, setFocusAreas] = useState("");
 
   const masterMd =
-    career.resumeVersions.find((v) => v.kind === "master" && v.status !== "archived")
-      ?.contentMarkdown || composeMasterResumeMarkdown(career);
+    masterVersions[0]?.contentMarkdown || (isV1 ? composeMasterResumeMarkdown(career) : "");
 
   const savedPreps = career.materials.filter((m) => m.kind === "interview-prep");
 
@@ -81,36 +88,40 @@ export function InterviewPrepWorkspace({
 
   return (
     <div className="space-y-4">
-      <Card className="p-4 space-y-3">
+      <Card variant="borderless" className="p-4 space-y-3">
         <div>
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Interview Preparation &amp; STAR Stories
           </h3>
-          <p className="text-[12px] text-ink-secondary">
+          <p className="font-caption1 text-ink-secondary">
             Build STAR stories strictly from your confirmed Career Profile experience and send talking points to Live Session Context when you are ready for your interview call.
           </p>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Input
+            label="Target role"
             value={targetRole}
             onChange={(e) => setTargetRole(e.target.value)}
-            placeholder="Target role (e.g. Staff Backend Engineer)"
+            placeholder="Staff Backend Engineer"
           />
           <Input
+            label="Company / Interview panel focus (optional)"
             value={company}
             onChange={(e) => setCompany(e.target.value)}
-            placeholder="Company / Interview panel focus"
+            placeholder="Stripe"
           />
         </div>
 
         <Input
+          label="Focus areas / competencies (optional)"
           value={focusAreas}
           onChange={(e) => setFocusAreas(e.target.value)}
-          placeholder="Competencies or rounds to emphasize (e.g. distributed systems, incident leadership, behavioural)…"
+          placeholder="Distributed systems, incident leadership, behavioural"
         />
 
         <Textarea
+          label="Job description (optional)"
           rows={4}
           value={jdText}
           onChange={(e) => setJdText(e.target.value)}
@@ -133,8 +144,8 @@ export function InterviewPrepWorkspace({
               })
             }
           >
-            <Sparkles size={13} strokeWidth={ICON_STROKE} />
-            <span>Generate STAR Stories &amp; Practice Questions</span>
+            <Zap size={13} strokeWidth={ICON_STROKE} />
+            <span>Generate STAR stories &amp; practice questions</span>
           </Button>
         </div>
       </Card>
@@ -164,28 +175,28 @@ export function InterviewPrepWorkspace({
                 });
               }}
             >
-              Load into Live Session Context
+              Load into live session context
             </Button>
             <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
-              Save Prep Pack
+              Save prep pack
             </Button>
           </>
         )}
       />
 
       {savedPreps.length > 0 && (
-        <Card className="p-4 space-y-2.5">
-          <h4 className="text-[13px] font-semibold text-ink-primary">
+        <Card variant="borderless" className="p-4 space-y-2.5">
+          <h4 className="font-body-strong font-semibold text-ink-primary">
             Saved Interview Prep Packs ({savedPreps.length})
           </h4>
           {savedPreps.map((prep) => (
             <div
               key={prep.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1"
             >
               <div>
                 <div className="font-medium text-ink-primary">{prep.title}</div>
-                <div className="text-[11px] text-ink-muted">
+                <div className="font-caption2 text-ink-muted">
                   Saved {formatShortDate(prep.createdAt)}
                 </div>
               </div>
@@ -202,7 +213,7 @@ export function InterviewPrepWorkspace({
                   });
                 }}
               >
-                Activate for Session
+                Activate for session
               </Button>
             </div>
           ))}

@@ -246,7 +246,7 @@ export type LlmErrorCategory =
   | "cancelled"
   | "unknown";
 
-export type ContextWindowSource = "verified" | "estimated-fallback";
+export type ContextWindowSource = "verified" | "documented-default" | "estimated-fallback";
 
 export type TokenCountMethod = "heuristic-estimate" | "exact";
 
@@ -327,7 +327,7 @@ export type RequestMetricStatus = "success" | "failure" | "timeout" | "cancelled
 
 export interface RequestMetricRecord {
   id: string;
-  kind: "live" | "benchmark";
+  kind: "live" | "career" | "summary" | "benchmark";
   provider: LlmProviderId;
   model: string;
   dispatchedAt: number;
@@ -363,6 +363,10 @@ export interface RequestMetricRecord {
   profileIncluded?: boolean;
   estimatedProfileTokens?: number | null;
   profileReducedOrOmitted?: boolean;
+  careerPresent?: boolean;
+  careerIncluded?: boolean;
+  estimatedCareerTokens?: number | null;
+  careerReducedOrOmitted?: boolean;
   summaryPresent?: boolean;
   summaryIncluded?: boolean;
   summaryCoveredTurns?: number;
@@ -480,6 +484,15 @@ export type ConversationRole = "user" | "other" | "assistant";
 export type InputSource = "live" | "manual";
 
 export type LlmRequestAction = "answer" | "shorter" | "regenerate";
+
+export interface AnswerDraft {
+  id: string;
+  action: LlmRequestAction;
+  text: string;
+  providerLabel?: string;
+  durationMs?: number | null;
+  createdAt: number;
+}
 
 export type SessionLifecycleState =
   | "idle"
@@ -665,9 +678,14 @@ export interface SttTranscribeRequest {
   language: string;
   /** 16-bit PCM WAV bytes. */
   wav: ArrayBuffer;
+  /** Optional request identifier enabling main-process cancellation. */
+  requestId?: string;
+  /** Optional session generation counter rejecting stale/post-end completions. */
+  sessionGeneration?: number;
 }
 
 export interface SttTranscribeResult {
   text: string;
   error?: string;
+  cancelled?: boolean;
 }

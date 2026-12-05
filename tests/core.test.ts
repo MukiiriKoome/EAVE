@@ -114,11 +114,22 @@ import {
 } from "../src/shared/privacyStatus";
 import { validateBenchmarkRequest } from "../src/shared/ipcValidation";
 import {
+  createEmptyCareerProfile,
+  createProvenance,
+  normalizeCareerProfile,
+} from "../src/shared/career";
+import { selectConversationHistoryWindow } from "../src/shared/history";
+import {
   filterFireworksTextModels,
   filterGroqTextModels,
   formatModelDisplayName,
+  getDocumentedModelContextSpec,
+  getProviderCapabilities,
+  isLlmProviderConfigured,
   LLM_PROVIDER_ORDER,
+  PROVIDER_CATALOG,
   resolveConnectionTestTarget,
+  resolveProviderOutputLimitParam,
 } from "../src/shared/providers";
 import {
   createInMemoryHealthTracker,
@@ -5247,4 +5258,564 @@ test("Phase 7 security & privacy boundaries: overlay stripping, forged IPC paylo
   lateCallbacks.onToken("Stale post-shutdown token");
   lateCallbacks.onDone();
   assert.equal(useStore.getState().answer, "");
+});
+
+test("Tier 1 Phase A: budget protects rolling summary from Career and Session context on tight windows & tracks Career telemetry", () => {
+  const approvedProv = createProvenance({
+    sourceType: "manual",
+    sourceLabel: "Confirmed",
+    verification: "user-confirmed",
+    includeInAiContext: true,
+  });
+
+  const careerProfile = normalizeCareerProfile({
+    ...createEmptyCareerProfile(),
+    identity: {
+      ...createEmptyCareerProfile().identity,
+      headline: "Principal Distributed Systems Engineer specializing in high-throughput clearing",
+    },
+    skills: Array.from({ length: 12 }, (_, idx) => ({
+      id: `sk-${idx}`,
+      name: `DistributedSkill-${idx}`,
+      category: "Core",
+      proficiency: "core" as const,
+      evidence: "Scaled Kafka, PostgreSQL, Redis, Raft consensus across 40+ services. ".repeat(3),
+      provenance: approvedProv,
+    })),
+    achievements: Array.from({ length: 8 }, (_, idx) => ({
+      id: `ach-${idx}`,
+      title: `Migration Milestone ${idx}`,
+      impact: "Reduced tail P99 latency across payment rails by 68% with zero downtime. ".repeat(3),
+      provenance: approvedProv,
+    })),
+    verifiedMetrics: Array.from({ length: 6 }, (_, idx) => ({
+      id: `met-${idx}`,
+      label: `Throughput ${idx}`,
+      value: `${100 + idx}k RPS sustained under regional failover`,
+      provenance: approvedProv,
+    })),
+    contextSettings: {
+      enabled: true,
+      maxContextTokens: 1600,
+      allowedModes: {
+        interview: true,
+        meeting: true,
+        sales: true,
+        coding: true,
+        lecture: false,
+        custom: true,
+      },
+    },
+  });
+
+  const rollingSummary = validateRollingSummary({
+    schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+    sessionId: "sess-a1",
+    sessionGeneration: 1,
+    summaryVersion: 2,
+    sections: {
+      objective: "Walk through zero-downtime payment ledger sharding architecture",
+      establishedFacts: ["Other speaker: Asked about multi-region failover SLA under partition"],
+      decisions: [],
+      openQuestions: ["How do idempotency keys survive partial shard split?"],
+      constraints: ["Sub-150ms P99 write latency required"],
+      importantEntities: ["LedgerShardV2", "IdempotencyStore"],
+      nextSteps: [],
+    },
+    coveredTurnCount: 10,
+    lastSummarizedTurnSeq: 10,
+    updatedAt: Date.now(),
+    status: "updated",
+  })!;
+
+  // 1. Even with empty UserProfile + large CareerProfile + large SessionContext, summary:rolling is protected on tight 2048 window
+  const s1 = makeSettings("interview");
+  s1.profile = createEmptyProfile();
+  s1.context.role = "";
+  s1.context.resume = "";
+  s1.context.jobDescription = "";
+  s1.context.extraContext = "";
+
+  const builtNoProfile = buildConversationWithSegments(
+    s1,
+    {
+      requestId: "pA-career-summary",
+      sessionId: "sess-a1",
+      sessionGeneration: 1,
+      history: [
+        { seq: 11, role: "other", source: "live", text: "What happens if the primary shard stalls?" },
+        { seq: 12, role: "assistant", text: "We fence the lease and fail over within 8 seconds." },
+      ],
+      focus: "How do idempotency keys avoid double charging during shard split?",
+      focusRole: "other",
+      focusSource: "live",
+      sessionContext: {
+        focus: "High-throughput clearing architecture interview ".repeat(35),
+        instructions: "Give concise concrete distributed systems answers ".repeat(20),
+      },
+      rollingSummary,
+    },
+    { careerProfile },
+  );
+
+  const tightBudget = budgetConversation({
+    provider: "ollama",
+    model: "llama3.1",
+    fallbackContextWindow: 2_048,
+    desiredOutputTokens: 320,
+    conversation: builtNoProfile.conversation,
+    systemEssential: builtNoProfile.systemSegments.essential,
+    systemContextBlocks: builtNoProfile.systemSegments.contextBlocks,
+  });
+
+  assert.equal(tightBudget.ok, true);
+  if (tightBudget.ok) {
+    assert.equal(tightBudget.summaryIncluded, true, "rolling summary must not be starved by Session/Career context");
+    assert.ok(tightBudget.estimatedSummaryTokens > 0);
+    assert.ok(tightBudget.conversation.system.includes("zero-downtime payment ledger sharding"));
+    assert.equal(tightBudget.careerReducedOrOmitted, true);
+  }
+
+  // 2. When NO summary is pending, Career + Profile use full available slack without blind reservation
+  const builtWithoutSummary = buildConversationWithSegments(
+    s1,
+    {
+      requestId: "pA-no-summary",
+      sessionId: "sess-a1",
+      sessionGeneration: 1,
+      history: [{ seq: 1, role: "other", source: "live", text: "Walk me through Kafka backpressure." }],
+      focus: "How do you tune consumer lag?",
+      focusRole: "other",
+      focusSource: "live",
+    },
+    { careerProfile },
+  );
+  const openBudget = budgetConversation({
+    provider: "openai",
+    model: "gpt-4o-mini",
+    modelInfo: { id: "gpt-4o-mini", displayName: "gpt-4o-mini", supportsStreaming: true, contextWindow: 8_192 },
+    conversation: builtWithoutSummary.conversation,
+    systemEssential: builtWithoutSummary.systemSegments.essential,
+    systemContextBlocks: builtWithoutSummary.systemSegments.contextBlocks,
+  });
+  assert.equal(openBudget.ok, true);
+  if (openBudget.ok) {
+    assert.equal(openBudget.summaryIncluded, false);
+    assert.equal(openBudget.careerIncluded, true);
+    assert.ok((openBudget.estimatedCareerTokens ?? 0) > 100);
+    assert.equal(openBudget.careerReducedOrOmitted, false);
+  }
+
+  // 3. Diagnostics sanitizer retains content-free Career budget metadata
+  const sanitized = sanitizeRequestMetric({
+    id: "m-career",
+    kind: "live",
+    provider: "openai",
+    model: "gpt-4o-mini",
+    dispatchedAt: Date.now(),
+    connectionSetupMs: null,
+    timeToFirstByteMs: 50,
+    timeToFirstTokenMs: 90,
+    generationDurationMs: 200,
+    totalDurationMs: 250,
+    inputTokens: 1200,
+    outputTokens: 100,
+    tokensPerSecond: 500,
+    status: "success",
+    errorCategory: null,
+    errorMessage: null,
+    contextWindowSource: "documented-default",
+    careerPresent: true,
+    careerIncluded: true,
+    estimatedCareerTokens: 412,
+    careerReducedOrOmitted: false,
+  });
+  assert.equal(sanitized.careerPresent, true);
+  assert.equal(sanitized.careerIncluded, true);
+  assert.equal(sanitized.estimatedCareerTokens, 412);
+  assert.equal(sanitized.careerReducedOrOmitted, false);
+  assert.equal(sanitized.contextWindowSource, "documented-default");
+});
+
+test("Tier 1 Phase B: preserves opening objective across long conversations, summary failure/cooldown, and >40 turns without duplication", async () => {
+  // 1. Long 20-turn unsummarized history keeps substantive opening goal + newest 13 turns with attribution
+  const longTurns = Array.from({ length: 20 }, (_, i) => ({
+    seq: i + 1,
+    role: (i % 2 === 0 ? "other" : "assistant") as "other" | "assistant",
+    source: i % 2 === 0 ? ("live" as const) : undefined,
+    text:
+      i === 0
+        ? "Design a multi-region distributed rate limiter supporting sliding windows."
+        : `Follow-up ${i + 1}: detail metric check and latency question.`,
+  }));
+  const settings = makeSettings("coding");
+  const builtLong = buildConversationWithSegments(settings, {
+    requestId: "pB-long",
+    history: longTurns,
+    focus: "Now write the Redis Lua script atomic check.",
+    focusRole: "user",
+    focusSource: "manual",
+  });
+  assert.equal(builtLong.preserveOpeningTurn, true);
+  assert.equal(builtLong.conversation.messages[0].content, "Other speaker: Design a multi-region distributed rate limiter supporting sliding windows.");
+  assert.equal(
+    builtLong.conversation.messages.filter((m) => m.content.includes("Design a multi-region distributed rate limiter")).length,
+    1,
+    "opening objective must never be duplicated",
+  );
+  assert.ok(builtLong.conversation.messages.some((m) => m.content.includes("Follow-up 20:")));
+
+  // 2. Tight budget with preserved opening anchor prioritizes recent turns while retaining compact opening objective
+  const tightLong = budgetConversation({
+    provider: "ollama",
+    model: "llama3.1",
+    fallbackContextWindow: 1_536,
+    desiredOutputTokens: 320,
+    conversation: builtLong.conversation,
+    systemEssential: builtLong.systemSegments.essential,
+    systemContextBlocks: builtLong.systemSegments.contextBlocks,
+    preserveOpeningTurn: builtLong.preserveOpeningTurn,
+  });
+  assert.equal(tightLong.ok, true);
+  if (tightLong.ok) {
+    assert.ok(tightLong.conversation.messages.some((m) => m.content.includes("Design a multi-region distributed rate limiter")));
+    assert.ok(tightLong.conversation.messages.some((m) => m.content.includes("Follow-up 20:")));
+    assert.equal(
+      tightLong.conversation.messages[tightLong.conversation.messages.length - 1].content,
+      "Now write the Redis Lua script atomic check.",
+    );
+  }
+
+  // 3. Trivial greeting opener is skipped in favor of substantive goal; covered rolling summary suppresses duplicate anchor
+  const greetingPlusSubstantive = [
+    { seq: 1, role: "other" as const, source: "live" as const, text: "Hello everyone!" },
+    { seq: 2, role: "other" as const, source: "live" as const, text: "Design an idempotent webhook delivery pipeline." },
+    ...Array.from({ length: 18 }, (_, idx) => ({
+      seq: idx + 3,
+      role: (idx % 2 === 0 ? "assistant" : "other") as "assistant" | "other",
+      source: idx % 2 === 0 ? undefined : ("live" as const),
+      text: `Step ${idx + 3}: handle retry backoff and dead letter queue.`,
+    })),
+  ];
+  const skippedGreeting = selectConversationHistoryWindow(greetingPlusSubstantive, {
+    focusText: "What metrics should we alert on?",
+    focusRole: "user",
+    explicitFocusRole: true,
+    isRefinement: false,
+    previousAnswer: "",
+  });
+  assert.equal(skippedGreeting.preservedOpeningAnchor, true);
+  assert.equal(skippedGreeting.turns[0].seq, 2);
+  assert.equal(skippedGreeting.turns.some((t) => t.seq === 1), false);
+
+  const coveredBySummary = selectConversationHistoryWindow(greetingPlusSubstantive, {
+    focusText: "What metrics should we alert on?",
+    focusRole: "user",
+    explicitFocusRole: true,
+    isRefinement: false,
+    previousAnswer: "",
+    hasCoveredObjectiveSummary: true,
+    summarizedUpToSeq: 6,
+  });
+  assert.equal(coveredBySummary.preservedOpeningAnchor, false);
+  assert.equal(coveredBySummary.turns.some((t) => t.seq === 2), false);
+
+  // 4. Explicit topic pivot retires old opening turn so irrelevant context is not injected
+  const pivoted = selectConversationHistoryWindow(longTurns, {
+    focusText: "New topic: how does PostgreSQL MVCC vacuum work?",
+    focusRole: "user",
+    explicitFocusRole: true,
+    isRefinement: false,
+    previousAnswer: "",
+  });
+  assert.equal(pivoted.preservedOpeningAnchor, false);
+
+  // 5. Pipeline exceeding MAX_PIPELINE_HISTORY (40) during summary failure cooldown retains initial goal turn in request history
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+  const pipeSettings = makeRendererSettings("coding");
+  pipeSettings.llm.provider = "openai";
+  pipeSettings.llm.model = "gpt-4o-mini";
+  pipeSettings.apiKeyStatus.openai = { configured: true, hint: "...1111" };
+  useStore.getState().setSettings(pipeSettings);
+
+  let audioCb!: AudioEngineOptions;
+  let uttIndex = 0;
+  const capturedReqs: LlmRequest[] = [];
+  const p = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onTranscript: (e) => useStore.getState().addTranscript(e),
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onAnswerStart: (m) => useStore.getState().startAnswer(m),
+      onAnswerDelta: (d, g) => useStore.getState().appendAnswer(d, g),
+      onAnswerDone: (m) => useStore.getState().endAnswer(m.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        audioCb = opts;
+        return { start: async () => undefined, stop: () => undefined };
+      },
+      transcribeUtterance: async () => {
+        uttIndex += 1;
+        return uttIndex === 1
+          ? "Original problem: implement a lock-free ring buffer in Rust."
+          : `Subsequent turn ${uttIndex} discussing memory barriers.`;
+      },
+      summarizeConversation: async () => ({
+        ok: false,
+        status: "unavailable",
+        durationMs: 10,
+        errorCategory: "network",
+      }),
+      requestAnswer: (req, cb) => {
+        capturedReqs.push(req);
+        cb.onToken("Done.");
+        cb.onDone();
+        return () => undefined;
+      },
+    },
+  );
+
+  assert.equal(await p.startSession({ withAudio: true }), true);
+  for (let i = 0; i < 45; i++) {
+    audioCb.onUtterance("them", new Float32Array([0.2, 0.3]));
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  assert.equal(p.getRollingSummaryStatus(), "unavailable");
+  assert.equal(p.askManual("How should Acquire/Release ordering apply here?"), true);
+  const lastReq = capturedReqs[capturedReqs.length - 1];
+  assert.ok(lastReq);
+  assert.equal(lastReq.history[0].text, "Original problem: implement a lock-free ring buffer in Rust.");
+  assert.ok(lastReq.history.length <= 14);
+  p.endSession("end-session");
+});
+
+test("Tier 1 Phase C: declarative provider capabilities and documented-default vs estimated-fallback distinction", () => {
+  for (const provider of LLM_PROVIDER_ORDER) {
+    const cap = getProviderCapabilities(provider);
+    const meta = PROVIDER_CATALOG[provider];
+    assert.equal(cap.supportsStreaming, meta.supportsStreaming);
+    assert.equal(cap.supportsModelDiscovery, meta.supportsModelDiscovery);
+    assert.equal(cap.supportsStreamUsage, meta.supportsStreamUsage);
+    assert.equal(cap.supportsCancellation, true);
+    assert.ok(cap.defaultFallbackContextWindow >= 4_096);
+  }
+
+  assert.equal(getProviderCapabilities("anthropic").requiresStrictAlternation, true);
+  assert.equal(getProviderCapabilities("gemini").requiresStrictAlternation, true);
+  assert.equal(getProviderCapabilities("openai").requiresStrictAlternation, false);
+  assert.equal(resolveProviderOutputLimitParam("openai", "o4-mini"), "max_completion_tokens");
+  assert.equal(resolveProviderOutputLimitParam("openai", "gpt-4o-mini"), "max_tokens");
+  assert.equal(resolveProviderOutputLimitParam("gemini", "gemini-2.5-flash"), "maxOutputTokens");
+
+  // Documented built-in defaults are distinguished cleanly from live verified discovery and conservative fallback
+  assert.deepEqual(resolveModelContextWindow("anthropic", null, undefined, "claude-sonnet-4-5-20250929"), {
+    tokens: 200_000,
+    source: "documented-default",
+    maxOutputTokens: null,
+  });
+  assert.deepEqual(resolveModelContextWindow("gemini", null, undefined, "gemini-2.5-flash"), {
+    tokens: 1_048_576,
+    source: "documented-default",
+    maxOutputTokens: 65_536,
+  });
+  // Unverified custom endpoints and Ollama never invent model sizes
+  assert.equal(getDocumentedModelContextSpec("ollama", "llama3.1"), null);
+  assert.equal(getDocumentedModelContextSpec("openai-compatible", "custom/model-x"), null);
+  assert.deepEqual(resolveModelContextWindow("openai-compatible", null, undefined, "custom/model-x"), {
+    tokens: 8_192,
+    source: "estimated-fallback",
+    maxOutputTokens: null,
+  });
+  assert.equal(
+    isLlmProviderConfigured("ollama", {
+      endpoints: { ollamaBaseUrl: "http://localhost:11434", openaiCompatibleBaseUrl: "" },
+    }),
+    true,
+  );
+  assert.equal(
+    isLlmProviderConfigured("openai-compatible", {
+      endpoints: { ollamaBaseUrl: "", openaiCompatibleBaseUrl: "" },
+    }),
+    false,
+  );
+});
+
+test("Tier 1 Phase D & Pause-boundary summary: preserves answer draft lineage cleanly and summarizes on pause", async () => {
+  useStore.setState({
+    sessionId: null,
+    sessionGeneration: 0,
+    sessionState: "idle",
+    sessionContext: createEmptySessionContext(),
+    rollingSummary: null,
+    rollingSummaryStatus: "idle",
+  });
+  useStore.getState().clearConversation();
+  const s = makeRendererSettings("interview");
+  s.llm.provider = "openai";
+  s.llm.model = "gpt-4o-mini";
+  s.behavior.autoAnswer = false;
+  s.apiKeyStatus.openai = { configured: true, hint: "...5555" };
+  useStore.getState().setSettings(s);
+
+  let audioCb!: AudioEngineOptions;
+  let uttSeq = 0;
+  let summaryTriggered = 0;
+  let answerReplyIdx = 0;
+  const replies = [
+    "Initial detailed answer about consensus safety.",
+    "Short 20-second consensus answer.",
+    "Alternative fresh angle covering Raft leader leases.",
+    "Answer for the second question.",
+  ];
+
+  const pipeline = new Pipeline(
+    {
+      getSettings: () => useStore.getState().settings!,
+      getSessionContext: () => useStore.getState().sessionContext,
+      onTranscript: (e) => useStore.getState().addTranscript(e),
+      onStatus: () => undefined,
+      onError: () => undefined,
+      onSessionChange: (snap) => useStore.getState().syncSession(snap),
+      onSummaryChange: (summary, status) => useStore.getState().setRollingSummary(summary, status),
+      onAnswerStart: (m) => useStore.getState().startAnswer(m),
+      onAnswerDelta: (d, g) => useStore.getState().appendAnswer(d, g),
+      onAnswerDone: (m) => useStore.getState().endAnswer(m.sessionGeneration),
+    },
+    {
+      warmupLocalWhisper: async () => undefined,
+      createAudioEngine: (opts) => {
+        audioCb = opts;
+        return { start: async () => undefined, stop: () => undefined };
+      },
+      transcribeUtterance: async () => `Paused check remark ${++uttSeq}`,
+      summarizeConversation: async (req) => {
+        summaryTriggered += 1;
+        return {
+          ok: true,
+          status: "updated",
+          durationMs: 12,
+          estimatedTokens: 30,
+          summary: {
+            schemaVersion: ROLLING_SUMMARY_SCHEMA_VERSION,
+            sessionId: req.sessionId,
+            sessionGeneration: req.sessionGeneration,
+            summaryVersion: req.summaryVersion,
+            sections: {
+              objective: "Pause summary test",
+              establishedFacts: ["Captured before pause"],
+              decisions: [],
+              openQuestions: [],
+              constraints: [],
+              importantEntities: [],
+              nextSteps: [],
+            },
+            coveredTurnCount: req.turnsToSummarize.length,
+            lastSummarizedTurnSeq: req.toTurnSeq,
+            updatedAt: Date.now(),
+            status: "updated",
+          },
+        };
+      },
+      requestAnswer: (_req, cb) => {
+        const text = replies[answerReplyIdx++] ?? "Fallback";
+        cb.onToken(text);
+        cb.onDone();
+        return () => undefined;
+      },
+    },
+  );
+
+  assert.equal(await pipeline.startSession({ withAudio: true }), true);
+  assert.equal(pipeline.askManual("Explain consensus safety in Raft."), true);
+  assert.equal(useStore.getState().answer, "Initial detailed answer about consensus safety.");
+
+  // Refine with Shorter and Regenerate: latest stays accessible on store.answer & pipeline.history doesn't duplicate assistant turns
+  assert.equal(
+    pipeline.answer("Explain consensus safety in Raft.", {
+      shorter: true,
+      action: "shorter",
+      focusRole: "user",
+      focusSource: "manual",
+    }),
+    true,
+  );
+  assert.equal(useStore.getState().answer, "Short 20-second consensus answer.");
+  assert.equal(useStore.getState().previousAnswers.length, 0);
+
+  assert.equal(
+    pipeline.answer("Explain consensus safety in Raft.", {
+      regenerate: true,
+      action: "regenerate",
+      focusRole: "user",
+      focusSource: "manual",
+    }),
+    true,
+  );
+  assert.equal(useStore.getState().answer, "Alternative fresh angle covering Raft leader leases.");
+
+  const storeDrafts = useStore.getState().activeAnswerDrafts;
+  assert.equal(storeDrafts.length, 3);
+  assert.deepEqual(
+    storeDrafts.map((d) => d.action),
+    ["answer", "shorter", "regenerate"],
+  );
+  const pipelineDrafts = pipeline.getAnswerDrafts();
+  assert.equal(pipelineDrafts.length, 3);
+  assert.equal(
+    pipeline.getHistory().filter((t) => t.role === "assistant").length,
+    1,
+    "prompt history keeps only one authoritative assistant turn per Q&A",
+  );
+
+  // Asking a second question archives Q1 into previousAnswers along with its 3 drafts, keeping overlay shape simple
+  assert.equal(pipeline.askManual("How do read indexes work?"), true);
+  const prev = useStore.getState().previousAnswers;
+  assert.equal(prev.length, 1);
+  assert.equal(prev[0].question, "Explain consensus safety in Raft.");
+  assert.equal(prev[0].text, "Alternative fresh angle covering Raft leader leases.");
+  assert.equal(prev[0].drafts?.length, 3);
+
+  // Overlay sync payload remains minimal even when archived entries hold draft lineage
+  const overlayOk = validateOverlaySyncPayload({
+    listening: true,
+    transcribing: false,
+    status: "Ready",
+    error: null,
+    lastQuestion: prev[0].question,
+    answer: prev[0].text,
+    answering: false,
+    provider: "openai",
+    persona: "interview",
+    previousAnswers: [{ id: prev[0].id, question: prev[0].question, answer: prev[0].text, createdAt: prev[0].createdAt }],
+  });
+  assert.ok(overlayOk);
+
+  // Accumulate enough turns with autoAnswer=false, then pauseListening() triggers rolling summary at pause boundary
+  for (let i = 0; i < 8; i++) {
+    audioCb.onUtterance(i % 2 === 0 ? "them" : "you", new Float32Array([0.1, 0.2]));
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  assert.equal(summaryTriggered, 0);
+  pipeline.pauseListening();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(summaryTriggered, 1);
+  assert.equal(pipeline.getRollingSummaryStatus(), "updated");
+
+  pipeline.endSession("end-session");
+  assert.equal(pipeline.getAnswerDrafts().length, 0);
+  assert.equal(useStore.getState().activeAnswerDrafts.length, 0);
 });

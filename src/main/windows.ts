@@ -4,7 +4,11 @@ import { pathToFileURL } from "node:url";
 import { APP_NAME } from "@shared/branding";
 import { sanitizeErrorText } from "@shared/feedback";
 import { IPC, type AppWindowEvent } from "@shared/ipc";
-import { isAllowedAppNavigationUrl, isAllowedExternalUrl } from "@shared/ipcValidation";
+import {
+  isAllowedAppNavigationUrl,
+  isAllowedExternalUrl,
+  MAX_OVERLAY_DRAG_STEP_PX,
+} from "@shared/ipcValidation";
 import {
   clampOverlayBounds,
   clampWindowBounds,
@@ -12,6 +16,7 @@ import {
   OVERLAY_DEFAULT_WIDTH,
   OVERLAY_MIN_HEIGHT,
   OVERLAY_MIN_WIDTH,
+  type Rect,
 } from "@shared/overlayBounds";
 import {
   computePrivacyRuntimeStatus,
@@ -21,6 +26,7 @@ import {
 } from "@shared/privacyStatus";
 import type { PrivacyRuntimeStatus, ShortcutRegistrationStatus } from "@shared/types";
 import { getAppIconPath } from "./appIcon";
+import { createDebouncedBoundsSaver } from "./overlayBoundsPersistence";
 import { getPlatformInfo } from "./platform";
 import { safeSendToWebContents } from "./safeIpc";
 import { getSettings, saveSettings } from "./settings";
@@ -37,6 +43,56 @@ let dragAnchor: { dx: number; dy: number; width: number; height: number } | null
 let overlayProtectionError: string | null = null;
 let controlProtectionError: string | null = null;
 let shortcutStatuses: ShortcutRegistrationStatus[] = [];
+let pendingOverlayBounds: Rect | null = null;
+
+function writeOverlayBounds(bounds: Rect): void {
+  try {
+    saveSettings({
+      overlay: {
+        bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      },
+    });
+  } catch (err) {
+    console.warn("Failed to persist overlay bounds:", err);
+  }
+}
+
+const overlayBoundsSaver = createDebouncedBoundsSaver(() => {
+  let target = pendingOverlayBounds;
+  pendingOverlayBounds = null;
+  if (!target && overlayWindow && !overlayWindow.isDestroyed()) {
+    try {
+      target = overlayWindow.getBounds();
+    } catch {
+      target = null;
+    }
+  }
+  if (!target) return;
+  writeOverlayBounds(target);
+});
+
+/** Flushes any pending debounced overlay bounds write (e.g. on close or app shutdown). */
+export function flushOverlayBoundsPersistence(): void {
+  if (
+    overlayBoundsSaver.hasPending() &&
+    !pendingOverlayBounds &&
+    overlayWindow &&
+    !overlayWindow.isDestroyed()
+  ) {
+    try {
+      pendingOverlayBounds = overlayWindow.getBounds();
+    } catch {
+      // Ignore if window is already tearing down.
+    }
+  }
+  overlayBoundsSaver.flush();
+}
+
+/** Cancels any pending debounced overlay bounds write without saving (e.g. on settings reset). */
+export function cancelOverlayBoundsPersistence(): void {
+  pendingOverlayBounds = null;
+  overlayBoundsSaver.cancel();
+}
 
 const preload = join(__dirname, "../preload/index.js");
 const isDev = !!process.env.ELECTRON_RENDERER_URL;
@@ -287,15 +343,12 @@ export function createControlWindow(): BrowserWindow {
   return controlWindow;
 }
 
-function persistOverlayBounds(): void {
+function persistOverlayBoundsImmediate(): void {
+  overlayBoundsSaver.cancel();
+  pendingOverlayBounds = null;
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   try {
-    const b = overlayWindow.getBounds();
-    saveSettings({
-      overlay: {
-        bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
-      },
-    });
+    writeOverlayBounds(overlayWindow.getBounds());
   } catch (err) {
     console.warn("Failed to persist overlay bounds:", err);
   }
@@ -384,13 +437,14 @@ export function createOverlayWindow(): BrowserWindow {
     reapplyOverlayProtection();
     clampCurrentOverlayToDisplays();
   };
-  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const onResized = (): void => {
-    if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      resizeTimer = null;
-      persistOverlayBounds();
-    }, 250);
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    try {
+      pendingOverlayBounds = overlayWindow.getBounds();
+      overlayBoundsSaver.schedule();
+    } catch {
+      // Ignore if window is closing concurrently.
+    }
   };
 
   overlayWindow.on("ready-to-show", reapplyOverlayProtection);
@@ -411,8 +465,12 @@ export function createOverlayWindow(): BrowserWindow {
   screen.on("display-removed", onDisplayChanged);
   screen.on("display-added", onDisplayChanged);
 
+  overlayWindow.on("close", () => {
+    flushOverlayBoundsPersistence();
+  });
+
   overlayWindow.on("closed", () => {
-    if (resizeTimer) clearTimeout(resizeTimer);
+    flushOverlayBoundsPersistence();
     screen.removeListener("display-metrics-changed", onDisplayChanged);
     screen.removeListener("display-removed", onDisplayChanged);
     screen.removeListener("display-added", onDisplayChanged);
@@ -512,7 +570,42 @@ export function moveOverlayDrag(): void {
 export function endOverlayDrag(): void {
   if (!dragAnchor) return;
   dragAnchor = null;
-  persistOverlayBounds();
+  persistOverlayBoundsImmediate();
+}
+
+export function moveOverlayBy(dx: number, dy: number): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  const clampedDx = Math.max(
+    -MAX_OVERLAY_DRAG_STEP_PX,
+    Math.min(MAX_OVERLAY_DRAG_STEP_PX, Math.round(dx)),
+  );
+  const clampedDy = Math.max(
+    -MAX_OVERLAY_DRAG_STEP_PX,
+    Math.min(MAX_OVERLAY_DRAG_STEP_PX, Math.round(dy)),
+  );
+  if (clampedDx === 0 && clampedDy === 0) return;
+
+  const bounds = overlayWindow.getBounds();
+  const next = clampOverlayBounds(
+    {
+      x: bounds.x + clampedDx,
+      y: bounds.y + clampedDy,
+      width: bounds.width,
+      height: bounds.height,
+    },
+    getDisplayWorkAreas(),
+  );
+  overlayWindow.setBounds(next);
+  let settled = next;
+  try {
+    const actual = overlayWindow.getBounds();
+    settled = { x: actual.x, y: actual.y, width: actual.width, height: actual.height };
+  } catch {
+    // Fall back to target bounds if unavailable.
+  }
+  pendingOverlayBounds = settled;
+  overlayBoundsSaver.schedule();
 }
 
 export function applyHideFromDock(hidden: boolean): void {

@@ -1,4 +1,5 @@
-import type { CareerProfile, CareerVerificationState } from "./career";
+import { isCareerProfile } from "./career";
+import type { CareerProfileUnion, CareerVerificationState } from "./career";
 import type { PersonaId, SessionContext } from "./types";
 
 export interface CareerContextBlockOutput {
@@ -49,7 +50,7 @@ function formatVerificationTag(verification: CareerVerificationState): string {
  * and NEVER includes unapproved `ai-suggested` entries.
  */
 export function selectCareerContextBlocks(params: {
-  careerProfile?: CareerProfile | null;
+  careerProfile?: CareerProfileUnion | null;
   mode: PersonaId;
   focusText?: string;
   historyText?: string;
@@ -132,14 +133,17 @@ export function selectCareerContextBlocks(params: {
     });
   }
 
-  for (const ach of careerProfile.achievements) {
-    if (!isApprovedForContext(ach.provenance)) continue;
-    const text = `${ach.title ? `${ach.title}: ` : ""}${ach.impact}${ach.isEstimate || ach.provenance.verification === "user-estimate" ? " [User estimate]" : ""}`;
-    candidates.push({
-      priority: 82,
-      relevance: scoreTextRelevance(text, queryKeywords) * 3,
-      line: `Achievement — ${text}`,
-    });
+  // Achievements only exist in CareerProfile (v1)
+  if (isCareerProfile(careerProfile)) {
+    for (const ach of careerProfile.achievements) {
+      if (!isApprovedForContext(ach.provenance)) continue;
+      const text = `${ach.title ? `${ach.title}: ` : ""}${ach.impact}${ach.isEstimate || ach.provenance.verification === "user-estimate" ? " [User estimate]" : ""}`;
+      candidates.push({
+        priority: 82,
+        relevance: scoreTextRelevance(text, queryKeywords) * 3,
+        line: `Achievement — ${text}`,
+      });
+    }
   }
 
   for (const metric of careerProfile.verifiedMetrics) {
@@ -153,14 +157,17 @@ export function selectCareerContextBlocks(params: {
     });
   }
 
-  for (const fact of careerProfile.careerFacts) {
-    if (!isApprovedForContext(fact.provenance)) continue;
-    const text = `${fact.label}: ${fact.text}${formatVerificationTag(fact.provenance.verification)}`;
-    candidates.push({
-      priority: 74,
-      relevance: scoreTextRelevance(text, queryKeywords) * 3,
-      line: `Confirmed note — ${text}`,
-    });
+  // careerFacts only exist in CareerProfile (v1)
+  if (isCareerProfile(careerProfile)) {
+    for (const fact of careerProfile.careerFacts) {
+      if (!isApprovedForContext(fact.provenance)) continue;
+      const text = `${fact.label}: ${fact.text}${formatVerificationTag(fact.provenance.verification)}`;
+      candidates.push({
+        priority: 74,
+        relevance: scoreTextRelevance(text, queryKeywords) * 3,
+        line: `Confirmed note — ${text}`,
+      });
+    }
   }
 
   for (const proj of careerProfile.projects) {

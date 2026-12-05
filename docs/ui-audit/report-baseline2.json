@@ -1,0 +1,4393 @@
+{
+  "totals": {
+    "button-padding": 315,
+    "icon-label-gap": 71,
+    "button-height-variance": 11,
+    "input-no-visible-label": 44,
+    "keycap-padding": 25,
+    "uniform-weight": 18,
+    "layout-shift-on-open": 10,
+    "menu-outside-viewport": 2,
+    "shell-scrolls": 14,
+    "low-contrast": 33,
+    "title-case-label": 25,
+    "sparkle-icon": 71,
+    "placeholder-truncated": 10,
+    "border-everywhere": 1,
+    "textarea-too-short": 11,
+    "text-clipped": 6,
+    "card-in-card": 5,
+    "tracked-uppercase": 72
+  },
+  "global": [],
+  "report": [
+    {
+      "screen": "session@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Start listening\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"EaveInterviewSetup 1 of 3AI connectedCar\"",
+          "detail": "distinct heights: 32, 28, 36, 16, 44, 66"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.h-7.min-w-0 \"Ask Eave anything\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Backslash key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"EaveInterviewSetup 1 of 3AI connectedCar\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        }
+      ],
+      "metrics": {
+        "buttons": 12,
+        "buttonHeights": [
+          16,
+          28,
+          32,
+          36,
+          44,
+          66
+        ],
+        "radii": [
+          0,
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 25
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.17
+      }
+    },
+    {
+      "screen": "mode-menu@1280x800",
+      "violations": [
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Setup 1 of 3\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Career\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Toggle floating assistant\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Settings\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Start listening\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "menu-outside-viewport",
+          "el": "div.animate-popover",
+          "detail": "top 51, bottom 831, window height 760"
+        },
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "document 1114x831 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"InterviewHelps formulate clear, natural \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"MeetingHelps understand discussion point\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"SalesHelps with customer conversations, \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"CodingGives concise technical approaches\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"LectureExplains complex topics in plain \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"CustomFollows your own custom system ins\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Start listening\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "distinct heights: 32, 138, 114, 28, 36, 16, 44, 66"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.h-7.min-w-0 \"Ask Eave anything\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Backslash key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.px-2.5.pb-1.5 \"Conversation mode\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps understand discussion points, form\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps with customer conversations, objec\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Gives concise technical approaches, clea\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Explains complex topics in plain languag\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Follows your own custom system instructi\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps formulate clear, natural answers t\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        }
+      ],
+      "metrics": {
+        "buttons": 18,
+        "buttonHeights": [
+          16,
+          28,
+          32,
+          36,
+          44,
+          66,
+          114,
+          138
+        ],
+        "radii": [
+          0,
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 38
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.13
+      }
+    },
+    {
+      "screen": "setup-popover@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Change\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio devices & diagnostics\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.mt-1.5.flex \"Open 3-step setup guide\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.mt-1.5.flex \"Hide all Eave windows (restore from tray\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.mt-1.5.flex \"Hide all Eave windows (restore from tray\"",
+          "detail": "gap 1px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Start listening\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"EaveInterviewSetup 1 of 3Before you star\"",
+          "detail": "distinct heights: 32, 28, 52, 36, 16, 44, 66"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.h-7.min-w-0 \"Ask Eave anything\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Backslash key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.px-3.5.pb-2 \"Before you start\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Groq · qwen/qwen3.8-27b\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Not tested\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Not tested\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span \"Audio devices & diagnostics\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span \"Hide all Eave windows (restore from tray\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"EaveInterviewSetup 1 of 3Before you star\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        }
+      ],
+      "metrics": {
+        "buttons": 18,
+        "buttonHeights": [
+          16,
+          28,
+          32,
+          36,
+          44,
+          52,
+          66
+        ],
+        "radii": [
+          0,
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 38
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.2
+      }
+    },
+    {
+      "screen": "career-overview@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Import your CV\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.group.rounded-lg \"My Career ProfileInspect and edit struct\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.group.rounded-lg \"Resume StudioRun heuristic ATS checks, r\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.group.rounded-lg \"Job Match & TailoringAnalyze a job posti\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.group.rounded-lg \"Applications, Versions & OffersManage Ma\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "distinct heights: 28, 36, 34, 166"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 17,
+        "buttonHeights": [
+          28,
+          34,
+          36,
+          166
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 34
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.15
+      }
+    },
+    {
+      "screen": "career-my-career-profile@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Import CV (.pdf/.docx/.txt)\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Import CV (.pdf/.docx/.txt)\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Build Master CV\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Build Master CV\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Sync to Persistent Profile\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Sync to Persistent Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Export JSON backup\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Export JSON backup\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Restore JSON backup\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Add\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Add\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Add Skill\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Add Skill\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Add Metric\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Add Metric\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Add Education\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Add Education\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Add\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Add\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"e.g. Senior Backend Engineer · Payments \" needs 482px, has 365px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"e.g. Remote-first, Hybrid Nairobi, Finte\" needs 369px, has 367px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Skill (e.g. TypeScript)\" needs 161px, has 94px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Optional evidence (e.g. Production servi\" needs 389px, has 350px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Metric (e.g. API p99 latency)\" needs 216px, has 158px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Value (e.g. 420ms -> 95ms)\" needs 210px, has 158px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Degree / Award\" needs 117px, has 94px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "border-everywhere",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "31% of boxes have borders (target under 25%)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 21,
+        "buttonHeights": [
+          28,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 36
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.31
+      }
+    },
+    {
+      "screen": "career-resume-studio@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Run Local ATS & Metrics Check\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Run Local ATS & Metrics Check\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Save Snapshot\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Export .md\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Export .md\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Export ATS .html\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Export .txt\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Run Selected Workflow\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Run Selected Workflow\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Run Selected Workflow\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.relative.inline-flex \"Run Selected Workflow\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Optional focus instructions (e.g. tighte\" needs 511px, has 367px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 17,
+        "buttonHeights": [
+          28,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 22
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.15
+      }
+    },
+    {
+      "screen": "career-job-match@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Import JD file (.pdf/.docx/.txt)\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Import JD file (.pdf/.docx/.txt)\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Use in Live Interview Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Use in Live Interview Session\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Analyze Locally\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"AI Deep Analysis\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"AI Deep Analysis\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"AI Deep Analysis\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.relative.inline-flex \"AI Deep Analysis\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Generate Tailored Resume\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Generate Tailored Resume\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Generate Tailored Resume\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.relative.inline-flex \"Generate Tailored Resume\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Role title (e.g. Senior Backend Engineer\" needs 304px, has 233px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "placeholder-truncated",
+          "el": "input.w-full.rounded-lg",
+          "detail": "\"Country / Market (e.g. Kenya, Remote)\" needs 290px, has 233px"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 16,
+        "buttonHeights": [
+          28,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 19
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.17
+      }
+    },
+    {
+      "screen": "career-applications-versions@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Versions (0)\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Cover Letter\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"LinkedIn\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Case Studies\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"References\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Offers & Negotiation\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "distinct heights: 28, 36, 34, 32"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Notice:\"",
+          "detail": "content 54px in 1px box"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "card-in-card",
+          "el": "div.flex.flex-wrap \"Notice: No resume versions saved yet. Im\"",
+          "detail": "bordered card inside bordered card"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 17,
+        "buttonHeights": [
+          28,
+          32,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 23
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.08
+      }
+    },
+    {
+      "screen": "career-interview-prep@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Generate STAR Stories & Practice Questio\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Generate STAR Stories & Practice Questio\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Generate STAR Stories & Practice Questio\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.relative.inline-flex \"Generate STAR Stories & Practice Questio\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 12,
+        "buttonHeights": [
+          28,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 15
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.16
+      }
+    },
+    {
+      "screen": "career-career-memory@1280x800",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Overview\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.items-center \"My Career Profile\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Resume Studio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Job Match\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Applications & Versions\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.items-center \"Interview Prep\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.items-center \"Career Memory\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Groq · qwen/qwen3.8-27bReady\"",
+          "detail": "inset left 5px, right 5px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Reset All Career Data\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Reset All Career Data\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.relative.inline-flex \"Reset All Career Data\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "distinct heights: 28, 36, 34, 2"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Notice:\"",
+          "detail": "content 54px in 1px box"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionCareerOverviewMy Career ProfileRe\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "card-in-card",
+          "el": "div.flex.flex-wrap \"Notice: No pending suggestions. You can \"",
+          "detail": "bordered card inside bordered card"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 20,
+        "buttonHeights": [
+          2,
+          28,
+          34,
+          36
+        ],
+        "radii": [
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 35
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.2
+      }
+    },
+    {
+      "screen": "settings-general@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Open setup guide\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Reset settings\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Reset settings\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 19,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 36
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.13
+      }
+    },
+    {
+      "screen": "settings-appearance@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.rounded-lg.border \"DarkDeep navy & soft lavender\"",
+          "detail": "gap -36px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.rounded-lg.border \"LightCool alabaster & crisp ink\"",
+          "detail": "gap -37px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.rounded-lg.border \"SystemMatches your OS theme\"",
+          "detail": "gap -56px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "distinct heights: 28, 36, 123, 2"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption2 \"Deep navy & soft lavender\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 20,
+        "buttonHeights": [
+          2,
+          28,
+          36,
+          123
+        ],
+        "radii": [
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 40
+        },
+        "fontWeights": [
+          400,
+          500
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.11
+      }
+    },
+    {
+      "screen": "settings-ai-providers@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Website\"",
+          "detail": "inset left 9px, right 9px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.inline-flex.items-center \"Website\"",
+          "detail": "gap 4px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Groq Console\"",
+          "detail": "inset left 9px, right 9px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.inline-flex.items-center \"Groq Console\"",
+          "detail": "gap 4px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.inline-flex.items-center \"Groq Console\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.inline-flex.items-center \"Groq Console\"",
+          "detail": "gap 4px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Replace\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Disconnect\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Refresh models\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Refresh models\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "distinct heights: 28, 36, 50, 46, 34, 16, 44"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg \"Groq discovered models\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span.rounded.bg-bg-elevated \"Ready\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span.rounded.bg-bg-elevated \"Ready\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "card-in-card",
+          "el": "div.rounded-lg.p-card \"Groq API keyGroq ConsoleStored in main p\"",
+          "detail": "bordered card inside bordered card"
+        },
+        {
+          "rule": "card-in-card",
+          "el": "div.rounded-lg.border \"Provider health (reachability & auth onl\"",
+          "detail": "bordered card inside bordered card"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 35,
+        "buttonHeights": [
+          16,
+          28,
+          34,
+          36,
+          44,
+          46,
+          50
+        ],
+        "radii": [
+          0,
+          4,
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 81
+        },
+        "fontWeights": [
+          400,
+          600
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.2
+      }
+    },
+    {
+      "screen": "settings-conversation-modes@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"InterviewActiveHelps formulate clear, na\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"MeetingHelps understand discussion point\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"SalesHelps with customer conversations, \"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"CodingGives concise technical approaches\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"LectureExplains complex topics in plain \"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "title-case-label",
+          "el": "button.flex.flex-col \"CustomFollows your own custom system ins\"",
+          "detail": "use sentence case"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "distinct heights: 28, 36, 414, 390, 366"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div \"Output: Concise, first-person talking po\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div \"Example: \"Tell me about a time you handl\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div \"Profile: Role / occupation, Professional\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div \"Saved context: Role, Resume / CV, Job de\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 22,
+        "buttonHeights": [
+          28,
+          36,
+          366,
+          390,
+          414
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 86
+        },
+        "fontWeights": [
+          400,
+          500
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.09
+      }
+    },
+    {
+      "screen": "settings-audio@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test microphone\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Test microphone\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test call audio\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Test call audio\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 20,
+        "buttonHeights": [
+          2,
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 69
+        },
+        "fontWeights": [
+          400,
+          500
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.1
+      }
+    },
+    {
+      "screen": "settings-speech-recognition@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 16,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 29
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.13
+      }
+    },
+    {
+      "screen": "settings-profile@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Import CV / Resume\"",
+          "detail": "inset left 9px, right 9px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Import CV / Resume\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Import CV / Resume\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Import CV / Resume\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Save profile\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Notice:\"",
+          "detail": "content 54px in 1px box"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 19,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 42
+        },
+        "fontWeights": [
+          400,
+          600
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.16
+      }
+    },
+    {
+      "screen": "settings-session-context@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Notice:\"",
+          "detail": "content 54px in 1px box"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 16,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 30
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.13
+      }
+    },
+    {
+      "screen": "settings-saved-context@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "textarea-too-short",
+          "el": "textarea.w-full.rounded-lg",
+          "detail": "36px tall (need >= 96)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Notice:\"",
+          "detail": "content 54px in 1px box"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "card-in-card",
+          "el": "div.flex.flex-wrap \"Notice: Everything below stays local and\"",
+          "detail": "bordered card inside bordered card"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 16,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 30
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.15
+      }
+    },
+    {
+      "screen": "settings-assistant-behaviour@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 18,
+        "buttonHeights": [
+          2,
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 32
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.12
+      }
+    },
+    {
+      "screen": "settings-privacy@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Hide all windows\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "text-clipped",
+          "el": "span.sr-only \"Warning:\"",
+          "detail": "content 68px in 1px box"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 21,
+        "buttonHeights": [
+          2,
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 51
+        },
+        "fontWeights": [
+          400,
+          600
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.15
+      }
+    },
+    {
+      "screen": "settings-keyboard-shortcuts@1280x800",
+      "violations": [
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "document 1114x860 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "inset left 1px, right 1px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Session\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"General\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Appearance\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"AI providers\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Conversation modes\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Speech recognition\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Profile\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "button.flex.w-full \"Session context\"",
+          "detail": "AI sparkle glyph on a button"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Saved context\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Assistant behaviour\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Privacy\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Keyboard shortcuts\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"How Eave works\"",
+          "detail": "inset left 4px, right 4px (need >= 12)"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl / Cmd + \\\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl / Cmd + Enter\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl / Cmd + Shift + C\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl / Cmd + Shift + H\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Workspace\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"AI\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Input\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Context\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Preferences\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "tracked-uppercase",
+          "el": "div.px-1.pb-0.5 \"Help\"",
+          "detail": "uppercase with letter-spacing"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"SessionSettingsCareerWorkspaceGeneralApp\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        },
+        {
+          "rule": "sparkle-icon",
+          "el": "svg",
+          "detail": "sparkle glyph"
+        }
+      ],
+      "metrics": {
+        "buttons": 16,
+        "buttonHeights": [
+          28,
+          36
+        ],
+        "radii": [
+          10,
+          16
+        ],
+        "fontSizes": {
+          "16": 44
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.12
+      }
+    },
+    {
+      "screen": "mode-menu@900x600",
+      "violations": [
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Setup 1 of 3\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Career\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Toggle floating assistant\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Settings\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "layout-shift-on-open",
+          "el": "\"Start listening\"",
+          "detail": "moved -6px horizontally"
+        },
+        {
+          "rule": "menu-outside-viewport",
+          "el": "div.animate-popover",
+          "detail": "top 51, bottom 831, window height 760"
+        },
+        {
+          "rule": "shell-scrolls",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "document 1114x831 vs window 1120x760"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"InterviewHelps formulate clear, natural \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"MeetingHelps understand discussion point\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"SalesHelps with customer conversations, \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"CodingGives concise technical approaches\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"LectureExplains complex topics in plain \"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"CustomFollows your own custom system ins\"",
+          "detail": "inset left 10px, right 10px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Start listening\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "distinct heights: 32, 138, 114, 28, 36, 16, 44, 66"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.h-7.min-w-0 \"Ask Eave anything\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Backslash key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.px-2.5.pb-1.5 \"Conversation mode\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps understand discussion points, form\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps with customer conversations, objec\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Gives concise technical approaches, clea\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Explains complex topics in plain languag\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Follows your own custom system instructi\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.mt-0.5.font-caption1 \"Helps formulate clear, natural answers t\"",
+          "detail": "4.46:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"EaveInterviewConversation modeInterviewH\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        }
+      ],
+      "metrics": {
+        "buttons": 18,
+        "buttonHeights": [
+          16,
+          28,
+          32,
+          36,
+          44,
+          66,
+          114,
+          138
+        ],
+        "radii": [
+          0,
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 38
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.13
+      }
+    },
+    {
+      "screen": "setup-popover@900x600",
+      "violations": [
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Change\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Test\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.flex.w-full \"Audio devices & diagnostics\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.mt-1.5.flex \"Open 3-step setup guide\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.mt-1.5.flex \"Hide all Eave windows (restore from tray\"",
+          "detail": "inset left 0px, right 0px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.mt-1.5.flex \"Hide all Eave windows (restore from tray\"",
+          "detail": "gap 1px (need >= 6)"
+        },
+        {
+          "rule": "button-padding",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "inset left 11px, right 11px (need >= 12)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Career\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "icon-label-gap",
+          "el": "button.relative.inline-flex \"Start listening\"",
+          "detail": "gap 0px (need >= 6)"
+        },
+        {
+          "rule": "button-height-variance",
+          "el": "body \"EaveInterviewSetup 1 of 3Before you star\"",
+          "detail": "distinct heights: 32, 28, 52, 36, 16, 44, 66"
+        },
+        {
+          "rule": "input-no-visible-label",
+          "el": "input.h-7.min-w-0 \"Ask Eave anything\"",
+          "detail": "no <label>; placeholder is acting as label"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Enter key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Ctrl key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "keycap-padding",
+          "el": "kbd.inline-flex.items-center \"Backslash key\"",
+          "detail": "padding 0px/0px"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.px-3.5.pb-2 \"Before you start\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Groq · qwen/qwen3.8-27b\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Not tested\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "div.truncate.font-caption1 \"Not tested\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span \"Audio devices & diagnostics\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "low-contrast",
+          "el": "span \"Hide all Eave windows (restore from tray\"",
+          "detail": "4.39:1 at 16px (need 4.5:1)"
+        },
+        {
+          "rule": "uniform-weight",
+          "el": "body \"EaveInterviewSetup 1 of 3Before you star\"",
+          "detail": "only weight 400 used; headings and labels need hierarchy"
+        }
+      ],
+      "metrics": {
+        "buttons": 18,
+        "buttonHeights": [
+          16,
+          28,
+          32,
+          36,
+          44,
+          52,
+          66
+        ],
+        "radii": [
+          0,
+          10,
+          16,
+          9999
+        ],
+        "fontSizes": {
+          "16": 38
+        },
+        "fontWeights": [
+          400
+        ],
+        "titleLeft": null,
+        "borderedRatio": 0.2
+      }
+    }
+  ]
+}

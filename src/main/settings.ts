@@ -1,13 +1,5 @@
 import { app, BrowserWindow, safeStorage } from "electron";
-import {
-  chmodSync,
-  copyFileSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-  existsSync,
-  mkdirSync,
-} from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   LLM_DEFAULT_MODELS,
@@ -19,7 +11,7 @@ import {
   type SettingsPatch,
 } from "@shared/types";
 import { IPC } from "@shared/ipc";
-import { isPlainObject, safeDeepMerge } from "@shared/ipcValidation";
+import { safeDeepMerge } from "@shared/ipcValidation";
 import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
 import {
   createEmptyProfile,
@@ -30,6 +22,7 @@ import {
 } from "@shared/profile";
 import { getPlatformInfo } from "./platform";
 import { safeSendToWebContents } from "./safeIpc";
+import { loadPersistedSettingsWithRecovery, writeSettingsAtomic } from "./settingsPersistence";
 
 const API_KEY_PROVIDERS: ApiKeyProvider[] = [
   "anthropic",
@@ -119,25 +112,15 @@ export function registerOverlayWindowResolver(fn: () => BrowserWindow | null): v
 
 function settingsPath(): string {
   const dir = app.getPath("userData");
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const target = join(dir, "settings.json");
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return join(dir, "settings.json");
+}
 
-  // Safe migration from legacy Keet userData directory when upgrading to Eave.
-  if (!existsSync(target)) {
-    const parent = dirname(dir);
-    for (const legacyName of ["keet", "Keet"]) {
-      const legacyFile = join(parent, legacyName, "settings.json");
-      if (legacyFile !== target && existsSync(legacyFile)) {
-        try {
-          writeFileSync(target, readFileSync(legacyFile, "utf-8"), "utf-8");
-          break;
-        } catch {
-          // Ignore migration write errors and fall back to defaults.
-        }
-      }
-    }
-  }
-  return target;
+function getLegacySettingsPaths(target: string): string[] {
+  const parent = dirname(dirname(target));
+  return ["keet", "Keet"]
+    .map((legacyName) => join(parent, legacyName, "settings.json"))
+    .filter((p) => p !== target);
 }
 
 function canEncrypt(): boolean {
@@ -145,16 +128,6 @@ function canEncrypt(): boolean {
     return safeStorage.isEncryptionAvailable();
   } catch {
     return false;
-  }
-}
-
-function readPersistedJson(filePath: string): PersistedSettings | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf-8"));
-    return isPlainObject(parsed) ? (parsed as unknown as PersistedSettings) : null;
-  } catch {
-    return null;
   }
 }
 
@@ -196,27 +169,7 @@ function persist(settings: Settings): void {
   }
 
   try {
-    const target = settingsPath();
-    if (existsSync(target)) {
-      try {
-        copyFileSync(target, `${target}.bak`);
-      } catch {
-        // Best-effort backup before atomic replace.
-      }
-    }
-    const tmp = `${target}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf-8", mode: 0o600 });
-    try {
-      chmodSync(tmp, 0o600);
-    } catch {
-      // Non-POSIX filesystems ignore POSIX mode bits.
-    }
-    renameSync(tmp, target);
-    try {
-      chmodSync(target, 0o600);
-    } catch {
-      // Non-POSIX filesystems ignore POSIX mode bits.
-    }
+    writeSettingsAtomic(settingsPath(), payload);
   } catch (err) {
     console.error("Failed to persist settings:", err instanceof Error ? err.message : String(err));
     throw new Error(
@@ -264,17 +217,8 @@ export function getSettings(): Settings {
   if (cache) return cache;
   const platformInfo = getPlatformInfo();
   const target = settingsPath();
-  let raw = readPersistedJson(target);
-
-  if (!raw && existsSync(target)) {
-    try {
-      copyFileSync(target, `${target}.corrupt`);
-    } catch {
-      // Best-effort snapshot of unreadable file.
-    }
-    console.warn("[settings] Primary settings.json was unreadable; attempting backup recovery.");
-    raw = readPersistedJson(`${target}.bak`);
-  }
+  const loaded = loadPersistedSettingsWithRecovery(target, getLegacySettingsPaths(target));
+  const raw = loaded.raw as PersistedSettings | null;
 
   if (raw) {
     const keys = loadApiKeys(raw);
@@ -292,6 +236,20 @@ export function getSettings(): Settings {
 
     const privacyMigrated = migratePrivacySettings(raw, merged, platformInfo);
     cache = migrateProfileSettings(raw as unknown as Record<string, unknown>, privacyMigrated);
+
+    // Upgrade legacy plaintext API keys to OS keychain encryption cleanly when available.
+    if (
+      raw.apiKeys &&
+      typeof raw.apiKeys === "object" &&
+      Object.keys(raw.apiKeys).length > 0 &&
+      canEncrypt()
+    ) {
+      try {
+        persist(cache);
+      } catch {
+        // Ignore read-only filesystem during best-effort key encryption upgrade.
+      }
+    }
   } else {
     const privacyMigrated = migratePrivacySettings(
       null,

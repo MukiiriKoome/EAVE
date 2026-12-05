@@ -10,6 +10,7 @@ import { abortAllActiveLlmStreams, registerIpc } from "./ipc";
 import {
   createControlWindow,
   createOverlayWindow,
+  flushOverlayBoundsPersistence,
   getControlWindow,
   handleSecondInstance,
   reapplyAllProtection,
@@ -240,6 +241,7 @@ if (!gotLock) {
   });
 
   app.on("will-quit", () => {
+    flushOverlayBoundsPersistence();
     abortAllActiveLlmStreams();
     powerMonitor.removeListener("resume", onPowerResumeOrUnlock);
     powerMonitor.removeListener("unlock-screen", onPowerResumeOrUnlock);

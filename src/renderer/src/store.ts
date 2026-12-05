@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import type {
+  AnswerDraft,
   InputSource,
+  LlmRequestAction,
   RendererSettings,
   RollingConversationSummary,
   RollingSummaryStatus,
@@ -35,6 +37,31 @@ export interface AnswerEntry {
   shorter?: boolean;
   focusRole?: "user" | "other";
   focusSource?: InputSource;
+  drafts?: AnswerDraft[];
+}
+
+const MAX_DRAFTS_PER_ANSWER = 8;
+
+function appendDistinctDraft(
+  drafts: readonly AnswerDraft[],
+  candidate: Omit<AnswerDraft, "id"> & { id?: string },
+): AnswerDraft[] {
+  const clean = candidate.text.trim();
+  if (!clean) return [...drafts];
+  if (drafts.length > 0 && drafts[drafts.length - 1].text.trim() === clean) {
+    return [...drafts];
+  }
+  return [
+    ...drafts,
+    {
+      id: candidate.id ?? crypto.randomUUID(),
+      action: candidate.action,
+      text: candidate.text,
+      ...(candidate.providerLabel ? { providerLabel: candidate.providerLabel } : {}),
+      durationMs: candidate.durationMs ?? null,
+      createdAt: candidate.createdAt,
+    },
+  ].slice(-MAX_DRAFTS_PER_ANSWER);
 }
 
 export interface AnswerStartMeta {
@@ -89,6 +116,8 @@ interface KeetState {
   activeQuestion: string;
   activeProviderLabel: string;
   activeShorter: boolean;
+  activeAction: LlmRequestAction;
+  activeAnswerDrafts: AnswerDraft[];
   activeFocusRole: "user" | "other";
   activeFocusSource: InputSource;
   answerStartedAt: number | null;
@@ -143,6 +172,8 @@ export const useStore = create<KeetState>()((set) => ({
   activeQuestion: "",
   activeProviderLabel: "",
   activeShorter: false,
+  activeAction: "answer",
+  activeAnswerDrafts: [],
   activeFocusRole: "other",
   activeFocusSource: "live",
   answerStartedAt: null,
@@ -173,6 +204,8 @@ export const useStore = create<KeetState>()((set) => ({
               activeQuestion: "",
               activeProviderLabel: "",
               activeShorter: false,
+              activeAction: "answer" as const,
+              activeAnswerDrafts: [],
               activeFocusRole: "other" as const,
               activeFocusSource: "live" as const,
               answerStartedAt: null,
@@ -227,6 +260,8 @@ export const useStore = create<KeetState>()((set) => ({
       activeQuestion: "",
       activeProviderLabel: "",
       activeShorter: false,
+      activeAction: "answer",
+      activeAnswerDrafts: [],
       activeFocusRole: "other",
       activeFocusSource: "live",
       answerStartedAt: null,
@@ -253,6 +288,23 @@ export const useStore = create<KeetState>()((set) => ({
         (Boolean(meta?.regenerate) && (!meta?.question || meta?.question === st.activeQuestion)) ||
         (Boolean(meta?.shorter) && Boolean(meta?.question) && meta?.question === st.activeQuestion);
 
+      const nextAction: LlmRequestAction = meta?.shorter
+        ? "shorter"
+        : meta?.regenerate
+          ? "regenerate"
+          : "answer";
+
+      // Preserve prior draft version when replacing the current active answer via Shorter/Regenerate.
+      const preservedCurrentDrafts: AnswerDraft[] = st.answer.trim()
+        ? appendDistinctDraft(st.activeAnswerDrafts, {
+            action: st.activeAction,
+            text: st.answer,
+            providerLabel: st.activeProviderLabel,
+            durationMs: st.answerDurationMs,
+            createdAt: st.answerStartedAt ?? Date.now(),
+          })
+        : st.activeAnswerDrafts;
+
       const archived: AnswerEntry[] =
         st.answer.trim() && !isReplacingCurrent
           ? [
@@ -267,6 +319,7 @@ export const useStore = create<KeetState>()((set) => ({
                 shorter: st.activeShorter || undefined,
                 focusRole: st.activeFocusRole,
                 focusSource: st.activeFocusSource,
+                ...(preservedCurrentDrafts.length > 0 ? { drafts: preservedCurrentDrafts } : {}),
               },
               ...st.previousAnswers,
             ].slice(0, 20)
@@ -284,6 +337,8 @@ export const useStore = create<KeetState>()((set) => ({
         activeQuestion: nextQuestion,
         activeProviderLabel: meta?.providerLabel ?? st.activeProviderLabel,
         activeShorter: Boolean(meta?.shorter),
+        activeAction: nextAction,
+        activeAnswerDrafts: isReplacingCurrent ? preservedCurrentDrafts : [],
         activeFocusRole: nextFocusRole,
         activeFocusSource: nextFocusSource,
         answerStartedAt: Date.now(),
@@ -303,12 +358,23 @@ export const useStore = create<KeetState>()((set) => ({
       if (sessionGeneration !== undefined && sessionGeneration !== st.sessionGeneration) {
         return st;
       }
+      const durationMs =
+        st.answerStartedAt && st.answer.length > 0
+          ? Math.max(100, Date.now() - st.answerStartedAt)
+          : null;
+      const nextDrafts = st.answer.trim()
+        ? appendDistinctDraft(st.activeAnswerDrafts, {
+            action: st.activeAction,
+            text: st.answer,
+            providerLabel: st.activeProviderLabel,
+            durationMs,
+            createdAt: st.answerStartedAt ?? Date.now(),
+          })
+        : st.activeAnswerDrafts;
       return {
         answering: false,
-        answerDurationMs:
-          st.answerStartedAt && st.answer.length > 0
-            ? Math.max(100, Date.now() - st.answerStartedAt)
-            : null,
+        answerDurationMs: durationMs,
+        activeAnswerDrafts: nextDrafts,
       };
     }),
   setAnswer: (text) => set({ answer: text }),

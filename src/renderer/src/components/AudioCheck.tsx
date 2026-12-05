@@ -10,7 +10,6 @@ import {
   LevelMeter,
   Notice,
   Select,
-  StatusPill,
   type StatusTone,
 } from "./ui";
 
@@ -236,12 +235,12 @@ export function AudioCheck(): JSX.Element {
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13.5px] font-medium text-ink-primary">
+                <span className="font-body-strong font-medium text-ink-primary">
                   Your microphone
                 </span>
                 <StatusBadge status={micCheck.status} />
               </div>
-              <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
+              <p className="mt-0.5 font-caption1 leading-snug text-ink-secondary">
                 Captures your own voice (You) for full conversation context.
               </p>
             </div>
@@ -268,7 +267,7 @@ export function AudioCheck(): JSX.Element {
 
         <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
           <label className="block">
-            <span className="mb-1 block text-[11.5px] font-medium text-ink-muted">
+            <span className="mb-1 block font-caption2 font-medium text-ink-muted">
               Input device
             </span>
             <Select
@@ -286,7 +285,7 @@ export function AudioCheck(): JSX.Element {
 
         <p
           aria-live="polite"
-          className={`mt-2.5 text-[12px] leading-snug ${
+          className={`mt-2.5 font-caption1 leading-snug ${
             micCheck.status === "needs-attention"
               ? "text-state-error"
               : micCheck.status === "ready"
@@ -307,10 +306,10 @@ export function AudioCheck(): JSX.Element {
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13.5px] font-medium text-ink-primary">Call audio</span>
+                <span className="font-body-strong font-medium text-ink-primary">Call audio</span>
                 <StatusBadge status={systemCheck.status} />
               </div>
-              <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
+              <p className="mt-0.5 font-caption1 leading-snug text-ink-secondary">
                 Captures other participants (Them) from Zoom, Google Meet, or Teams.
               </p>
             </div>
@@ -336,7 +335,7 @@ export function AudioCheck(): JSX.Element {
         </div>
 
         <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[12px] text-ink-muted">
+          <span className="font-caption1 text-ink-muted">
             Source: {systemCheck.sourceLabel || "System loopback (requested when testing)"}
           </span>
           <LevelMeter level={systemCheck.level} active={testingSystem} label="Call level" />
@@ -344,7 +343,7 @@ export function AudioCheck(): JSX.Element {
 
         <p
           aria-live="polite"
-          className={`mt-2.5 text-[12px] leading-snug ${
+          className={`mt-2.5 font-caption1 leading-snug ${
             systemCheck.status === "needs-attention"
               ? "text-state-error"
               : systemCheck.status === "ready"
@@ -365,7 +364,7 @@ export function AudioCheck(): JSX.Element {
         />
       )}
 
-      <details className="rounded-xl border border-line-subtle bg-bg-subtle px-4 py-3 text-[12px] text-ink-secondary">
+      <details className="rounded-lg border border-line-subtle bg-bg-subtle px-4 py-3 font-caption1 text-ink-secondary">
         <summary className="cursor-pointer select-none font-medium text-ink-primary">
           Audio troubleshooting guide
         </summary>
@@ -416,9 +415,21 @@ function StatusBadge({ status }: { status: CheckStatus }): JSX.Element {
     "needs-attention": { tone: "warning", label: "Needs attention" },
   };
   const cfg = map[status];
+  const dotColor =
+    cfg.tone === "success"
+      ? "bg-state-success"
+      : cfg.tone === "warning"
+      ? "bg-state-warning"
+      : cfg.tone === "accent"
+      ? "bg-accent"
+      : "bg-ink-muted";
   return (
-    <StatusPill tone={cfg.tone} pulse={cfg.pulse}>
+    <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+      <span
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor} ${cfg.pulse ? "animate-pulse-soft" : ""}`}
+        aria-hidden="true"
+      />
       {cfg.label}
-    </StatusPill>
+    </span>
   );
 }

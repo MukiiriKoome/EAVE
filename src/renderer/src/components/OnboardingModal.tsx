@@ -10,8 +10,9 @@ import { isAiReady } from "../lib/readiness";
 import { useStore } from "../store";
 import { AudioCheck } from "./AudioCheck";
 import { EaveAppIcon } from "./EaveBrand";
-import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Sparkles } from "./icons";
-import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Select, Spinner } from "./ui";
+import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
+import { AnswerMarkdown } from "./AnswerMarkdown";
+import { Button, Combobox, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Spinner } from "./ui";
 
 interface Props {
   open: boolean;
@@ -55,6 +56,19 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setKeyError(null);
     setStep(isAiReady(settings).ready ? 2 : 1);
   }, [open, settings]);
+
+  const stepPanelRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  // Focus management for step changes
+  useEffect(() => {
+    const panel = stepPanelRefs.current[step];
+    if (panel) {
+      const focusable = panel.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      focusable?.focus();
+    }
+  }, [step]);
 
   if (!open || !settings) return null;
 
@@ -176,7 +190,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const stepsMeta = [
     { id: 1 as const, label: "AI provider", icon: Cpu, done: aiReady },
     { id: 2 as const, label: "Audio", icon: Mic, done: micCheck.status === "ready" },
-    { id: 3 as const, label: "Try Eave", icon: Sparkles, done: Boolean(sampleAnswer) },
+    { id: 3 as const, label: "Try Eave", icon: Zap, done: Boolean(sampleAnswer) },
   ];
 
   return (
@@ -214,38 +228,53 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
         </div>
       }
     >
-      <div className="mb-4 flex items-center gap-3.5 rounded-xl border border-line-subtle bg-bg-subtle/60 px-3.5 py-2.5">
+      <div className="mb-4 flex items-center gap-3.5 rounded-lg border border-line-subtle bg-bg-subtle/60 px-3.5 py-2.5">
         <EaveAppIcon size={64} className="shrink-0" />
         <div className="min-w-0">
-          <div className="text-[14px] font-semibold tracking-[-0.015em] text-ink-primary">
+          <div className="font-body-strong font-semibold tracking-[-0.015em] text-ink-primary">
             Eave
           </div>
-          <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">
+          <p className="mt-0.5 font-caption1 leading-snug text-ink-secondary">
             Private, real-time copilot for live interviews, meetings, and calls.
           </p>
         </div>
       </div>
 
       {/* Stepper */}
-      <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-bg-subtle p-1">
+      <div
+        role="tablist"
+        aria-label="Onboarding steps"
+        aria-orientation="horizontal"
+        className="mb-4 grid grid-cols-3 gap-1.5 rounded-lg border border-line-subtle bg-bg-subtle p-1"
+      >
         {stepsMeta.map((s) => {
           const Icon = s.icon;
           const active = step === s.id;
+          const canActivate = s.id === 1 || stepsMeta[s.id - 2]?.done;
           return (
             <button
               key={s.id}
+              role="tab"
               type="button"
-              onClick={() => setStep(s.id)}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${
+              id={`onboarding-tab-${s.id}`}
+              aria-selected={active}
+              aria-current={active ? "step" : undefined}
+              aria-disabled={!canActivate}
+              aria-controls={`onboarding-panel-${s.id}`}
+              onClick={() => canActivate && setStep(s.id)}
+              disabled={!canActivate}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-space-3 py-1.5 font-caption1 font-medium transition-colors ${
                 active
                   ? "bg-bg-elevated text-ink-primary shadow-sm"
-                  : "text-ink-muted hover:text-ink-primary"
+                  : canActivate
+                  ? "text-ink-muted hover:text-ink-primary"
+                  : "text-ink-muted/40 cursor-not-allowed"
               }`}
             >
               {s.done ? (
-                <CheckCircle2 size={13} strokeWidth={ICON_STROKE} className="text-state-success" />
+                <CheckCircle2 size={13} strokeWidth={ICON_STROKE} className="text-state-success" aria-hidden="true" />
               ) : (
-                <Icon size={13} strokeWidth={ICON_STROKE} />
+                <Icon size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
               )}
               <span>{s.label}</span>
             </button>
@@ -254,22 +283,32 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
       </div>
 
       {step === 1 && (
-        <div className="space-y-3">
-          <Select
+        <div
+          role="tabpanel"
+          id="onboarding-panel-1"
+          aria-labelledby="onboarding-tab-1"
+          tabIndex={0}
+          ref={(el) => (stepPanelRefs.current[1] = el)}
+          className="space-y-3"
+        >
+          <Combobox
             value={provider}
-            onChange={(e) => void handleProviderChange(e.target.value as LlmProviderId)}
+            onChange={(v) => void handleProviderChange(v as LlmProviderId)}
             options={[
-              ["gemini", "Google Gemini (Free tier via AI Studio)"],
-              ["groq", "Groq (Ultra-fast open models)"],
-              ["fireworks", "Fireworks AI (Serverless open models)"],
-              ["anthropic", "Anthropic (Claude)"],
-              ["openai", "OpenAI (GPT)"],
-              ["ollama", "Ollama (Local, offline)"],
-              ["openai-compatible", "OpenAI-compatible endpoint"],
+              { value: "gemini", label: "Google Gemini", description: "Free tier via AI Studio" },
+              { value: "groq", label: "Groq", description: "Ultra-fast open models" },
+              { value: "fireworks", label: "Fireworks AI", description: "Serverless open models" },
+              { value: "anthropic", label: "Anthropic", description: "Claude models" },
+              { value: "openai", label: "OpenAI", description: "GPT models" },
+              { value: "ollama", label: "Ollama", description: "Local, offline" },
+              { value: "openai-compatible", label: "OpenAI-compatible", description: "Custom endpoint" },
             ]}
+            ariaLabel="Select AI provider"
+            placeholder="Select AI provider…"
+            allowCustom={false}
           />
           {provider === "gemini" && (
-            <p className="text-[11.5px] leading-relaxed text-ink-muted">
+            <p className="font-caption2 leading-relaxed text-ink-muted">
               Free-tier limits and model availability depend on Google&apos;s current offering.
             </p>
           )}
@@ -278,8 +317,8 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
                   <Input
-                    type={showKey ? "text" : "password"}
-                    className="pr-10"
+                    type="password"
+                    className={`pr-10 ${showKey ? "hidden" : ""}`}
                     value={apiKey}
                     onChange={(e) => {
                       setApiKey(e.target.value);
@@ -287,12 +326,26 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                     }}
                     placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
                     error={Boolean(keyError)}
+                    autoComplete="off"
+                  />
+                  <Input
+                    type="text"
+                    className={`pr-10 ${showKey ? "" : "hidden"}`}
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value);
+                      if (keyError) setKeyError(null);
+                    }}
+                    placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
+                    error={Boolean(keyError)}
+                    autoComplete="off"
                   />
                   <button
                     type="button"
                     onClick={() => setShowKey((v) => !v)}
                     className={`absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
                     aria-label={showKey ? "Hide API key" : "Show API key"}
+                    aria-pressed={showKey}
                   >
                     {showKey ? (
                       <EyeOff size={14} strokeWidth={ICON_STROKE} />
@@ -315,7 +368,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
             </div>
           )}
           <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-[12px] text-ink-secondary">
+            <span className="font-caption1 text-ink-secondary">
               {aiReady ? "Provider configured" : "Configure a provider to continue"}
             </span>
             <Button
@@ -339,14 +392,28 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
       )}
 
       {step === 2 && (
-        <div className="max-h-[320px] space-y-3 overflow-y-auto pr-1">
+        <div
+          role="tabpanel"
+          id="onboarding-panel-2"
+          aria-labelledby="onboarding-tab-2"
+          tabIndex={0}
+          ref={(el) => (stepPanelRefs.current[2] = el)}
+          className="max-h-[320px] space-y-3 overflow-y-auto pr-1"
+        >
           <AudioCheck />
         </div>
       )}
 
       {step === 3 && (
-        <div className="space-y-3">
-          <p className="text-[12.5px] leading-relaxed text-ink-secondary">
+        <div
+          role="tabpanel"
+          id="onboarding-panel-3"
+          aria-labelledby="onboarding-tab-3"
+          tabIndex={0}
+          ref={(el) => (stepPanelRefs.current[3] = el)}
+          className="space-y-3"
+        >
+          <p className="font-body leading-relaxed text-ink-secondary">
             Ask a sample question below without starting a live call. When you&apos;re ready for a
             real meeting, click <strong className="text-ink-primary">Start listening</strong> or
             toggle the floating assistant with <strong className="text-ink-primary">Ctrl+\</strong>.
@@ -368,9 +435,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           </div>
           {sampleError && <Notice tone="error" compact message={sampleError} />}
           {sampleAnswer && (
-            <div className="max-h-[160px] overflow-y-auto rounded-xl border border-line-subtle bg-bg-subtle p-3 text-[12.5px] leading-relaxed text-ink-primary">
-              {sampleAnswer}
-            </div>
+            <AnswerMarkdown content={sampleAnswer} compact className="max-h-[160px] overflow-y-auto" />
           )}
         </div>
       )}

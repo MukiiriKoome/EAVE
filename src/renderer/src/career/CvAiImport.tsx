@@ -1,0 +1,755 @@
+import { useEffect, useRef, useState } from "react";
+import { isCareerProfile, createProvenance } from "@shared/career";
+import type { CareerProfileUnion, MasterProfile } from "@shared/career";
+import type { CareerWorkflowId } from "@shared/careerWorkflows";
+import type { RendererSettings } from "@shared/types";
+import type { DocumentExtractionSuccess } from "@shared/cvImport";
+import { feedback } from "../lib/feedbackService";
+import { ArrowLeft, ArrowRight, Check, FileText, ICON_STROKE, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "../components/icons";
+import { Button, Card, Notice, Textarea, Tabs } from "../components/ui";
+
+interface Props {
+  career: CareerProfileUnion;
+  settings: RendererSettings;
+  saving: boolean;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  onClose: () => void;
+}
+
+interface ParsedCvData {
+  fullName: string;
+  headline: string;
+  email: string;
+  phone: string;
+  location: string;
+  links: string[];
+  summary: string;
+  experience: Array<{
+    title: string;
+    company: string;
+    dateRange: string;
+    location: string;
+    bullets: string[];
+    rawHeader: string;
+  }>;
+  skills: string[];
+  education: Array<{
+    institution: string;
+    degree: string;
+    dateRange: string;
+    details: string;
+  }>;
+  certifications: string[];
+  projects: Array<{
+    name: string;
+    description: string;
+    technologies: string[];
+    url?: string;
+  }>;
+  publicationsAndAwards: string[];
+  languages: string[];
+  detectedSections: string[];
+}
+
+interface MergeDecision {
+  field: string;
+  choice: "keep" | "take" | "merge";
+  mergedValue?: string;
+}
+
+function getCurrentSummary(profile: CareerProfileUnion): string {
+  const confirmed = profile.summaries.find(s => s.provenance.verification !== "ai-suggested");
+  return confirmed?.text || "";
+}
+
+function getCurrentSkills(profile: CareerProfileUnion): string {
+  return profile.skills
+    .filter(s => s.provenance.verification !== "ai-suggested")
+    .map(s => s.name)
+    .join(", ");
+}
+
+
+export function CvAiImport({
+  career,
+  settings: _settings,
+  saving,
+  onSaveCareer,
+  onClose,
+}: Props): JSX.Element {
+  const [step, setStep] = useState<"pick" | "extract" | "review">("pick");
+  const [extraction, setExtraction] = useState<DocumentExtractionSuccess | null>(null);
+  const [parsedData, setParsedData] = useState<ParsedCvData | null>(null);
+  const [aiResult, setAiResult] = useState<string>("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [mergeDecisions, setMergeDecisions] = useState<Record<string, MergeDecision>>({});
+  const [activeTab, setActiveTab] = useState<"side-by-side" | "ai-extracted" | "original">("side-by-side");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pickStepRef = useRef<HTMLDivElement>(null);
+  const extractStepRef = useRef<HTMLDivElement>(null);
+  const reviewStepRef = useRef<HTMLDivElement>(null);
+
+  // Focus management for step changes
+  useEffect(() => {
+    const refMap = {
+      pick: pickStepRef,
+      extract: extractStepRef,
+      review: reviewStepRef,
+    };
+    const ref = refMap[step];
+    ref.current?.focus();
+  }, [step]);
+
+  // Fields that can be merged
+  const mergeableFields = [
+    { key: "fullName", label: "Full Name", aiValue: parsedData?.fullName || "", currentValue: career.identity.fullName || "" },
+    { key: "headline", label: "Headline", aiValue: parsedData?.headline || "", currentValue: career.identity.headline || "" },
+    { key: "location", label: "Location", aiValue: parsedData?.location || "", currentValue: career.identity.location || "" },
+    { key: "summary", label: "Professional Summary", aiValue: parsedData?.summary || "", currentValue: getCurrentSummary(career) },
+    { key: "skills", label: "Skills", aiValue: parsedData?.skills.join(", ") || "", currentValue: getCurrentSkills(career) },
+  ];
+
+  const handlePickFile = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const validTypes = [".pdf", ".docx", ".txt"];
+    const ext = file.name.toLowerCase().slice(file.name.lastIndexOf("."));
+    if (!validTypes.includes(ext)) {
+      feedback.toast("Unsupported file type. Please use PDF, DOCX, or TXT.", { tone: "error" });
+      return;
+    }
+
+    setStep("extract");
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const res = await window.keet.documents.extractBuffer({
+        fileName: file.name,
+        data: new Uint8Array(arrayBuffer),
+      });
+
+      if (!res.ok) {
+        feedback.toast(`Extraction failed: ${res.message}`, { tone: "error" });
+        setStep("pick");
+        return;
+      }
+
+      setExtraction(res);
+      setStep("review");
+    } catch (err) {
+      feedback.toast(err instanceof Error ? err.message : "Failed to extract text from file.", { tone: "error" });
+      setStep("pick");
+    }
+  };
+
+  const runAiExtraction = async () => {
+    if (!extraction?.ok || !extraction.text) return;
+
+    setAiLoading(true);
+    try {
+      const res = await window.keet.career.runWorkflow({
+        requestId: `cv-ai-import-${Date.now()}`,
+        workflowId: "cv-ai-import" as CareerWorkflowId,
+        extraInput: extraction.text,
+        userInstructions: "Extract all structured data from this CV. Return ONLY the JSON object with the specified fields. Do not include any markdown or extra commentary.",
+      });
+
+      if (res.ok && res.output.markdown) {
+        setAiResult(res.output.markdown);
+        try {
+          const jsonMatch = res.output.markdown.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const parsed = JSON.parse(jsonMatch[0]);
+            setParsedData(parsed);
+            initializeMergeDecisions();
+          }
+        } catch {
+          // If JSON parsing fails, still show the markdown
+        }
+      } else {
+        // res is CareerWorkflowApiResult failure type which has message field
+        const failure = res as { ok: false; message: string };
+        feedback.toast(failure.message, { tone: "error" });
+      }
+    } catch (err) {
+      feedback.toast(err instanceof Error ? err.message : "Failed to run AI extraction", { tone: "error" });
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const initializeMergeDecisions = () => {
+    const decisions: Record<string, MergeDecision> = {};
+
+    mergeableFields.forEach(({ key, aiValue, currentValue }) => {
+      const hasAi = aiValue.trim().length > 0;
+      const hasCurrent = currentValue.trim().length > 0;
+
+      if (hasAi && hasCurrent && aiValue.trim().toLowerCase() !== currentValue.trim().toLowerCase()) {
+        decisions[key] = { field: key, choice: "keep" };
+      } else if (hasAi && !hasCurrent) {
+        decisions[key] = { field: key, choice: "take" };
+      } else if (!hasAi && hasCurrent) {
+        decisions[key] = { field: key, choice: "keep" };
+      } else {
+        decisions[key] = { field: key, choice: "keep" };
+      }
+    });
+
+    setMergeDecisions(decisions);
+  };
+
+  const handleMergeChoice = (field: string, choice: "keep" | "take" | "merge", mergedValue?: string) => {
+    setMergeDecisions(prev => ({
+      ...prev,
+      [field]: { field, choice, mergedValue },
+    }));
+  };
+
+  const applyMergeDecisions = async () => {
+    if (!parsedData) return;
+
+    const { createCareerId } = await import("@shared/career");
+    const now = Date.now();
+    const prov = createProvenance(
+      { sourceType: "cv-import", sourceLabel: "CV Import (AI)", verification: "ai-suggested" },
+      now,
+    );
+
+    const updatedCareer = { ...career };
+    let hasChanges = false;
+
+    // Apply decisions to identity fields
+    const identityUpdates: Partial<typeof updatedCareer.identity> = {};
+
+    if (mergeDecisions.fullName?.choice === "take") {
+      identityUpdates.fullName = parsedData.fullName;
+      hasChanges = true;
+    } else if (mergeDecisions.fullName?.choice === "merge" && mergeDecisions.fullName.mergedValue) {
+      identityUpdates.fullName = mergeDecisions.fullName.mergedValue;
+      hasChanges = true;
+    }
+
+    if (mergeDecisions.headline?.choice === "take") {
+      identityUpdates.headline = parsedData.headline;
+      hasChanges = true;
+    } else if (mergeDecisions.headline?.choice === "merge" && mergeDecisions.headline.mergedValue) {
+      identityUpdates.headline = mergeDecisions.headline.mergedValue;
+      hasChanges = true;
+    }
+
+    if (mergeDecisions.location?.choice === "take") {
+      identityUpdates.location = parsedData.location;
+      hasChanges = true;
+    } else if (mergeDecisions.location?.choice === "merge" && mergeDecisions.location.mergedValue) {
+      identityUpdates.location = mergeDecisions.location.mergedValue;
+      hasChanges = true;
+    }
+
+    if (Object.keys(identityUpdates).length > 0) {
+      updatedCareer.identity = { ...updatedCareer.identity, ...identityUpdates };
+    }
+
+    // Apply summary decision
+    if (mergeDecisions.summary?.choice !== "keep") {
+      const newSummary = mergeDecisions.summary.choice === "take"
+        ? parsedData.summary
+        : mergeDecisions.summary.mergedValue || parsedData.summary;
+
+      if (newSummary.trim()) {
+        const newSummaryEntry = {
+          id: createCareerId("sum"),
+          text: newSummary,
+          provenance: prov,
+        };
+        // Handle both v1 and v2 summary types
+        if (isCareerProfile(updatedCareer)) {
+          updatedCareer.summaries = [newSummaryEntry as any, ...updatedCareer.summaries];
+        } else {
+          // MasterProfile has MasterSummary which requires label
+          (updatedCareer as MasterProfile).summaries = [
+            { ...newSummaryEntry, label: "AI Import" } as any,
+            ...updatedCareer.summaries,
+          ];
+        }
+        hasChanges = true;
+      }
+    }
+
+    // Apply skills decision
+    if (mergeDecisions.skills?.choice !== "keep") {
+      const newSkills = mergeDecisions.skills.choice === "take"
+        ? parsedData.skills
+        : (mergeDecisions.skills.mergedValue || parsedData.skills.join(", ")).split(",").map(s => s.trim()).filter(Boolean);
+
+      if (newSkills.length > 0) {
+        const newSkillEntries = newSkills.map(name => ({
+          id: createCareerId("skl"),
+          name,
+          category: "Confirmed",
+          proficiency: "core" as const,
+          evidence: "",
+          provenance: prov,
+        }));
+        updatedCareer.skills = [...newSkillEntries, ...updatedCareer.skills];
+        hasChanges = true;
+      }
+    }
+
+    // Apply experience (add new entries)
+    if (parsedData.experience.length > 0) {
+      const newExpEntries = parsedData.experience.map(exp => {
+        const dateParts = exp.dateRange.split(/[-–—]/);
+        const startDate = dateParts[0]?.trim() || "";
+        const endDatePart = dateParts[1]?.trim() || "";
+        const current = /present|current|now/i.test(exp.dateRange);
+
+        return {
+          id: createCareerId("exp"),
+          role: exp.title,
+          company: exp.company,
+          location: exp.location,
+          startDate,
+          endDate: current ? "" : endDatePart,
+          current,
+          summary: "",
+          responsibilities: [],
+          bullets: exp.bullets.map(b => ({
+            id: createCareerId("bul"),
+            text: b,
+            provenance: prov,
+          })),
+          skillsUsed: [],
+          provenance: prov,
+        };
+      });
+      updatedCareer.experience = [...newExpEntries, ...updatedCareer.experience];
+      hasChanges = true;
+    }
+
+    // Apply education
+    if (parsedData.education.length > 0) {
+      const newEduEntries = parsedData.education.map(edu => ({
+        id: createCareerId("edu"),
+        institution: edu.institution,
+        degree: edu.degree,
+        dateRange: edu.dateRange,
+        details: edu.details,
+        provenance: prov,
+      }));
+      updatedCareer.education = [...newEduEntries, ...updatedCareer.education];
+      hasChanges = true;
+    }
+
+    // Apply certifications
+    if (parsedData.certifications.length > 0) {
+      const newCertEntries = parsedData.certifications.map(cert => ({
+        id: createCareerId("cert"),
+        name: cert,
+        issuer: "",
+        date: "",
+        provenance: prov,
+      }));
+      updatedCareer.certifications = [...newCertEntries, ...updatedCareer.certifications];
+      hasChanges = true;
+    }
+
+    // Apply projects
+    if (parsedData.projects.length > 0) {
+      const newProjEntries = parsedData.projects.map(proj => ({
+        id: createCareerId("prj"),
+        name: proj.name,
+        description: proj.description,
+        technologies: proj.technologies,
+        url: proj.url || "",
+        provenance: prov,
+      }));
+      updatedCareer.projects = [...newProjEntries, ...updatedCareer.projects];
+      hasChanges = true;
+    }
+
+    // Apply languages
+    if (parsedData.languages.length > 0) {
+      if (isCareerProfile(updatedCareer)) {
+        // v1: languages is string[]
+        const newLangEntries = parsedData.languages.filter(l => !updatedCareer.languages.includes(l));
+        updatedCareer.languages = [...newLangEntries, ...updatedCareer.languages];
+      } else {
+        // v2: languages is MasterLanguage[]
+        const existingNames = new Set(updatedCareer.languages.map(l => l.name.toLowerCase()));
+        const newLangEntries = parsedData.languages
+          .filter(l => !existingNames.has(l.toLowerCase()))
+          .map(lang => ({
+            id: createCareerId("lang"),
+            name: lang,
+            proficiency: "",
+            provenance: prov,
+          }));
+        (updatedCareer as MasterProfile).languages = [...newLangEntries, ...updatedCareer.languages];
+      }
+      hasChanges = true;
+    }
+
+    // Apply publications and awards
+    if (parsedData.publicationsAndAwards.length > 0) {
+      if (isCareerProfile(updatedCareer)) {
+        const newPubEntries = parsedData.publicationsAndAwards.map(pub => ({
+          id: createCareerId("pub"),
+          title: pub,
+          venue: "",
+          date: "",
+          url: "",
+          provenance: prov,
+        }));
+        (updatedCareer as any).publications = [...newPubEntries, ...((updatedCareer as any).publications || [])];
+        hasChanges = true;
+      }
+    }
+
+    if (hasChanges) {
+      updatedCareer.updatedAt = now;
+      await onSaveCareer(updatedCareer, `Imported CV data from ${extraction?.fileName || "file"}`);
+      feedback.toast("CV data imported successfully. Review AI-suggested entries in Career Profile.", { tone: "success" });
+      onClose();
+    } else {
+      feedback.toast("No changes to apply.", { tone: "info" });
+    }
+  };
+
+  const renderMergeField = ({ key, label, aiValue, currentValue }: { key: string; label: string; aiValue: string; currentValue: string }) => {
+    const decision = mergeDecisions[key];
+    const hasConflict = aiValue && currentValue && aiValue.trim().toLowerCase() !== currentValue.trim().toLowerCase();
+    const hasAi = aiValue.trim().length > 0;
+    const hasCurrent = currentValue.trim().length > 0;
+
+    if (!hasAi && !hasCurrent) return null;
+
+    return (
+      <Card variant="borderless" className="p-4 space-y-3">
+        <div className="font-body-strong text-ink-primary">{label}</div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* Current (My) Value */}
+          <div className={`rounded-lg border p-3 ${hasCurrent ? "bg-bg-surface" : "bg-bg-subtle/50"}`}>
+            <div className="flex items-center gap-1.5 font-caption2 text-ink-muted mb-2">
+              <ShieldCheck size={10} strokeWidth={ICON_STROKE} className="text-state-success" />
+              <span>My Record (Verified)</span>
+            </div>
+            <div className="font-mono font-caption1 text-ink-secondary min-h-[40px] whitespace-pre-wrap">
+              {currentValue || <span className="text-ink-muted italic">(empty)</span>}
+            </div>
+          </div>
+
+          {/* AI Extracted Value */}
+          <div className={`rounded-lg border p-3 ${hasAi ? "bg-accent-tint/30" : "bg-bg-subtle/50"}`}>
+            <div className="flex items-center gap-1.5 font-caption2 text-ink-muted mb-2">
+              <Sparkles size={10} strokeWidth={ICON_STROKE} className="text-accent-text" />
+              <span>AI Extracted (Suggested)</span>
+            </div>
+            <div className="font-mono font-caption1 text-ink-secondary min-h-[40px] whitespace-pre-wrap">
+              {aiValue || <span className="text-ink-muted italic">(not found in CV)</span>}
+            </div>
+          </div>
+        </div>
+
+        {/* Merge Controls */}
+        {hasConflict && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line-subtle">
+            <span className="font-caption2 text-ink-muted">Conflict detected — choose:</span>
+            <Button
+              variant={decision?.choice === "keep" ? "primary" : "ghost"}
+              size="sm"
+              onClick={() => handleMergeChoice(key, "keep")}
+            >
+              Keep Mine
+            </Button>
+            <Button
+              variant={decision?.choice === "take" ? "primary" : "ghost"}
+              size="sm"
+              onClick={() => handleMergeChoice(key, "take")}
+            >
+              Take Incoming
+            </Button>
+            <Button
+              variant={decision?.choice === "merge" ? "primary" : "ghost"}
+              size="sm"
+              onClick={() => {
+                const merged = prompt(`Merge values:\n\nMine: ${currentValue}\n\nIncoming: ${aiValue}\n\nEnter merged value:`, currentValue);
+                if (merged !== null) handleMergeChoice(key, "merge", merged);
+              }}
+            >
+              Merge
+            </Button>
+            {decision?.choice === "merge" && decision.mergedValue && (
+              <span className="font-caption2 text-state-success ml-2">Merged: {decision.mergedValue.slice(0, 50)}...</span>
+            )}
+          </div>
+        )}
+
+        {!hasConflict && hasAi && !hasCurrent && (
+          <div className="pt-2 border-t border-line-subtle">
+            <Button variant="secondary" size="sm" onClick={() => handleMergeChoice(key, "take")}>
+              <ArrowRight size={12} strokeWidth={2} /> Add to Profile
+            </Button>
+          </div>
+        )}
+
+        {!hasConflict && !hasAi && hasCurrent && (
+          <div className="pt-2 border-t border-line-subtle">
+            <span className="font-caption1 text-ink-muted">No AI suggestion for this field — keeping verified record.</span>
+          </div>
+        )}
+      </Card>
+    );
+  };
+
+  if (step === "pick") {
+    return (
+      <div ref={pickStepRef} tabIndex={-1} className="max-w-2xl mx-auto space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="font-title2 font-semibold text-ink-primary">AI-Assisted CV Import</h2>
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            <X size={16} strokeWidth={ICON_STROKE} />
+          </Button>
+        </div>
+
+        <Card variant="tint" className="p-8 text-center">
+          <FileText size={48} strokeWidth={ICON_STROKE} className="mx-auto text-accent-text mb-4" />
+          <h3 className="font-title3 font-semibold text-ink-primary mb-2">Upload your CV</h3>
+          <p className="font-body text-ink-secondary mb-6 max-w-md mx-auto">
+            Upload a PDF, DOCX, or TXT file. Eave will extract the text locally, then use AI to structure it into your Career Profile with full review control.
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+            <Button variant="primary" size="lg" onClick={handlePickFile} className="w-full sm:w-auto">
+              <FileText size={16} strokeWidth={ICON_STROKE} />
+              <span>Choose CV File</span>
+            </Button>
+            <Button variant="secondary" size="lg" onClick={onClose} className="w-full sm:w-auto">
+              Cancel
+            </Button>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt"
+            onChange={handleFileSelect}
+            className="hidden"
+          />
+        </Card>
+
+        <Notice tone="info" compact message="File is processed locally — text extracted on your machine. AI extraction only runs with your explicit consent. Every extracted field is tagged as AI-suggested — never auto-accepted. You control merge decisions: Keep mine / Take incoming / Merge." />
+      </div>
+    );
+  }
+
+  if (step === "extract") {
+    return (
+      <div ref={extractStepRef} tabIndex={-1} className="max-w-2xl mx-auto space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="font-title2 font-semibold text-ink-primary">Extracting Text…</h2>
+          <Button variant="ghost" size="sm" onClick={() => setStep("pick")}>
+            <X size={16} strokeWidth={ICON_STROKE} />
+          </Button>
+        </div>
+
+        <Card variant="tint" className="p-8 text-center">
+          <Loader2 size={48} strokeWidth={ICON_STROKE} className="mx-auto text-accent-text mb-4 animate-spin" />
+          <h3 className="font-title3 font-semibold text-ink-primary mb-2">Reading your CV</h3>
+          <p className="font-body text-ink-secondary">Extracting text from <strong>{extraction?.fileName || "file"}</strong>…</p>
+        </Card>
+      </div>
+    );
+  }
+
+  // Step === "review"
+  const tabsItems = [
+    { id: "side-by-side", label: "Side-by-Side Review" },
+    { id: "ai-extracted", label: "AI Extracted Only" },
+    { id: "original", label: "Original Text" },
+  ];
+
+  return (
+    <div ref={reviewStepRef} tabIndex={-1} className="max-w-5xl mx-auto space-y-4 h-[calc(100vh-200px)] flex flex-col">
+      <div className="flex items-center justify-between flex-shrink-0">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="sm" onClick={() => setStep("pick")}>
+            <ArrowLeft size={16} strokeWidth={ICON_STROKE} />
+          </Button>
+          <h2 className="font-title2 font-semibold text-ink-primary">Review &amp; Merge</h2>
+          {extraction && (
+            <span className="font-caption2 text-ink-muted bg-bg-subtle px-2 py-0.5 rounded">
+              {extraction.fileName} · {extraction.charCount.toLocaleString()} chars
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={runAiExtraction} loading={aiLoading} disabled={!!aiResult}>
+            <RefreshCw size={14} strokeWidth={ICON_STROKE} />
+            <span>Re-run AI Extraction</span>
+          </Button>
+          <Button variant="primary" size="sm" onClick={applyMergeDecisions} loading={saving} disabled={!parsedData}>
+            <Check size={14} strokeWidth={2} />
+            <span>Apply to Profile</span>
+          </Button>
+        </div>
+      </div>
+
+      {aiLoading && (
+        <Card variant="tint" className="p-4 text-center">
+          <Loader2 size={24} strokeWidth={ICON_STROKE} className="mx-auto text-accent-text mb-2 animate-spin" />
+          <p className="font-body text-ink-secondary">AI is structuring your CV data…</p>
+        </Card>
+      )}
+
+      {!aiLoading && !parsedData && aiResult && (
+        <Card variant="borderless" className="p-4">
+          <Notice tone="warning" compact message="The AI returned a response that couldn't be parsed as structured data. Raw output shown below." />
+          <Textarea
+            label="Raw AI Output"
+            rows={15}
+            value={aiResult}
+            readOnly
+            className="font-mono font-caption1"
+          />
+        </Card>
+      )}
+
+      {parsedData && (
+        <div className="flex-1 overflow-hidden flex flex-col">
+          <Tabs
+            items={tabsItems}
+            value={activeTab}
+            onChange={(id) => setActiveTab(id as "side-by-side" | "ai-extracted" | "original")}
+            ariaLabel="CV Import Review Tabs"
+            className="flex-shrink-0"
+          />
+
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {activeTab === "side-by-side" && (
+              <div className="space-y-4">
+                <Notice tone="info" compact message="For each field with a conflict, choose Keep Mine (your verified record), Take Incoming (AI extraction), or Merge (combine both). Fields without conflicts can be added with one click." />
+                <div className="space-y-4">
+                  {mergeableFields.map(field => renderMergeField(field))}
+
+                  {/* Experience section */}
+                  {parsedData.experience.length > 0 && (
+                    <Card variant="borderless" className="p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="font-body-strong text-ink-primary">Experience ({parsedData.experience.length} entries)</div>
+                        <span className="font-caption2 text-ink-muted">All entries will be added as AI-suggested</span>
+                      </div>
+                      <div className="space-y-2 max-h-60 overflow-y-auto">
+                        {parsedData.experience.map((exp, idx) => (
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-3 font-caption1">
+                            <div className="font-medium text-ink-primary">
+                              {exp.title} {exp.company ? ` @ ${exp.company}` : ""} {exp.dateRange ? `(${exp.dateRange})` : ""}
+                            </div>
+                            {exp.location && <div className="text-ink-secondary">📍 {exp.location}</div>}
+                            {exp.bullets.length > 0 && (
+                              <ul className="mt-1 ml-4 list-disc space-y-0.5">
+                                {exp.bullets.slice(0, 3).map((b, i) => (
+                                  <li key={i} className="text-ink-secondary">{b}</li>
+                                ))}
+                                {exp.bullets.length > 3 && <li className="text-ink-muted">+{exp.bullets.length - 3} more</li>}
+                              </ul>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                  {/* Education section */}
+                  {parsedData.education.length > 0 && (
+                    <Card variant="borderless" className="p-4 space-y-3">
+                      <div className="font-body-strong text-ink-primary">Education ({parsedData.education.length} entries)</div>
+                      <div className="space-y-1">
+                        {parsedData.education.map((edu, idx) => (
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-2 font-caption1">
+                            <div className="font-medium text-ink-primary">{edu.degree} — {edu.institution}</div>
+                            {edu.dateRange && <div className="text-ink-secondary">{edu.dateRange}</div>}
+                            {edu.details && <div className="text-ink-secondary">{edu.details}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                  {/* Projects section */}
+                  {parsedData.projects.length > 0 && (
+                    <Card variant="borderless" className="p-4 space-y-3">
+                      <div className="font-body-strong text-ink-primary">Projects ({parsedData.projects.length} entries)</div>
+                      <div className="space-y-1">
+                        {parsedData.projects.map((proj, idx) => (
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-2 font-caption1">
+                            <div className="font-medium text-ink-primary">{proj.name}</div>
+                            {proj.description && <div className="text-ink-secondary">{proj.description.slice(0, 120)}…</div>}
+                            {proj.technologies.length > 0 && <div className="text-ink-muted">Tech: {proj.technologies.join(", ")}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                  {/* Certifications, Languages, Publications */}
+                  {(parsedData.certifications.length > 0 || parsedData.languages.length > 0 || parsedData.publicationsAndAwards.length > 0) && (
+                    <Card variant="borderless" className="p-4 space-y-3">
+                      {parsedData.certifications.length > 0 && (
+                        <div>
+                          <div className="font-caption2 text-ink-muted mb-1">Certifications</div>
+                          <div className="flex flex-wrap gap-1">{parsedData.certifications.map((c, i) => <span key={i} className="px-2 py-0.5 bg-accent-tint text-accent-text rounded font-caption2">{c}</span>)}</div>
+                        </div>
+                      )}
+                      {parsedData.languages.length > 0 && (
+                        <div>
+                          <div className="font-caption2 text-ink-muted mb-1">Languages</div>
+                          <div className="flex flex-wrap gap-1">{parsedData.languages.map((l, i) => <span key={i} className="px-2 py-0.5 bg-accent-tint text-accent-text rounded font-caption2">{l}</span>)}</div>
+                        </div>
+                      )}
+                      {parsedData.publicationsAndAwards.length > 0 && (
+                        <div>
+                          <div className="font-caption2 text-ink-muted mb-1">Publications &amp; Awards</div>
+                          <ul className="ml-4 list-disc space-y-0.5 font-caption1 text-ink-secondary">
+                            {parsedData.publicationsAndAwards.map((p, i) => <li key={i}>{p}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                    </Card>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "ai-extracted" && (
+              <Card variant="borderless" className="h-full">
+                <Textarea
+                  label="AI Extracted Output (Markdown)"
+                  rows={35}
+                  value={aiResult}
+                  readOnly
+                  className="font-mono font-caption1 h-full"
+                />
+              </Card>
+            )}
+
+            {activeTab === "original" && extraction?.ok && (
+              <Card variant="borderless" className="h-full">
+                <Textarea
+                  label="Original Extracted Text"
+                  rows={35}
+                  value={extraction.text}
+                  readOnly
+                  className="font-mono font-caption1 h-full"
+                />
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

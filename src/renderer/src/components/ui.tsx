@@ -1,8 +1,10 @@
-import {
+import React, {
   forwardRef,
   useEffect,
   useId,
+  useMemo,
   useRef,
+  useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
@@ -11,6 +13,7 @@ import {
 } from "react";
 import type { FeedbackActionKind, FeedbackTone } from "@shared/feedback";
 import { feedback, useFeedbackStore } from "../lib/feedbackService";
+import { cn } from "../lib/utils";
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,7 +30,7 @@ export const FOCUS_RING =
 /* ------------------------------------------------------------------ Button */
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonSize = "xs" | "sm" | "md" | "lg";
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
@@ -41,9 +44,10 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: "h-[28px] px-2.5 text-[12px] rounded-lg gap-1.5",
-  md: "h-[32px] px-3 text-[13px] rounded-lg gap-1.5",
-  lg: "h-[36px] px-4 text-[13.5px] rounded-lg gap-2",
+  xs: "h-btn-sm px-space-3 font-caption2 rounded-md gap-space-1.5",
+  sm: "h-btn-sm px-space-3 font-body rounded-md gap-space-2",
+  md: "h-btn-md px-space-4 font-body rounded-md gap-space-2",
+  lg: "h-btn-lg px-space-5 font-body-strong rounded-lg gap-space-2.5",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -75,7 +79,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`relative inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.98] disabled:pointer-events-none ${FOCUS_RING} ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`relative inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-[background-color,border-color,color,transform,opacity] transition-fast active:scale-[0.98] disabled:pointer-events-none ${FOCUS_RING} ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     >
       {loading && (
@@ -96,7 +100,7 @@ export type IconButtonVariant = "ghost" | "bordered" | "primary";
 
 export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   "aria-label": string;
-  size?: "xs" | "sm" | "md";
+  size?: "xs" | "sm" | "md" | "lg";
   variant?: IconButtonVariant;
   active?: boolean;
   rounded?: "lg" | "full";
@@ -116,8 +120,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   },
   ref,
 ): JSX.Element {
-  const dims =
-    size === "xs" ? "h-[26px] w-[26px]" : size === "sm" ? "h-[30px] w-[30px]" : "h-[34px] w-[34px]";
+  const dims = size === "xs" ? "h-btn-xs w-btn-xs" : size === "sm" ? "h-btn-sm w-btn-sm" : size === "md" ? "h-btn-md w-btn-md" : "h-btn-lg w-btn-lg";
   const radius = rounded === "full" ? "rounded-full" : "rounded-lg";
 
   const surface =
@@ -133,7 +136,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     <button
       ref={ref}
       type={type}
-      className={`inline-flex shrink-0 items-center justify-center transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 ${FOCUS_RING} ${dims} ${radius} ${surface} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center transition-[background-color,border-color,color,transform,opacity] transition-fast active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40 ${FOCUS_RING} ${dims} ${radius} ${surface} ${className}`}
       {...rest}
     >
       {children}
@@ -144,83 +147,181 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
 /* ----------------------------------------------------------- Form Controls */
 
 const FIELD_BASE =
-  "w-full rounded-lg border bg-bg-surface text-[13.5px] text-ink-primary placeholder:text-ink-muted transition-[border-color,box-shadow,background-color] duration-150 focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent-soft disabled:cursor-not-allowed disabled:opacity-50";
+  "w-full rounded-lg border bg-bg-surface font-body placeholder:text-ink-muted transition-[border-color,box-shadow,background-color] transition-fast focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent-soft disabled:cursor-not-allowed disabled:opacity-50";
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   error?: boolean;
+  errorId?: string;
+  hintId?: string;
+  label?: string;
+  labelId?: string;
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { error = false, className = "", ...rest },
+  { error = false, errorId, hintId, label, labelId, className = "", ...rest },
   ref,
 ): JSX.Element {
+  const inputId = useId();
+  const finalLabelId = labelId ?? (label ? `${inputId}-label` : undefined);
+
   return (
-    <input
-      ref={ref}
-      aria-invalid={error || undefined}
-      className={`${FIELD_BASE} h-9 px-3 ${
-        error
-          ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
-          : "border-line hover:border-line-strong"
-      } ${className}`}
-      {...rest}
-    />
+    <div className="w-full">
+      {label ? (
+        <label id={finalLabelId} className="block mb-space-1 font-caption2 font-medium text-ink-secondary">
+          {label}
+          <input
+            ref={ref}
+            id={inputId}
+            aria-invalid={error || undefined}
+            aria-describedby={error ? errorId : hintId}
+            className={`${FIELD_BASE} h-input-md px-space-3 mt-space-1 ${
+              error
+                ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+                : "border-line hover:border-line-strong"
+            } ${className}`}
+            {...rest}
+          />
+        </label>
+      ) : (
+        <input
+          ref={ref}
+          id={inputId}
+          aria-invalid={error || undefined}
+          aria-describedby={error ? errorId : hintId}
+          aria-labelledby={finalLabelId}
+          className={`${FIELD_BASE} h-input-md px-space-3 ${
+            error
+              ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+              : "border-line hover:border-line-strong"
+          } ${className}`}
+          {...rest}
+        />
+      )}
+    </div>
   );
 });
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
   error?: boolean;
+  errorId?: string;
+  hintId?: string;
+  label?: string;
+  labelId?: string;
 }
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea(
-  { error = false, className = "", ...rest },
+  { error = false, errorId, hintId, label, labelId, className = "", ...rest },
   ref,
 ): JSX.Element {
+  const textareaId = useId();
+  const finalLabelId = labelId ?? (label ? `${textareaId}-label` : undefined);
+
   return (
-    <textarea
-      ref={ref}
-      aria-invalid={error || undefined}
-      className={`${FIELD_BASE} resize-y px-3 py-2 leading-relaxed ${
-        error
-          ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
-          : "border-line hover:border-line-strong"
-      } ${className}`}
-      {...rest}
-    />
+    <div className="w-full">
+      {label ? (
+        <label id={finalLabelId} className="block mb-space-1 font-caption2 font-medium text-ink-secondary">
+          {label}
+          <textarea
+            ref={ref}
+            id={textareaId}
+            aria-invalid={error || undefined}
+            aria-describedby={error ? errorId : hintId}
+            className={`${FIELD_BASE} min-h-[96px] resize-y px-space-3 py-space-2 leading-relaxed mt-space-1 ${
+              error
+                ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+                : "border-line hover:border-line-strong"
+            } ${className}`}
+            {...rest}
+          />
+        </label>
+      ) : (
+        <textarea
+          ref={ref}
+          id={textareaId}
+          aria-invalid={error || undefined}
+          aria-describedby={error ? errorId : hintId}
+          aria-labelledby={finalLabelId}
+          className={`${FIELD_BASE} min-h-[96px] resize-y px-space-3 py-space-2 leading-relaxed ${
+            error
+              ? "border-state-error focus-visible:border-state-error focus-visible:ring-state-error-soft"
+              : "border-line hover:border-line-strong"
+          } ${className}`}
+          {...rest}
+        />
+      )}
+    </div>
   );
 });
 
 export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "children"> {
   options: [string, string][];
   error?: boolean;
+  label?: string;
+  labelId?: string;
 }
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { options, error = false, className = "", ...rest },
+  { options, error = false, label, labelId, className = "", ...rest },
   ref,
 ): JSX.Element {
+  const selectId = useId();
+  const finalLabelId = labelId ?? (label ? `${selectId}-label` : undefined);
+
   return (
-    <div className="relative w-full">
-      <select
-        ref={ref}
-        aria-invalid={error || undefined}
-        className={`${FIELD_BASE} h-9 appearance-none pl-3 pr-8 ${
-          error ? "border-state-error" : "border-line hover:border-line-strong"
-        } ${className}`}
-        {...rest}
-      >
-        {options.map(([value, label]) => (
-          <option key={value} value={value} className="bg-bg-surface text-ink-primary">
-            {label}
-          </option>
-        ))}
-      </select>
-      <ChevronDown
-        size={14}
-        strokeWidth={ICON_STROKE}
-        aria-hidden="true"
-        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted"
-      />
+    <div className="w-full">
+      {label ? (
+        <label id={finalLabelId} className="block mb-space-1 font-caption2 font-medium text-ink-secondary">
+          {label}
+          <div className="relative mt-space-1">
+            <select
+              ref={ref}
+              id={selectId}
+              aria-invalid={error || undefined}
+              className={`${FIELD_BASE} h-input-md appearance-none pl-space-3 pr-8 ${
+                error ? "border-state-error" : "border-line hover:border-line-strong"
+              } ${className}`}
+              {...rest}
+            >
+              {options.map(([value, label]) => (
+                <option key={value} value={value} className="bg-bg-surface text-ink-primary">
+                  {label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={14}
+              strokeWidth={ICON_STROKE}
+              aria-hidden="true"
+              className="pointer-events-none absolute right-space-3 top-1/2 -translate-y-1/2 text-ink-muted"
+            />
+          </div>
+        </label>
+      ) : (
+        <div className="relative">
+          <select
+            ref={ref}
+            id={selectId}
+            aria-invalid={error || undefined}
+            aria-labelledby={finalLabelId}
+            className={`${FIELD_BASE} h-input-md appearance-none pl-space-3 pr-8 ${
+              error ? "border-state-error" : "border-line hover:border-line-strong"
+            } ${className}`}
+            {...rest}
+          >
+            {options.map(([value, label]) => (
+              <option key={value} value={value} className="bg-bg-surface text-ink-primary">
+                {label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            size={14}
+            strokeWidth={ICON_STROKE}
+            aria-hidden="true"
+            className="pointer-events-none absolute right-space-3 top-1/2 -translate-y-1/2 text-ink-muted"
+          />
+        </div>
+      )}
     </div>
   );
 });
@@ -240,6 +341,8 @@ export function FieldMessage({
   message: string | null | undefined;
   className?: string;
 }): JSX.Element | null {
+  const generatedId = useId();
+  const stableId = id ?? generatedId;
   if (!message) return null;
   const Icon = tone === "error" ? AlertCircle : tone === "warning" ? AlertTriangle : Info;
   const color =
@@ -252,10 +355,10 @@ export function FieldMessage({
 
   return (
     <div
-      id={id}
+      id={stableId}
       role={tone === "error" ? "alert" : "status"}
       aria-live={tone === "error" ? "assertive" : "polite"}
-      className={`mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug ${color} ${className}`}
+      className={`mt-1.5 flex items-start gap-1.5 font-caption1 leading-snug ${color} ${className}`}
     >
       <Icon size={13} strokeWidth={ICON_STROKE} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span>
@@ -277,12 +380,15 @@ export function Switch({
   onChange,
   label,
   disabled = false,
+  describedBy,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
+  describedBy?: string;
 }): JSX.Element {
+  const switchId = useId();
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
     if (disabled) return;
     if (e.key === " " || e.key === "Enter") {
@@ -292,27 +398,32 @@ export function Switch({
   };
 
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onKeyDown={handleKeyDown}
-      onClick={() => !disabled && onChange(!checked)}
-      className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
-        checked
-          ? "border-accent bg-accent"
-          : "border-line-strong bg-bg-elevated hover:border-ink-muted"
-      }`}
-    >
-      <span
-        aria-hidden="true"
-        className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-150 ${
-          checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
+    <label className="inline-flex items-center gap-space-2 cursor-pointer">
+      <button
+        type="button"
+        id={switchId}
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        aria-describedby={describedBy}
+        disabled={disabled}
+        onKeyDown={handleKeyDown}
+        onClick={() => !disabled && onChange(!checked)}
+        className={`relative inline-flex h-switch-track-h w-switch-track-w shrink-0 cursor-pointer items-center rounded-full border transition-colors transition-fast disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING} ${
+          checked
+            ? "border-accent bg-accent"
+            : "border-line-strong bg-bg-elevated hover:border-ink-muted"
         }`}
-      />
-    </button>
+      >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none inline-block h-switch-thumb w-switch-thumb rounded-full shadow-sm transition-transform transition-fast ${
+            checked ? "translate-x-[18px] bg-accent-fg" : "translate-x-[2px] bg-ink-secondary"
+          }`}
+        />
+      </button>
+      <span className="font-body text-ink-primary">{label}</span>
+    </label>
   );
 }
 
@@ -335,7 +446,7 @@ export function Tabs<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center gap-0.5 rounded-lg border border-line-subtle bg-bg-subtle p-0.5 ${className}`}
+      className={`inline-flex items-center gap-space-0.5 rounded-lg border border-line-subtle bg-bg-subtle p-space-0.5 ${className}`}
     >
       {items.map((item) => {
         const active = item.id === value;
@@ -346,7 +457,7 @@ export function Tabs<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${FOCUS_RING} ${
+            className={`inline-flex items-center gap-space-1.5 rounded-md px-space-2.5 py-space-1 font-caption2 font-medium transition-colors ${FOCUS_RING} ${
               active
                 ? "bg-bg-elevated text-ink-primary shadow-sm"
                 : "text-ink-muted hover:text-ink-primary"
@@ -414,7 +525,7 @@ export function Popover({
       ref={panelRef}
       role={role}
       aria-label={ariaLabel}
-      className={`animate-popover absolute top-full z-[var(--z-popover)] mt-2 rounded-xl border border-line bg-bg-popover shadow-popover ${
+      className={`animate-popover absolute top-full z-[var(--z-popover)] mt-space-2 rounded-lg border border-line bg-bg-popover shadow-popover ${
         align === "right" ? "right-0" : "left-0"
       } ${widthClass} ${className}`}
     >
@@ -506,7 +617,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/55 p-space-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -518,15 +629,15 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className="animate-popover w-full max-w-[408px] rounded-2xl border border-line bg-bg-popover p-5 text-ink-primary shadow-dialog outline-none"
+        className="animate-popover w-full max-w-[408px] rounded-2xl border border-line bg-bg-popover p-space-5 text-ink-primary shadow-dialog outline-none"
       >
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-space-3">
           <div>
-            <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.01em] text-ink-primary">
+            <h2 id={titleId} className="text-title3 font-semibold tracking-[-0.01em] text-ink-primary">
               {title}
             </h2>
             {description && (
-              <p id={descId} className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">
+              <p id={descId} className="mt-space-1.5 font-body text-ink-secondary leading-relaxed">
                 {description}
               </p>
             )}
@@ -535,8 +646,8 @@ export function Dialog({
             <X size={14} strokeWidth={ICON_STROKE} />
           </IconButton>
         </div>
-        {children && <div className="mt-4">{children}</div>}
-        {footer && <div className="mt-5 flex items-center justify-end gap-2">{footer}</div>}
+        {children && <div className="mt-space-4">{children}</div>}
+        {footer && <div className="mt-space-5 flex items-center justify-end gap-space-2">{footer}</div>}
       </div>
     </div>
   );
@@ -544,27 +655,102 @@ export function Dialog({
 
 /* ----------------------------------------------------------------- Tooltip */
 
-/** Lightweight CSS-positioned tooltip for icon-only controls. */
+/** Accessible tooltip with proper ARIA semantics for keyboard and screen-reader support. */
 export function Tooltip({
   label,
   side = "bottom",
   children,
+  delayMs = 150,
 }: {
   label: string;
   side?: "top" | "bottom";
   children: ReactNode;
+  delayMs?: number;
 }): JSX.Element {
+  const [isVisible, setIsVisible] = useState(false);
+  const tooltipId = useId();
+  const timeoutRef = useRef<number | null>(null);
+  const childRef = useRef<HTMLElement>(null);
+
+  // Only one child element is allowed
+  const child = React.Children.only(children) as React.ReactElement;
+
+  const showTooltip = () => {
+    if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
+    timeoutRef.current = window.setTimeout(() => setIsVisible(true), delayMs);
+  };
+
+  const hideTooltip = () => {
+    if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
+    setIsVisible(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      hideTooltip();
+      childRef.current?.blur();
+    }
+  };
+
+  const handleFocus = () => {
+    showTooltip();
+  };
+
+  const handleBlur = () => {
+    hideTooltip();
+  };
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
+    };
+  }, []);
+
+  // Clone child with enhanced props
+  const enhancedChild = React.cloneElement(child, {
+    ref: childRef,
+    "aria-describedby": isVisible ? tooltipId : undefined,
+    onMouseEnter: (e: React.MouseEvent) => {
+      if (!child.props.disabled) {
+        child.props.onMouseEnter?.(e);
+        showTooltip();
+      }
+    },
+    onMouseLeave: (e: React.MouseEvent) => {
+      child.props.onMouseLeave?.(e);
+      hideTooltip();
+    },
+    onFocus: (e: React.FocusEvent) => {
+      if (!child.props.disabled) {
+        child.props.onFocus?.(e);
+        handleFocus();
+      }
+    },
+    onBlur: (e: React.FocusEvent) => {
+      child.props.onBlur?.(e);
+      handleBlur();
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      child.props.onKeyDown?.(e);
+      handleKeyDown(e);
+    },
+  });
+
   return (
-    <span className="group/tip relative inline-flex">
-      {children}
-      <span
-        role="tooltip"
-        className={`pointer-events-none absolute left-1/2 z-[var(--z-popover)] -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 text-[11px] font-medium text-ink-primary opacity-0 shadow-popover transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 ${
-          side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
-        }`}
-      >
-        {label}
-      </span>
+    <span className="relative inline-flex">
+      {enhancedChild}
+      {isVisible && (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          className={`pointer-events-none absolute left-1/2 z-[var(--z-popover)] -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 font-caption2 font-medium text-ink-primary shadow-popover animate-fade-in ${
+            side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
+          }`}
+        >
+          {label}
+        </span>
+      )}
     </span>
   );
 }
@@ -628,14 +814,14 @@ export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: 
     <div
       role="status"
       aria-live={liveRegion}
-      className={`pointer-events-auto animate-entry flex max-w-[440px] items-start gap-2.5 rounded-xl border bg-bg-popover px-3.5 py-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
+      className={`pointer-events-auto animate-entry flex max-w-[440px] items-start gap-space-2.5 rounded-lg border bg-bg-popover px-space-3.5 py-space-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
     >
       <div className="shrink-0 mt-0.5">{TONE_ICONS[toast.tone]}</div>
       <div className="flex-1 min-w-0">
         {toast.title && (
           <div className="font-medium text-ink-primary">{toast.title}</div>
         )}
-        <div className="text-[12.5px] text-ink-secondary leading-snug">
+        <div className="font-caption2 text-ink-secondary leading-snug">
           <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
           {toast.message}
         </div>
@@ -748,11 +934,11 @@ export function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       aria-live={tone === "error" ? "assertive" : "polite"}
-      className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border sm:flex-nowrap ${
-        compact ? "px-3 py-2 text-[12px]" : "px-4 py-2.5 text-[12.5px]"
+      className={`flex flex-wrap items-center justify-between gap-space-2.5 rounded-lg border sm:flex-nowrap ${
+        compact ? "px-space-3 py-space-2 font-caption2" : "px-space-4 py-space-2.5 font-body"
       } ${s.wrap} ${className}`}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+      <div className="flex min-w-0 flex-1 items-start gap-space-2.5">
         <Icon
           size={15}
           strokeWidth={ICON_STROKE}
@@ -761,12 +947,12 @@ export function Notice({
         />
         <div className="min-w-0 leading-snug">
           <span className="sr-only">{s.sr}</span>
-          {title && <span className={`mr-1.5 font-semibold ${s.title}`}>{title}</span>}
+          {title && <span className={`mr-space-1.5 font-semibold ${s.title}`}>{title}</span>}
           <span className={tone === "error" ? "text-ink-primary" : ""}>{message}</span>
         </div>
       </div>
       {(action || onDismiss) && (
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-space-1.5">
           {action}
           {onDismiss && (
             <IconButton
@@ -847,20 +1033,26 @@ export function StatusIndicator({
   tone = "neutral",
   pulse = false,
   label,
+  icon,
   className = "",
 }: {
   tone?: StatusTone;
   pulse?: boolean;
   label?: string;
+  icon?: React.ReactNode;
   className?: string;
 }): JSX.Element {
   const t = TONE_CLASSES_STATUS[tone];
   return (
-    <span className={`inline-flex items-center gap-1.5 text-[12px] text-ink-muted ${className}`}>
-      <span
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${t.dot} ${pulse ? "animate-pulse-soft" : ""}`}
-        aria-hidden="true"
-      />
+    <span className={`inline-flex items-center gap-space-1.5 font-caption2 text-ink-muted ${className}`}>
+      {icon ? (
+        <span className="shrink-0" aria-hidden="true">{icon}</span>
+      ) : (
+        <span
+          className={`h-status-dot w-status-dot shrink-0 rounded-full ${t.dot} ${pulse ? "animate-pulse-soft" : ""}`}
+          aria-hidden="true"
+        />
+      )}
       {label && <span>{label}</span>}
     </span>
   );
@@ -882,11 +1074,11 @@ export function StatusPill({
   const t = TONE_CLASSES_STATUS[tone];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${t.pill} ${className}`}
+      className={`inline-flex items-center gap-space-1.5 rounded-full px-space-2.5 py-space-0.5 font-caption2 font-medium ${t.pill} ${className}`}
     >
       {dot && (
         <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${t.dot} ${pulse ? "animate-pulse-soft" : ""}`}
+          className={`h-status-dot w-status-dot shrink-0 rounded-full ${t.dot} ${pulse ? "animate-pulse-soft" : ""}`}
           aria-hidden="true"
         />
       )}
@@ -913,13 +1105,13 @@ export function EmptyState({
   return (
     <div className={`flex flex-col ${className}`}>
       {icon && (
-        <div className="mb-3.5 grid h-[34px] w-[34px] place-items-center rounded-[10px] bg-accent-tint text-accent-text">
+        <div className="mb-space-3.5 grid h-icon-md w-icon-md place-items-center rounded-lg bg-accent-tint text-accent-text">
           {icon}
         </div>
       )}
-      <div className="text-[18px] font-medium tracking-[-0.015em] text-ink-primary">{title}</div>
+      <div className="font-title3 font-medium tracking-[-0.015em] text-ink-primary">{title}</div>
       {description && (
-        <p className="mt-1 text-[13.5px] leading-relaxed text-ink-secondary">{description}</p>
+        <p className="mt-space-1 font-body leading-relaxed text-ink-secondary">{description}</p>
       )}
       {children}
     </div>
@@ -943,9 +1135,58 @@ export function LoadingState({
   className?: string;
 }): JSX.Element {
   return (
-    <div className={`inline-flex items-center gap-2 text-[12.5px] text-ink-muted ${className}`}>
+    <div className={`inline-flex items-center gap-space-2 font-caption2 text-ink-muted ${className}`}>
       <Spinner size={14} />
       <span>{label}</span>
+    </div>
+  );
+}
+
+/* ----------------------------------------- Virtual List (CSS content-visibility based) */
+
+export interface VirtualListProps<T> {
+  items: T[];
+  renderItem: (item: T, index: number) => ReactNode;
+  itemKey: (item: T, index: number) => string;
+  /** Estimated height of each item in pixels for contain-intrinsic-size */
+  estimatedItemHeight?: number;
+  /** Additional className for the list container */
+  className?: string;
+  /** Role for the list container */
+  role?: string;
+  /** Aria label for the list container */
+  ariaLabel?: string;
+}
+
+/**
+ * VirtualList using CSS content-visibility: auto for efficient rendering.
+ * This leverages the browser's native content visibility optimization to skip
+ * rendering off-screen items without requiring a fixed-height container or
+ * external dependencies. Works best when items have similar heights.
+ */
+export function VirtualList<T>({
+  items,
+  renderItem,
+  itemKey,
+  estimatedItemHeight = 120,
+  className = "",
+  role = "list",
+  ariaLabel,
+}: VirtualListProps<T>): JSX.Element {
+  return (
+    <div role={role} aria-label={ariaLabel} className={className}>
+      {items.map((item, index) => (
+        <div
+          key={itemKey(item, index)}
+          role="listitem"
+          style={{
+            contentVisibility: "auto",
+            containIntrinsicSize: `${estimatedItemHeight}px`,
+          }}
+        >
+          {renderItem(item, index)}
+        </div>
+      ))}
     </div>
   );
 }
@@ -962,8 +1203,8 @@ export function SectionHeading({
   className?: string;
 }): JSX.Element {
   return (
-    <div className={`flex items-center justify-between gap-2 ${className}`}>
-      <h2 className="text-[12px] font-medium text-ink-muted">{children}</h2>
+    <div className={`flex items-center justify-between gap-space-2 ${className}`}>
+      <h2 className="font-caption2 font-medium text-ink-muted">{children}</h2>
       {action}
     </div>
   );
@@ -974,7 +1215,7 @@ export function Card({
   className = "",
   children,
 }: {
-  variant?: "surface" | "subtle" | "tint";
+  variant?: "surface" | "subtle" | "tint" | "borderless";
   className?: string;
   children: ReactNode;
 }): JSX.Element {
@@ -982,9 +1223,11 @@ export function Card({
     variant === "tint"
       ? "bg-accent-tint border border-accent-border"
       : variant === "subtle"
-        ? "bg-bg-subtle border border-line-subtle"
+        ? "bg-bg-subtle"
+        : variant === "borderless"
+        ? "bg-bg-surface"
         : "bg-bg-surface border border-line-subtle";
-  return <div className={`rounded-xl ${styles} ${className}`}>{children}</div>;
+  return <div className={`rounded-lg p-card ${styles} ${className}`}>{children}</div>;
 }
 
 export function Spinner({
@@ -1009,9 +1252,9 @@ export function Spinner({
   );
 }
 
-export function Kbd({ children }: { children: ReactNode }): JSX.Element {
+export function Kbd({ children, ariaLabel }: { children: ReactNode; ariaLabel: string }): JSX.Element {
   return (
-    <kbd className="inline-flex items-center rounded-[5px] border border-line bg-bg-surface px-1.5 py-[1px] font-mono text-[11px] leading-[1.35] text-ink-secondary">
+    <kbd aria-label={ariaLabel} className="inline-flex items-center rounded-[5px] border border-line bg-bg-surface px-space-2 py-[1px] font-mono font-caption2 leading-[1.35] text-ink-secondary">
       {children}
     </kbd>
   );
@@ -1032,8 +1275,8 @@ export function LevelMeter({
 }): JSX.Element {
   const scale = active ? Math.min(1, Math.max(0, level * 9)) : 0;
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-[11.5px] text-ink-muted">{label}</span>
+    <div className="flex items-center gap-space-2">
+      <span className="font-caption2 text-ink-muted">{label}</span>
       <div
         className="h-1.5 w-28 overflow-hidden rounded-full bg-bg-elevated"
         role="meter"
@@ -1046,6 +1289,716 @@ export function LevelMeter({
           className="h-full w-full origin-left rounded-full bg-state-success transition-transform duration-75"
           style={{ transform: `scaleX(${scale})` }}
         />
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- RangeSlider */
+
+/** Accessible range slider with proper ARIA semantics, keyboard support, and value announcements. */
+export interface RangeSliderProps {
+  /** Current value */
+  value: number;
+  /** Minimum value */
+  min: number;
+  /** Maximum value */
+  max: number;
+  /** Step increment */
+  step?: number;
+  /** Called when value changes (during drag) */
+  onChange: (value: number) => void;
+  /** Called when user commits the value (on mouse up, key up, touch end) */
+  onCommit?: (value: number) => void;
+  /** Accessible label for the slider (also used as visible label) */
+  label: string;
+  /** Format function for aria-valuetext (e.g., value => `${value}%`) */
+  formatValue?: (value: number) => string;
+  /** Optional ID for the slider */
+  id?: string;
+  /** Whether the slider is disabled */
+  disabled?: boolean;
+  /** Show current value on thumb as visual tooltip */
+  showValue?: boolean;
+  /** Optional hint text displayed below the slider */
+  hint?: string;
+}
+
+export function RangeSlider({
+  value,
+  min,
+  max,
+  step = 1,
+  onChange,
+  onCommit,
+  label,
+  formatValue,
+  id,
+  disabled = false,
+  showValue = false,
+  hint,
+}: RangeSliderProps): JSX.Element {
+  const sliderId = useId();
+  const finalId = id ?? sliderId;
+  const labelId = `${finalId}-label`;
+  const valueId = `${finalId}-value`;
+  const hintId = hint ? `${finalId}-hint` : undefined;
+  const [isFocused, setIsFocused] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [showTooltip, setShowTooltip] = useState(false);
+  const [announcedValue, setAnnouncedValue] = useState<string>("");
+
+  // Calculate percentage for visual track
+  const percentage = ((value - min) / (max - min)) * 100;
+
+  // Generate accessible value text
+  const valueText = formatValue ? formatValue(value) : `${Math.round(value)}`;
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newValue = parseFloat(e.target.value);
+    if (!Number.isNaN(newValue)) {
+      onChange(newValue);
+      // Update announced value for screen readers
+      const announcement = formatValue ? formatValue(newValue) : `${Math.round(newValue)}`;
+      setAnnouncedValue(announcement);
+    }
+  };
+
+  const handleCommit = () => {
+    onCommit?.(value);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    let newValue = value;
+    const stepValue = step;
+
+    switch (e.key) {
+      case "ArrowRight":
+      case "ArrowUp":
+        e.preventDefault();
+        newValue = Math.min(max, value + stepValue);
+        break;
+      case "ArrowLeft":
+      case "ArrowDown":
+        e.preventDefault();
+        newValue = Math.max(min, value - stepValue);
+        break;
+      case "Home":
+        e.preventDefault();
+        newValue = min;
+        break;
+      case "End":
+        e.preventDefault();
+        newValue = max;
+        break;
+      case "PageUp":
+        e.preventDefault();
+        newValue = Math.min(max, value + stepValue * 10);
+        break;
+      case "PageDown":
+        e.preventDefault();
+        newValue = Math.max(min, value - stepValue * 10);
+        break;
+    }
+
+    if (newValue !== value) {
+      onChange(newValue);
+      // Announce new value to screen readers via live region
+      const announcement = formatValue ? formatValue(newValue) : `${Math.round(newValue)}`;
+      setAnnouncedValue(announcement);
+    }
+  };
+
+  const handleMouseDown = () => setIsDragging(true);
+  const handleMouseUp = () => {
+    if (isDragging) {
+      setIsDragging(false);
+      handleCommit();
+    }
+  };
+  const handleTouchEnd = () => handleCommit();
+  const handleBlur = () => {
+    setIsFocused(false);
+    handleCommit();
+  };
+
+  // Build the aria-describedby list
+  const describedBy = [valueId, hintId].filter(Boolean).join(" ") || undefined;
+
+  return (
+    <div className="relative range-slider-value" onMouseEnter={() => !disabled && setShowTooltip(true)} onMouseLeave={() => setShowTooltip(false)}>
+      {/* Visible label */}
+      <label id={labelId} htmlFor={finalId} className="block mb-1.5 font-caption2 font-medium text-ink-secondary">
+        {label}
+      </label>
+
+      <div className="relative">
+        <input
+          id={finalId}
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
+          onMouseDown={handleMouseDown}
+          onMouseUp={handleMouseUp}
+          onTouchEnd={handleTouchEnd}
+          onFocus={() => setIsFocused(true)}
+          onBlur={handleBlur}
+          disabled={disabled}
+          aria-labelledby={labelId}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          aria-valuetext={valueText}
+          aria-orientation="horizontal"
+          aria-describedby={describedBy}
+          className={`h-slider-track-h w-full cursor-pointer accent-accent appearance-none bg-transparent ${FOCUS_RING} ${
+            disabled ? "opacity-40 cursor-not-allowed" : ""
+          }`}
+          style={{
+            // Custom track styling via CSS variables
+            "--slider-track-bg": "var(--bg-subtle)",
+            "--slider-track-active": "var(--accent)",
+            "--slider-thumb-size": "var(--slider-thumb-size)",
+          } as React.CSSProperties}
+        />
+        {/* Visual track with filled portion */}
+        <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+          <div
+            className="absolute left-0 top-1/2 h-slider-track-h -translate-y-1/2 rounded-full bg-bg-subtle"
+            style={{ width: "100%" }}
+          />
+          <div
+            className="absolute left-0 top-1/2 h-slider-track-h -translate-y-1/2 rounded-full bg-accent transition-all duration-75 ease-out"
+            style={{ width: `${percentage}%` }}
+          />
+          {/* Thumb */}
+          <div
+            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-slider-thumb h-slider-thumb rounded-full bg-accent border-2 border-bg-app shadow-sm transition-transform duration-75 ease-out ${
+              isFocused || isDragging ? "scale-110" : ""
+            }`}
+            style={{ left: `${percentage}%` }}
+          >
+            {showValue && (isFocused || isDragging || showTooltip) && (
+              <span
+                id={`${finalId}-tooltip`}
+                role="tooltip"
+                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-mono font-medium text-ink-inverse bg-ink-primary shadow-lg animate-fade-in pointer-events-none"
+                style={{ transform: "translate(-50%, -4px)" }}
+              >
+                {valueText}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Live region for value announcements */}
+      <span id={valueId} className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcedValue || valueText}
+      </span>
+
+      {/* Hint text */}
+      {hint && (
+        <p id={hintId} className="mt-1 text-[11px] leading-snug text-ink-muted">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------- SegmentedControl */
+
+export type SegmentedControlSize = "sm" | "md";
+
+export interface SegmentedControlOption<T> {
+  value: T;
+  label: string;
+  icon?: ReactNode;
+  disabled?: boolean;
+}
+
+export interface SegmentedControlProps<T> {
+  options: SegmentedControlOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  size?: SegmentedControlSize;
+  ariaLabel: string;
+  className?: string;
+  fullWidth?: boolean;
+}
+
+/**
+ * Segmented control (WAI-ARIA role="radiogroup") for mutually exclusive choices.
+ * Keyboard: ArrowLeft/Right to navigate, Enter/Space to select, Home/End for first/last.
+ */
+export function SegmentedControl<T>({
+  options,
+  value,
+  onChange,
+  size = "md",
+  ariaLabel,
+  className = "",
+  fullWidth = false,
+}: SegmentedControlProps<T>): JSX.Element {
+  const radiogroupId = useId();
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const enabledIndices = options
+      .map((opt, i) => (!opt.disabled ? i : -1))
+      .filter((i) => i !== -1);
+    const currentPos = enabledIndices.indexOf(index);
+    let nextIndex = index;
+
+    switch (e.key) {
+      case "ArrowRight":
+        e.preventDefault();
+        if (currentPos < enabledIndices.length - 1) nextIndex = enabledIndices[currentPos + 1];
+        break;
+      case "ArrowLeft":
+        e.preventDefault();
+        if (currentPos > 0) nextIndex = enabledIndices[currentPos - 1];
+        break;
+      case "Home":
+        e.preventDefault();
+        nextIndex = enabledIndices[0];
+        break;
+      case "End":
+        e.preventDefault();
+        nextIndex = enabledIndices[enabledIndices.length - 1];
+        break;
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        if (!options[index].disabled) onChange(options[index].value);
+        return;
+    }
+
+    if (nextIndex !== index) {
+      buttonRefs.current[nextIndex]?.focus();
+    }
+  };
+
+  const isSmall = size === "sm";
+  const btnClass = isSmall
+    ? "h-7 px-2 text-[11px] font-medium"
+    : "h-btn-sm px-3 font-body rounded-md";
+  const containerClass = isSmall ? "rounded-lg p-0.5" : "rounded-lg p-0.5";
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      id={radiogroupId}
+      className={cn(
+        "inline-flex items-center gap-0.5 bg-bg-subtle border border-line",
+        containerClass,
+        fullWidth && "w-full",
+        className,
+      )}
+    >
+      {options.map((option, index) => {
+        const isSelected = option.value === value;
+        return (
+          <button
+            key={String(option.value)}
+            ref={(el) => (buttonRefs.current[index] = el)}
+            type="button"
+            role="radio"
+            aria-checked={isSelected}
+            aria-disabled={option.disabled || undefined}
+            disabled={option.disabled}
+            onClick={() => !option.disabled && onChange(option.value)}
+            onKeyDown={(e) => handleKeyDown(e, index)}
+            className={cn(
+              "relative inline-flex items-center justify-center gap-1.5 rounded-md transition-colors",
+              FOCUS_RING,
+              btnClass,
+              isSelected
+                ? "bg-bg-elevated text-ink-primary shadow-sm"
+                : "text-ink-secondary hover:text-ink-primary",
+              option.disabled && "opacity-40 cursor-not-allowed",
+            )}
+          >
+            {option.icon && <span className="shrink-0" aria-hidden="true">{option.icon}</span>}
+            <span>{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------- SettingRow */
+
+export interface SettingRowProps {
+  label: string;
+  description?: string;
+  children: ReactNode;
+  className?: string;
+  /** Optional leading icon or status indicator */
+  leading?: ReactNode;
+}
+
+/**
+ * Consistent settings row layout: label + description on left, control on right.
+ * Matches macOS System Settings / Apple HIG patterns.
+ */
+export function SettingRow({
+  label,
+  description,
+  children,
+  className = "",
+  leading,
+}: SettingRowProps): JSX.Element {
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-space-4 px-space-4 py-space-3 rounded-lg border border-line-subtle bg-bg-surface hover:bg-bg-hover transition-colors",
+        className,
+      )}
+    >
+      {leading && <div className="shrink-0 mt-0.5" aria-hidden="true">{leading}</div>}
+      <div className="flex-1 min-w-0">
+        <label className="font-body font-medium text-ink-primary">{label}</label>
+        {description && (
+          <p className="mt-0.5 font-caption1 text-ink-secondary leading-snug">{description}</p>
+        )}
+      </div>
+      <div className="shrink-0 ml-auto">{children}</div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------- NavItem */
+
+export interface NavItemProps {
+  label: string;
+  icon?: ReactNode;
+  badge?: string | number;
+  active?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+  onKeyDown?: (e: React.KeyboardEvent) => void;
+  className?: string;
+  /** Additional aria attributes */
+  "aria-current"?: "page" | "step" | "location" | "date" | "time" | "true" | "false";
+  role?: "menuitem" | "tab" | "button" | "link";
+}
+
+/**
+ * Navigation item for sidebars, menus, or tab bars.
+ * Follows Apple HIG: consistent hit area, clear active state, optional badge.
+ */
+export function NavItem({
+  label,
+  icon,
+  badge,
+  active = false,
+  disabled = false,
+  onClick,
+  onKeyDown,
+  className = "",
+  "aria-current": ariaCurrent,
+  role = "button",
+}: NavItemProps): JSX.Element {
+  const handleClick = () => {
+    if (!disabled && onClick) onClick();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (onClick) onClick();
+    }
+    onKeyDown?.(e);
+  };
+
+  return (
+    <button
+      type="button"
+      role={role}
+      aria-current={ariaCurrent}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      onClick={handleClick}
+      onKeyDown={handleKeyDown}
+      className={cn(
+        "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left transition-colors",
+        FOCUS_RING,
+        active ? "bg-accent-tint text-accent-text" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary",
+        disabled && "opacity-40 cursor-not-allowed",
+        className,
+      )}
+    >
+      {icon && <span className="shrink-0" aria-hidden="true">{icon}</span>}
+      <span className="flex-1 truncate font-body">{label}</span>
+      {badge !== undefined && (
+        <span
+          className={cn(
+            "inline-flex items-center justify-center min-w-[20px] h-4 rounded-full px-1.5 font-caption2 font-semibold",
+            active ? "bg-accent-border text-accent-text" : "bg-bg-elevated text-ink-muted",
+          )}
+          aria-label={typeof badge === "number" ? `${badge} items` : String(badge)}
+        >
+          {badge}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/* ----------------------------------------------------------- StatusDot */
+
+export type StatusDotTone = "neutral" | "accent" | "success" | "warning" | "error";
+export type StatusDotSize = "sm" | "md" | "lg";
+
+export interface StatusDotProps {
+  tone?: StatusDotTone;
+  pulse?: boolean;
+  size?: StatusDotSize;
+  className?: string;
+  /** Accessible label for screen readers */
+  label?: string;
+}
+
+const TONE_CLASSES_DOT: Record<StatusDotTone, string> = {
+  neutral: "bg-ink-muted",
+  accent: "bg-accent",
+  success: "bg-state-success",
+  warning: "bg-state-warning",
+  error: "bg-state-error",
+};
+
+const SIZE_CLASSES_DOT: Record<StatusDotSize, string> = {
+  sm: "h-1.5 w-1.5",
+  md: "h-status-dot w-status-dot",
+  lg: "h-3 w-3",
+};
+
+/**
+ * Minimal status indicator dot. Use inline with text or as a leading indicator.
+ * Semantic colors only—no hardcoded values.
+ */
+export function StatusDot({
+  tone = "neutral",
+  pulse = false,
+  size = "md",
+  className = "",
+  label,
+}: StatusDotProps): JSX.Element {
+  const dotClass = cn(
+    "shrink-0 rounded-full",
+    TONE_CLASSES_DOT[tone],
+    SIZE_CLASSES_DOT[size],
+    pulse && "animate-pulse-soft",
+    className,
+  );
+
+  if (label) {
+    return (
+      <span className="inline-flex items-center gap-1.5 font-caption1 text-ink-secondary" role="status" aria-label={label}>
+        <span className={dotClass} aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  return <span className={dotClass} aria-hidden="true" />;
+}
+
+/* ---------------------------------------------------------- CommandPalette */
+
+export interface CommandPaletteItem {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: ReactNode;
+  keywords?: string[];
+  section?: string;
+  action: () => void;
+  disabled?: boolean;
+  shortcut?: string;
+}
+
+export interface CommandPaletteProps {
+  items: CommandPaletteItem[];
+  open: boolean;
+  onClose: () => void;
+  onAction: (item: CommandPaletteItem) => void;
+  placeholder?: string;
+  className?: string;
+}
+
+/**
+ * Command Palette (⌘K) — fuzzy search over actions with keyboard navigation.
+ * Follows macOS Spotlight / Raycast patterns: instant filtering, arrow nav, Enter to execute.
+ */
+export function CommandPalette({
+  items,
+  open,
+  onClose,
+  onAction,
+  placeholder = "Search commands…",
+  className = "",
+}: CommandPaletteProps): JSX.Element | null {
+  const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+
+  // Filter items by query (fuzzy match on label, description, keywords)
+  const filteredItems = useMemo(() => {
+    if (!query.trim()) return items;
+    const q = query.toLowerCase();
+    return items
+      .filter((item) => {
+        if (item.disabled) return false;
+        const haystack = [item.label, item.description, ...(item.keywords || [])]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return q.split(" ").every((part) => haystack.includes(part));
+      })
+      .slice(0, 20);
+  }, [items, query]);
+
+  // Reset selection when query or items change
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [query, filteredItems]);
+
+  // Focus input on open
+  useEffect(() => {
+    if (open) {
+      previousActiveRef.current = document.activeElement as HTMLElement | null;
+      setTimeout(() => inputRef.current?.focus(), 0);
+    } else {
+      previousActiveRef.current?.focus();
+      previousActiveRef.current = null;
+    }
+  }, [open]);
+
+  // Handle keyboard navigation
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    switch (e.key) {
+      case "Escape":
+        e.preventDefault();
+        onClose();
+        break;
+      case "ArrowDown":
+        e.preventDefault();
+        setSelectedIndex((i) => Math.min(i + 1, filteredItems.length - 1));
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        setSelectedIndex((i) => Math.max(i - 1, 0));
+        break;
+      case "Enter":
+        e.preventDefault();
+        if (filteredItems[selectedIndex]) {
+          onAction(filteredItems[selectedIndex]);
+          onClose();
+        }
+        break;
+      case "Tab":
+        if (filteredItems[selectedIndex]) {
+          e.preventDefault();
+          onAction(filteredItems[selectedIndex]);
+          onClose();
+        }
+        break;
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div
+      className={cn(
+        "fixed inset-0 z-[var(--z-modal)] flex items-start justify-center pt-16 px-4 pointer-events-none",
+        className,
+      )}
+      onClick={onClose}
+    >
+      <div
+        className="pointer-events-auto w-full max-w-2xl animate-popover rounded-2xl border border-line bg-bg-popover shadow-dialog overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+      >
+        <div className="relative p-3">
+          <label htmlFor="command-palette-input" className="sr-only">
+            Command palette search
+          </label>
+          <input
+            ref={inputRef}
+            id="command-palette-input"
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            className="w-full h-10 rounded-lg border border-line bg-bg-surface pl-10 pr-4 font-body text-ink-primary placeholder:text-ink-muted focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent-soft"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <kbd className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-mono font-medium text-ink-muted" aria-hidden="true">
+            ⌘K
+          </kbd>
+        </div>
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-label="Commands"
+          className="max-h-[400px] overflow-auto"
+        >
+          {filteredItems.length === 0 ? (
+            <div className="px-4 py-6 text-center text-ink-muted">No commands match</div>
+          ) : (
+            filteredItems.map((item, index) => (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={index === selectedIndex}
+                aria-disabled={item.disabled || undefined}
+                disabled={item.disabled}
+                onClick={() => {
+                  if (!item.disabled) {
+                    onAction(item);
+                    onClose();
+                  }
+                }}
+                onMouseEnter={() => setSelectedIndex(index)}
+                className={cn(
+                  "w-full flex items-start gap-3 px-3 py-2.5 text-left transition-colors",
+                  index === selectedIndex ? "bg-accent-soft" : "hover:bg-bg-hover",
+                  item.disabled && "opacity-40 cursor-not-allowed",
+                )}
+              >
+                {item.icon && <span className="shrink-0 mt-0.5" aria-hidden="true">{item.icon}</span>}
+                <div className="flex-1 min-w-0">
+                  <div className="font-body text-ink-primary truncate">{item.label}</div>
+                  {item.description && (
+                    <div className="mt-0.5 font-caption2 text-ink-muted truncate">{item.description}</div>
+                  )}
+                  {item.section && (
+                    <div className="mt-0.5 font-caption2 text-ink-muted">{item.section}</div>
+                  )}
+                </div>
+              </button>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

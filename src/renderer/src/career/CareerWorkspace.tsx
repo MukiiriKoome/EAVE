@@ -1,62 +1,81 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
-  applyCareerImportPreview,
-  buildCareerImportPreview,
   createEmptyCareerProfile,
-  type CareerProfile,
+  type CareerProfileUnion,
+  isMasterProfile,
+  type MasterCVDraft,
 } from "@shared/career";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
-import { parseResumeText } from "@shared/cvImport";
 import { normalizeUserProfile } from "@shared/profile";
 import type { UserProfile } from "@shared/types";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
 import { formatProviderLabel, isAiReady } from "../lib/readiness";
 import {
-  Briefcase,
-  Compass,
+  Brain,
+  ChevronDown,
+  Cloud,
   FileText,
   GraduationCap,
   ICON_STROKE,
-  Layers,
+  LayoutDashboard,
   ShieldCheck,
-  Sparkles,
-  Target,
+  Users,
 } from "../components/icons";
-import { FOCUS_RING, LoadingState, StatusPill } from "../components/ui";
-import { ApplicationsWorkspace } from "./ApplicationsWorkspace";
+import { Button, LoadingState, Popover } from "../components/ui";
 import { CareerMemoryPanel } from "./CareerMemoryPanel";
-import { CareerOverview, type CareerSection } from "./CareerOverview";
 import { CareerProfileEditor } from "./CareerProfileEditor";
 import { InterviewPrepWorkspace } from "./InterviewPrepWorkspace";
-import { JobMatchWorkspace } from "./JobMatchWorkspace";
-import { ResumeStudio } from "./ResumeStudio";
+import { CVRenderer, getMasterProfile } from "./CVRenderer";
+import { CVToolbar } from "./CVToolbar";
+import { EditCVPanel } from "./EditCVPanel";
+import { CreateVersionPanel } from "./CreateVersionPanel";
+import { ImproveWithAIPanel } from "./ImproveWithAIPanel";
 
-const NAV_ITEMS: Array<{ id: CareerSection; label: string; icon: LucideIcon }> = [
-  { id: "overview", label: "Overview", icon: Compass },
-  { id: "profile", label: "My Career Profile", icon: GraduationCap },
-  { id: "studio", label: "Resume Studio", icon: FileText },
-  { id: "job-match", label: "Job Match", icon: Target },
-  { id: "applications", label: "Applications & Versions", icon: Briefcase },
-  { id: "interview", label: "Interview Prep", icon: Sparkles },
-  { id: "memory", label: "Career Memory", icon: Layers },
+export type CareerSection =
+  | "cv"
+  | "profile"
+  | "interview-prep"
+  | "career-memory"
+  | "sync-backup";
+
+// Primary nav items (always visible - exactly 4)
+const PRIMARY_NAV_ITEMS: Array<{ id: CareerSection; label: string; icon: LucideIcon; shortcut: number }> = [
+  { id: "cv", label: "CV", icon: FileText, shortcut: 1 },
+  { id: "profile", label: "Career Profile", icon: GraduationCap, shortcut: 2 },
+  { id: "interview-prep", label: "Interview Prep", icon: Brain, shortcut: 3 },
+  { id: "career-memory", label: "Career Memory", icon: Users, shortcut: 4 },
+];
+
+// Secondary nav items (collapsible under "More")
+const SECONDARY_NAV_ITEMS: Array<{ id: CareerSection; label: string; icon: LucideIcon; shortcut: number }> = [
+  { id: "sync-backup", label: "Sync & Backup", icon: Cloud, shortcut: 5 },
 ];
 
 interface Props {
   onOpenAiSettings: () => void;
   onBackToSession: () => void;
+  onLoadIntoSessionContext: (focus: string, instructions: string) => void;
+  onResetCareer: () => Promise<void>;
 }
 
-export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): JSX.Element {
+export function CareerWorkspace({ onOpenAiSettings, onBackToSession, onLoadIntoSessionContext, onResetCareer }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
   const setSessionContext = useStore((s) => s.setSessionContext);
 
-  const [career, setCareer] = useState<CareerProfile | null>(null);
-  const [section, setSection] = useState<CareerSection>("overview");
+  const [career, setCareer] = useState<CareerProfileUnion | null>(null);
+  const [section, setSection] = useState<CareerSection>("cv");
   const [saving, setSaving] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  // CV-specific state
+  const [selectedVersion, setSelectedVersion] = useState<MasterCVDraft | "master" | null>("master");
+  const [editCVOpen, setEditCVOpen] = useState(false);
+  const [createVersionOpen, setCreateVersionOpen] = useState(false);
+  const [improveAIOpen, setImproveAIOpen] = useState(false);
 
   // Shared workflow runner state
   const [running, setRunning] = useState(false);
@@ -85,7 +104,7 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): J
   }, []);
 
   const saveCareer = useCallback(
-    async (next: CareerProfile, toastMsg?: string): Promise<void> => {
+    async (next: CareerProfileUnion, toastMsg?: string): Promise<void> => {
       setSaving(true);
       try {
         const persisted = await window.keet.career.save(next);
@@ -104,18 +123,6 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): J
     },
     [],
   );
-
-  const resetCareer = useCallback(async (): Promise<void> => {
-    setSaving(true);
-    try {
-      const fresh = await window.keet.career.reset();
-      setCareer(fresh);
-      setResult(null);
-      feedback.toast("Career Intelligence data cleared", { tone: "info" });
-    } finally {
-      setSaving(false);
-    }
-  }, []);
 
   const syncToPersistentProfile = useCallback(
     async (nextProfile: UserProfile): Promise<void> => {
@@ -196,33 +203,31 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): J
     void saveCareer({
       ...career,
       contextSettings: { ...career.contextSettings, allowExternalAiProcessing: true },
-    }).then(() => executeWorkflow({ ...pending, userConfirmedExternalSend: true }));
+    } as CareerProfileUnion).then(() => executeWorkflow({ ...pending, userConfirmedExternalSend: true }));
   }, [career, saveCareer, executeWorkflow]);
 
-  const handleQuickOverviewImport = async (): Promise<void> => {
-    if (!career) return;
-    const picked = await window.keet.documents.pickAndExtract();
-    if (picked.cancelled || !picked.result) return;
-    if (!picked.result.ok) {
-      feedback.toast(picked.result.message, { tone: "error" });
-      return;
-    }
-    const parsed = parseResumeText(picked.result.text);
-    const preview = buildCareerImportPreview(
-      parsed,
-      {
-        fileName: picked.result.fileName,
-        format: picked.result.format,
-        importedAt: Date.now(),
-        charCount: picked.result.charCount,
-        excerpt: picked.result.text,
-      },
-      career,
-    );
-    const next = applyCareerImportPreview(career, preview);
-    await saveCareer(next, `Imported ${picked.result.fileName} into Career Profile`);
-    setSection("profile");
-  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.metaKey && !e.ctrlKey) return; // Support both ⌘ (Mac) and Ctrl (Windows/Linux)
+      const shortcut = parseInt(e.key, 10);
+      if (shortcut >= 1 && shortcut <= 5) {
+        e.preventDefault();
+        let item = PRIMARY_NAV_ITEMS.find((i) => i.shortcut === shortcut);
+        if (!item && shortcut >= 5) {
+          item = SECONDARY_NAV_ITEMS[shortcut - 5];
+        }
+        if (item) {
+          setResult(null);
+          setPendingConsent(false);
+          setSection(item.id);
+          const panel = document.getElementById(`career-panel-${item.id}`);
+          panel?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setResult, setPendingConsent, setSection]);
 
   if (!settings || !career) {
     return (
@@ -234,6 +239,30 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): J
 
   const readiness = isAiReady(settings);
   const persistentProfile = normalizeUserProfile(settings.profile);
+  const isV2 = isMasterProfile(career);
+
+  // Get master profile for CV rendering
+  const masterProfile = getMasterProfile(career);
+
+  // Get the selected CV draft for rendering
+  const getCurrentCVDraft = useCallback((): MasterCVDraft | null => {
+    if (selectedVersion === "master" || selectedVersion === null) return null;
+    return selectedVersion;
+  }, [selectedVersion]);
+
+  const currentCVDraft = getCurrentCVDraft();
+
+  // Get master markdown for AI operations
+  const masterMd = useCallback(() => {
+    if (isV2) {
+      const cvDrafts = career.cvDrafts;
+      const masterDraft = cvDrafts?.find(v => v.kind === "master" && v.status !== "archived");
+      return masterDraft?.contentMarkdown || "";
+    }
+    // For v1, compose from career data
+    const { composeMasterResumeMarkdown } = require("@shared/career");
+    return composeMasterResumeMarkdown(career);
+  }, [career, isV2]);
 
   const sharedWorkflowState = {
     running,
@@ -246,142 +275,385 @@ export function CareerWorkspace({ onOpenAiSettings, onBackToSession }: Props): J
     cancel: cancelWorkflow,
   };
 
+  // Handle version change from toolbar
+  const handleVersionChange = useCallback((version: MasterCVDraft | "master") => {
+    setSelectedVersion(version);
+    setResult(null);
+    setPendingConsent(false);
+  }, []);
+
+  // Handle save from EditCVPanel
+  const handleEditCVSave = useCallback(async (updatedDraft: MasterCVDraft | "master", markdown: string) => {
+    if (isMasterProfile(career)) {
+      if (updatedDraft === "master") {
+        // Update master CV draft
+        const drafts = career.cvDrafts?.map(v =>
+          v.kind === "master" && v.status !== "archived"
+            ? { ...v, contentMarkdown: markdown, updatedAt: Date.now() }
+            : v
+        ) || [];
+        await saveCareer({ ...career, cvDrafts: drafts } as CareerProfileUnion, "Saved Master CV");
+      } else {
+        // Update tailored/specialized version
+        const drafts = career.cvDrafts?.map(v =>
+          v.id === updatedDraft.id ? { ...updatedDraft, contentMarkdown: markdown } : v
+        ) || [];
+        await saveCareer({ ...career, cvDrafts: drafts } as CareerProfileUnion, `Saved "${updatedDraft.name}"`);
+      }
+    }
+    setEditCVOpen(false);
+  }, [career, saveCareer]);
+
+  // Handle save from CreateVersionPanel
+  const handleCreateVersionSave = useCallback(async (next: CareerProfileUnion, toastMsg?: string) => {
+    await saveCareer(next, toastMsg);
+    setCreateVersionOpen(false);
+  }, [saveCareer]);
+
+  // Handle export PDF
+  const handleExportPDF = useCallback(async () => {
+    const draft = currentCVDraft;
+    const content = draft?.contentMarkdown || masterMd();
+    const baseName = (draft?.name || "eave-cv").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const { exportResumeToAtsHtml } = await import("@shared/careerLocalAnalysis");
+    const html = exportResumeToAtsHtml(draft?.name || "CV", content);
+
+    const res = await window.keet.career.exportFile({
+      suggestedName: baseName,
+      content: html,
+      format: "pdf",
+    });
+    if (!res.cancelled && !res.error) {
+      feedback.toast(`Exported ${res.fileName}`, { tone: "success" });
+    } else if (res.error) {
+      feedback.toast(res.error, { tone: "error" });
+    }
+  }, [currentCVDraft, masterMd]);
+
+  // Handle print
+  const handlePrint = useCallback(async () => {
+    const draft = currentCVDraft;
+    const content = draft?.contentMarkdown || masterMd();
+    const { exportResumeToAtsHtml } = await import("@shared/careerLocalAnalysis");
+    const htmlContent = exportResumeToAtsHtml(draft?.name || "CV", content);
+
+    const printWindow = window.open("", "_blank", "width=800,height=1000");
+    if (!printWindow) {
+      feedback.toast("Please allow popups to print", { tone: "warning" });
+      return;
+    }
+    printWindow.document.write(htmlContent);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.onload = () => printWindow.print();
+  }, [currentCVDraft, masterMd]);
+
+  // Handle export markdown
+  const handleExportMarkdown = useCallback(async () => {
+    const draft = currentCVDraft;
+    const content = draft?.contentMarkdown || masterMd();
+    const baseName = (draft?.name || "eave-cv").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const { exportResumeToMarkdown } = await import("@shared/careerLocalAnalysis");
+    const md = exportResumeToMarkdown(content);
+
+    const res = await window.keet.career.exportFile({
+      suggestedName: baseName,
+      content: md,
+      format: "md",
+    });
+    if (!res.cancelled && !res.error) {
+      feedback.toast(`Exported ${res.fileName}`, { tone: "success" });
+    } else if (res.error) {
+      feedback.toast(res.error, { tone: "error" });
+    }
+  }, [currentCVDraft, masterMd]);
+
   return (
     <div className="flex h-full flex-col bg-bg-app md:flex-row">
-      {/* Left navigation rail (collapses cleanly into horizontal wrap bar below md/768px) */}
-      <aside className="shrink-0 border-b border-line-subtle bg-bg-subtle p-3 md:flex md:w-[228px] md:flex-col md:border-b-0 md:border-r">
+      {/* Left navigation rail */}
+      <aside className="shrink-0 border-b border-line-subtle bg-bg-subtle p-1.5 md:flex md:w-[228px] md:flex-col md:border-b-0 md:border-r">
         <nav aria-label="Career sections" className="flex flex-wrap gap-1 md:flex-col">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = item.id === section;
-            const badge =
-              item.id === "memory" && career.pendingSuggestions.length > 0
-                ? career.pendingSuggestions.length
-                : null;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setResult(null);
-                  setPendingConsent(false);
-                  setSection(item.id);
-                }}
-                aria-current={active ? "page" : undefined}
-                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${FOCUS_RING} ${
-                  active
-                    ? "bg-accent-tint text-accent-text"
-                    : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Icon size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </span>
-                {badge !== null && (
-                  <span className="rounded-full bg-state-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-state-warning">
-                    {badge}
+          <div
+            role="tablist"
+            aria-orientation="vertical"
+            className="flex flex-col gap-1"
+            onKeyDown={(e) => {
+              const tabs = Array.from(
+                e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])')
+              );
+              const currentIndex = tabs.findIndex((t) => t === document.activeElement);
+              if (currentIndex === -1) return;
+
+              let nextIndex = currentIndex;
+              if (e.key === "ArrowDown") {
+                nextIndex = (currentIndex + 1) % tabs.length;
+              } else if (e.key === "ArrowUp") {
+                nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+              } else if (e.key === "Home") {
+                nextIndex = 0;
+              } else if (e.key === "End") {
+                nextIndex = tabs.length - 1;
+              } else {
+                return;
+              }
+              e.preventDefault();
+              tabs[nextIndex]?.focus();
+              tabs[nextIndex]?.click();
+            }}
+          >
+            {PRIMARY_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.id === section;
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={`career-panel-${item.id}`}
+                  id={`career-tab-${item.id}`}
+                  variant="ghost"
+                  size="sm"
+                  className={`w-full justify-start gap-2 ${active ? "bg-accent-tint text-accent-text" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
+                  onClick={() => {
+                    setResult(null);
+                    setPendingConsent(false);
+                    setSection(item.id);
+                    const panel = document.getElementById(`career-panel-${item.id}`);
+                    panel?.focus();
+                  }}
+                >
+                  <span className="flex items-center gap-2 flex-1">
+                    <Icon size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span>{item.label}</span>
+                    <kbd className="hidden md:inline-flex items-center justify-center h-4 w-4 min-w-[20px] text-[10px] font-semibold text-ink-muted bg-bg-hover rounded border border-line-subtle">
+                      ⌘{item.shortcut}
+                    </kbd>
                   </span>
-                )}
-              </button>
-            );
-          })}
+                </Button>
+              );
+            })}
+
+            {/* "More" dropdown for secondary sections */}
+            <Popover
+              open={moreOpen}
+              onClose={() => setMoreOpen(false)}
+              align="left"
+              widthClass="w-[200px]"
+              ariaLabel="More career sections"
+              role="menu"
+            >
+              <Button
+                type="button"
+                role="tab"
+                aria-selected={false}
+                aria-expanded={moreOpen}
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start gap-2 text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                <span className="flex items-center gap-2 flex-1">
+                  <LayoutDashboard size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  <span>More</span>
+                  <ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                </span>
+              </Button>
+              <div className="py-1" role="menu">
+                {SECONDARY_NAV_ITEMS.map((item, index) => {
+                  const Icon = item.icon;
+                  const active = item.id === section;
+                  const shortcut = index + 5; // ⌘5
+                  return (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      aria-selected={active}
+                      aria-controls={`career-panel-${item.id}`}
+                      id={`career-tab-${item.id}`}
+                      variant="ghost"
+                      size="sm"
+                      className={`w-full justify-start gap-2 ${active ? "bg-accent-tint text-accent-text" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
+                      onClick={() => {
+                        setResult(null);
+                        setPendingConsent(false);
+                        setSection(item.id);
+                        setMoreOpen(false);
+                        const panel = document.getElementById(`career-panel-${item.id}`);
+                        panel?.focus();
+                      }}
+                    >
+                      <span className="flex items-center gap-2 flex-1">
+                        <Icon size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                        <span>{item.label}</span>
+                        <kbd className="hidden md:inline-flex items-center justify-center h-4 w-4 min-w-[20px] text-[10px] font-semibold text-ink-muted bg-bg-hover rounded border border-line-subtle">
+                          ⌘{shortcut}
+                        </kbd>
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </Popover>
+          </div>
         </nav>
 
-        <div className="mt-auto hidden space-y-2 border-t border-line-subtle pt-3 md:block">
-          <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+        <div className="mt-auto hidden space-y-2 border-t border-line-subtle pt-2 md:block">
+          <div className="flex items-center gap-1.5 font-caption2 text-ink-muted">
             <ShieldCheck size={12} strokeWidth={ICON_STROKE} className="text-accent-text" />
             <span>Local-first · Isolated from overlay</span>
           </div>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            className="w-full justify-between"
             onClick={onOpenAiSettings}
-            className="flex w-full items-center justify-between rounded-lg border border-line-subtle bg-bg-surface px-2.5 py-1.5 text-left text-[11.5px] text-ink-secondary hover:border-line-strong hover:text-ink-primary"
           >
             <span className="truncate">{formatProviderLabel(settings)}</span>
-            <StatusPill tone={readiness.ready ? "success" : "warning"} dot>
+            <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  readiness.ready ? "bg-state-success" : "bg-state-warning"
+                }`}
+                aria-hidden="true"
+              />
               {readiness.ready ? "Ready" : "Setup"}
-            </StatusPill>
-          </button>
+            </span>
+          </Button>
         </div>
       </aside>
 
       {/* Main Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-        <div className="mx-auto max-w-[820px] space-y-4">
-          {section === "overview" && (
-            <CareerOverview
-              career={career}
-              persistentProfile={persistentProfile}
-              onNavigate={setSection}
-              onOpenImport={() => void handleQuickOverviewImport()}
-            />
-          )}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {section === "cv" && (
+          <div className="flex h-full flex-col">
+            {/* CV Document Area - white document on dark app background */}
+            <div className="flex-1 flex overflow-y-auto bg-bg-app p-4 md:p-8">
+              <div className="mx-auto w-full max-w-[210mm]">
+                {/* Toolbar */}
+                <div className="mb-4 flex justify-end">
+                  <CVToolbar
+                    career={career}
+                    selectedVersion={currentCVDraft}
+                    onVersionChange={handleVersionChange}
+                    onCreateVersion={() => setCreateVersionOpen(true)}
+                    onEditCV={() => setEditCVOpen(true)}
+                    onImproveWithAI={() => setImproveAIOpen(true)}
+                    onExportPDF={handleExportPDF}
+                    onPrint={handlePrint}
+                    onExportMarkdown={handleExportMarkdown}
+                    aiReady={readiness.ready}
+                    running={running}
+                  />
+                </div>
 
-          {section === "profile" && (
-            <CareerProfileEditor
-              career={career}
-              persistentProfile={persistentProfile}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onSyncToPersistentProfile={syncToPersistentProfile}
-            />
-          )}
+                {/* CV Document Renderer */}
+                <div className="bg-bg-app">
+                  <CVRenderer
+                    cvDraft={currentCVDraft || undefined}
+                    masterProfile={masterProfile || undefined}
+                    title={currentCVDraft?.name || "Master CV"}
+                    printMode={false}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
-          {section === "studio" && (
-            <ResumeStudio
-              career={career}
-              settings={settings}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onOpenAiSettings={onOpenAiSettings}
-              workflowState={sharedWorkflowState}
-            />
-          )}
+        {section === "profile" && (
+          <div className="h-full overflow-y-auto px-1.5 py-2">
+            <div className="mx-auto max-w-[820px] space-y-4" role="tabpanel" aria-labelledby="career-tab-profile" id="career-panel-profile" tabIndex={0}>
+              <CareerProfileEditor
+                career={career}
+                settings={settings}
+                persistentProfile={persistentProfile}
+                saving={saving}
+                onSaveCareer={saveCareer}
+                onSyncToPersistentProfile={syncToPersistentProfile}
+              />
+            </div>
+          </div>
+        )}
 
-          {section === "job-match" && (
-            <JobMatchWorkspace
-              career={career}
-              settings={settings}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onLoadIntoSessionContext={loadIntoSessionContext}
-              onOpenAiSettings={onOpenAiSettings}
-              workflowState={sharedWorkflowState}
-            />
-          )}
+        {section === "interview-prep" && (
+          <div className="h-full overflow-y-auto px-1.5 py-2">
+            <div className="mx-auto max-w-[820px] space-y-4" role="tabpanel" aria-labelledby="career-tab-interview-prep" id="career-panel-interview-prep" tabIndex={0}>
+              <InterviewPrepWorkspace
+                career={career}
+                settings={settings}
+                onSaveCareer={saveCareer}
+                onLoadIntoSessionContext={onLoadIntoSessionContext}
+                onOpenAiSettings={onOpenAiSettings}
+                workflowState={sharedWorkflowState}
+              />
+            </div>
+          </div>
+        )}
 
-          {section === "applications" && (
-            <ApplicationsWorkspace
-              career={career}
-              settings={settings}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onOpenAiSettings={onOpenAiSettings}
-              workflowState={sharedWorkflowState}
-            />
-          )}
+        {section === "career-memory" && (
+          <div className="h-full overflow-y-auto px-1.5 py-2">
+            <div className="mx-auto max-w-[820px] space-y-4" role="tabpanel" aria-labelledby="career-tab-career-memory" id="career-panel-career-memory" tabIndex={0}>
+              <CareerMemoryPanel
+                career={career}
+                saving={saving}
+                onSaveCareer={saveCareer}
+                onResetCareer={onResetCareer}
+              />
+            </div>
+          </div>
+        )}
 
-          {section === "interview" && (
-            <InterviewPrepWorkspace
-              career={career}
-              settings={settings}
-              onSaveCareer={saveCareer}
-              onLoadIntoSessionContext={loadIntoSessionContext}
-              onOpenAiSettings={onOpenAiSettings}
-              workflowState={sharedWorkflowState}
-            />
-          )}
+        {section === "sync-backup" && (
+          <div className="h-full overflow-y-auto px-1.5 py-2">
+            <div className="mx-auto max-w-[820px] space-y-4" role="tabpanel" aria-labelledby="career-tab-sync-backup" id="career-panel-sync-backup" tabIndex={0}>
+              <div className="space-y-4">
+                <div className="font-title2 font-semibold tracking-[-0.015em] text-ink-primary">
+                  Sync &amp; Backup
+                </div>
+                <p className="font-body leading-relaxed text-ink-secondary">
+                  Sync and backup functionality coming soon. This section will include cloud sync,
+                  automated backups, and export/import tools.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
-          {section === "memory" && (
-            <CareerMemoryPanel
-              career={career}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onResetCareer={resetCareer}
-            />
-          )}
-        </div>
+        {/* Modals */}
+        <EditCVPanel
+          career={career}
+          cvDraft={currentCVDraft}
+          isOpen={editCVOpen}
+          onClose={() => setEditCVOpen(false)}
+          onSave={handleEditCVSave}
+          onCancel={() => setEditCVOpen(false)}
+          aiReady={readiness.ready}
+          running={running}
+        />
+
+        <CreateVersionPanel
+          career={career}
+          masterMd={masterMd()}
+          isOpen={createVersionOpen}
+          onClose={() => setCreateVersionOpen(false)}
+          onSaveCareer={handleCreateVersionSave}
+          workflowState={sharedWorkflowState}
+          aiReady={readiness.ready}
+        />
+
+        <ImproveWithAIPanel
+          career={career}
+          cvDraft={currentCVDraft}
+          masterMd={masterMd()}
+          isOpen={improveAIOpen}
+          onClose={() => setImproveAIOpen(false)}
+          onSaveCareer={saveCareer}
+          workflowState={sharedWorkflowState}
+          aiReady={readiness.ready}
+        />
       </div>
     </div>
   );

@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import {
   composeMasterResumeMarkdown,
   createResumeVersion,
+  isCareerProfile,
+  type CareerProfileUnion,
   updateResumeVersionWithHistory,
-  type CareerProfile,
 } from "@shared/career";
 import {
   analyzeResumeAtsLocal,
@@ -18,8 +19,8 @@ import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { Check, Download, FileText, ICON_STROKE, Sparkles } from "../components/icons";
-import { Button, Card, Input, Notice, Select, StatusPill, Textarea } from "../components/ui";
+import { Check, Download, FileText, ICON_STROKE, Zap } from "../components/icons";
+import { Button, Card, Input, Notice, Select, Textarea } from "../components/ui";
 import { CareerDiffViewer, WorkflowOutputCard } from "./careerUiHelpers";
 
 const STUDIO_WORKFLOWS: Array<{ id: CareerWorkflowId; label: string }> = [
@@ -36,10 +37,10 @@ const STUDIO_WORKFLOWS: Array<{ id: CareerWorkflowId; label: string }> = [
 ];
 
 interface Props {
-  career: CareerProfile;
+  career: CareerProfileUnion;
   settings: RendererSettings;
   saving: boolean;
-  onSaveCareer: (next: CareerProfile, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
   onOpenAiSettings: () => void;
   workflowState: {
     running: boolean;
@@ -65,10 +66,15 @@ export function ResumeStudio({
   onOpenAiSettings,
   workflowState,
 }: Props): JSX.Element {
-  const activeVersions = career.resumeVersions.filter((v) => v.status !== "archived");
+  const isV1 = isCareerProfile(career);
+
+  // For v2, use cvDrafts instead of resumeVersions
+  const activeVersions = isV1
+    ? career.resumeVersions.filter((v) => v.status !== "archived")
+    : career.cvDrafts.filter((v) => v.status !== "archived");
   const [selectedId, setSelectedId] = useState<string>(activeVersions[0]?.id ?? "");
   const [draftText, setDraftText] = useState<string>(
-    activeVersions[0]?.contentMarkdown ?? composeMasterResumeMarkdown(career),
+    activeVersions[0]?.contentMarkdown ?? (isV1 ? composeMasterResumeMarkdown(career) : ""),
   );
   const [selectedWorkflow, setSelectedWorkflow] =
     useState<CareerWorkflowId>("resume-ats-optimizer");
@@ -89,6 +95,10 @@ export function ResumeStudio({
 
   const handleSaveDraft = async (): Promise<void> => {
     if (!draftText.trim()) return;
+    if (!isV1) {
+      feedback.toast("Resume Studio editing is only available for legacy Career Profile (v1).", { tone: "warning" });
+      return;
+    }
     if (!selectedVersion) {
       const created = createResumeVersion({
         name: "Master CV",
@@ -150,27 +160,26 @@ export function ResumeStudio({
   return (
     <div className="space-y-4">
       {/* Toolbar: version selector + save + local checks + export */}
-      <Card className="p-4 space-y-3">
+      <Card variant="borderless" className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <FileText size={15} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
-            <span className="text-[13.5px] font-semibold text-ink-primary">Active Resume Draft</span>
+            <span className="font-body-strong font-semibold text-ink-primary">Active Resume Draft</span>
             {selectedVersion && (
-              <StatusPill tone="neutral" dot={false}>
-                {selectedVersion.kind} · {selectedVersion.status}
-              </StatusPill>
+              <span className="font-caption2 text-ink-muted">{selectedVersion.kind} · {selectedVersion.status}</span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {activeVersions.length > 0 && (
               <Select
+                label="Resume version"
                 value={selectedVersion?.id ?? ""}
                 onChange={(e) => setSelectedId(e.target.value)}
                 options={activeVersions.map((v) => [v.id, `${v.name} (${v.kind})`])}
               />
             )}
             <Button variant="secondary" size="sm" onClick={handleRunLocalChecks}>
-              Run Local ATS &amp; Metrics Check
+              Run local ATS &amp; metrics check
             </Button>
             <Button variant="primary" size="sm" loading={saving} onClick={() => void handleSaveDraft()}>
               Save Snapshot
@@ -179,14 +188,15 @@ export function ResumeStudio({
         </div>
 
         <Textarea
+          label="Resume content (Markdown)"
           rows={13}
           value={draftText}
           onChange={(e) => setDraftText(e.target.value)}
           placeholder="Paste a resume draft, import a CV in Career Profile, or build from your verified career records…"
-          className="font-mono text-[12.5px] leading-relaxed"
+          className="font-mono font-caption1 leading-relaxed"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-muted">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-caption2 text-ink-muted">
           <span>
             {draftText.length.toLocaleString()} chars · Never overwrites previous snapshots without saving
           </span>
@@ -207,43 +217,36 @@ export function ResumeStudio({
 
       {/* Local Heuristic ATS & Quantification Results */}
       {atsLocal && (
-        <Card className="p-4 space-y-3">
+        <Card variant="borderless" className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-[13.5px] font-semibold text-ink-primary">
+            <h4 className="font-body-strong font-semibold text-ink-primary">
               Local ATS Heuristic Score: {atsLocal.heuristicScore}/100
             </h4>
-            <StatusPill tone="accent" dot={false}>
-              Heuristic indicator only — never a pass guarantee
-            </StatusPill>
+            <span className="font-caption2 text-ink-muted">Heuristic indicator only — never a pass guarantee</span>
           </div>
           <Notice tone="info" compact message={atsLocal.disclaimer} />
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {atsLocal.checks.map((chk) => (
               <div
                 key={chk.id}
-                className="rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 text-[12px]"
+                className="rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1"
               >
                 <div className="flex items-center justify-between gap-2 font-medium text-ink-primary">
                   <span>{chk.label}</span>
-                  <StatusPill
-                    tone={
-                      chk.status === "pass"
-                        ? "success"
-                        : chk.status === "warn"
-                          ? "warning"
-                          : "error"
-                    }
-                    dot={false}
-                  >
+                  <span className={`font-caption2 font-medium ${
+                    chk.status === "pass" ? "text-state-success"
+                    : chk.status === "warn" ? "text-state-warning"
+                    : "text-state-error"
+                  }`}>
                     {chk.status}
-                  </StatusPill>
+                  </span>
                 </div>
                 <p className="mt-1 text-ink-secondary">{chk.detail}</p>
               </div>
             ))}
           </div>
           {atsLocal.missingKeywords.length > 0 && (
-            <div className="text-[12px] text-ink-secondary">
+            <div className="font-caption1 text-ink-secondary">
               <strong className="text-ink-primary">JD terms not yet in draft:</strong>{" "}
               {atsLocal.missingKeywords.join(", ")} (only include terms that reflect your actual experience).
             </div>
@@ -252,18 +255,18 @@ export function ResumeStudio({
       )}
 
       {quantOps && quantOps.length > 0 && (
-        <Card className="p-4 space-y-2.5">
-          <h4 className="text-[13.5px] font-semibold text-ink-primary">
+        <Card variant="borderless" className="p-4 space-y-2.5">
+          <h4 className="font-body-strong font-semibold text-ink-primary">
             Quantification Opportunities ({quantOps.length} unquantified bullets)
           </h4>
-          <p className="text-[12px] text-ink-secondary">
+          <p className="font-caption1 text-ink-secondary">
             Answer these clarification prompts rather than inventing figures; mark rough approximations as estimates.
           </p>
           <div className="space-y-2">
             {quantOps.slice(0, 5).map((op, idx) => (
               <div
                 key={idx}
-                className="rounded-lg border border-line-subtle bg-bg-subtle p-2.5 text-[12px]"
+                className="rounded-lg border border-line-subtle bg-bg-subtle p-2.5 font-caption1"
               >
                 <div className="font-medium text-ink-primary">&ldquo;{op.bullet}&rdquo;</div>
                 <div className="mt-1 text-ink-secondary">
@@ -276,17 +279,18 @@ export function ResumeStudio({
       )}
 
       {/* AI Optimization Workflows */}
-      <Card className="p-4 space-y-3">
+      <Card variant="borderless" className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-[13.5px] font-semibold text-ink-primary">
+            <h4 className="font-body-strong font-semibold text-ink-primary">
               AI Resume Assistant (Connected Provider)
             </h4>
-            <p className="text-[12px] text-ink-secondary">
+            <p className="font-caption1 text-ink-secondary">
               Includes ATS structure optimization, bullet rewriter, quantifier, formatter, section builder, and all 5 specialty tracks.
             </p>
           </div>
           <Select
+            label="AI workflow"
             value={selectedWorkflow}
             onChange={(e) => setSelectedWorkflow(e.target.value as CareerWorkflowId)}
             options={STUDIO_WORKFLOWS.map((w) => [w.id, w.label])}
@@ -295,14 +299,16 @@ export function ResumeStudio({
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Input
+            label="Target JD / keywords (optional)"
             value={targetJdOptional}
             onChange={(e) => setTargetJdOptional(e.target.value)}
-            placeholder="Optional keywords or target JD snippet…"
+            placeholder="Paste keywords or target JD snippet…"
           />
           <Input
+            label="Focus instructions (optional)"
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
-            placeholder="Optional focus instructions (e.g. tighten bullets for backend scale)…"
+            placeholder="Tighten bullets for backend scale"
           />
         </div>
 
@@ -320,8 +326,8 @@ export function ResumeStudio({
               })
             }
           >
-            <Sparkles size={13} strokeWidth={ICON_STROKE} />
-            <span>Run Selected Workflow</span>
+            <Zap size={13} strokeWidth={ICON_STROKE} />
+            <span>Run selected workflow</span>
           </Button>
         </div>
 
@@ -338,7 +344,7 @@ export function ResumeStudio({
           extraActions={(markdown) => (
             <>
               <Button variant="secondary" size="sm" onClick={() => setProposedDiff(markdown)}>
-                Compare Before &amp; After
+                Compare before &amp; after
               </Button>
               <Button
                 variant="primary"
@@ -378,7 +384,7 @@ export function ResumeStudio({
                   setProposedDiff(null);
                 }}
               >
-                Accept Into Draft
+                Accept into draft
               </Button>
             </div>
           </div>

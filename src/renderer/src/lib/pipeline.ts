@@ -1,4 +1,5 @@
 import type {
+  AnswerDraft,
   RendererSettings,
   Speaker,
   TranscriptEntry,
@@ -16,6 +17,11 @@ import type {
   SessionSnapshot,
   SessionTransitionReason,
 } from "@shared/types";
+import {
+  DEFAULT_MAX_HISTORY_TURNS,
+  isSubstantiveOpeningTurn,
+  selectConversationHistoryWindow,
+} from "../../../shared/history";
 import {
   createEmptySessionContext,
   hasPopulatedSessionContext,
@@ -109,7 +115,8 @@ export function sanitizeTranscriptText(raw: string): string {
 }
 
 const MAX_PIPELINE_HISTORY = 40;
-const MAX_REQUEST_HISTORY_TURNS = 14;
+const MAX_REQUEST_HISTORY_TURNS = DEFAULT_MAX_HISTORY_TURNS;
+const MAX_DRAFTS_PER_ANSWER = 8;
 const MAX_SESSION_TRANSITIONS = 20;
 export const MAX_INFLIGHT_TRANSCRIPTIONS = 3;
 
@@ -153,6 +160,8 @@ export class Pipeline {
   private activeTranscriptions = 0;
   private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
   private history: ConversationTurn[] = [];
+  private openingGoalTurn: ConversationTurn | null = null;
+  private draftLineage = new Map<number, AnswerDraft[]>();
   private turnSeqCounter = 0;
   private rollingSummary: RollingConversationSummary | null = null;
   private summaryStatus: RollingSummaryStatus = "idle";
@@ -434,11 +443,7 @@ export class Pipeline {
     this.teardownAudioResources();
     this.cancelAnswer?.();
     this.cancelAnswer = null;
-    this.history = [];
-    this.resetRollingSummaryState();
-    this.sessionContext = createEmptySessionContext();
-    this.lastUtterance = null;
-    this.lastCompletedAnswer = null;
+    this.clearSessionConversationBuffers();
 
     this.sessionGeneration += 1;
     const myGeneration = this.sessionGeneration;
@@ -493,11 +498,7 @@ export class Pipeline {
     this.teardownAudioResources();
     this.cancelAnswer?.();
     this.cancelAnswer = null;
-    this.history = [];
-    this.resetRollingSummaryState();
-    this.sessionContext = createEmptySessionContext();
-    this.lastUtterance = null;
-    this.lastCompletedAnswer = null;
+    this.clearSessionConversationBuffers();
 
     this.sessionGeneration += 1;
     this.activeSessionId = this.createId();
@@ -544,6 +545,8 @@ export class Pipeline {
     this.audioTransitioning = false;
     this.transitionState("active", "pause-audio");
     this.cb.onStatus("Ready when you are.");
+    // Capture any eligible older turns accumulated before pausing audio.
+    void this.triggerSummaryIfEligible();
   }
 
   /** Resumes live audio capture inside the currently active session without losing history. */
@@ -608,11 +611,7 @@ export class Pipeline {
       this.terminateWhisperFn();
     }
 
-    this.history = [];
-    this.resetRollingSummaryState();
-    this.sessionContext = createEmptySessionContext();
-    this.lastUtterance = null;
-    this.lastCompletedAnswer = null;
+    this.clearSessionConversationBuffers();
     this.diagnostics.endedAt = Date.now();
     this.transitionState("ended", reason);
     this.cb.onStatus("Ready when you are.");
@@ -652,6 +651,7 @@ export class Pipeline {
       return;
     }
 
+    const audioSeqAtStart = this.audioStartSeq;
     const controller = new AbortController();
     this.transcriptionControllers.push(controller);
     this.activeTranscriptions += 1;
@@ -661,7 +661,10 @@ export class Pipeline {
     let onAbort: (() => void) | null = null;
     try {
       const raw = await Promise.race([
-        this.transcribeFn(this.cb.getSettings(), speaker, samples, controller.signal),
+        this.transcribeFn(this.cb.getSettings(), speaker, samples, controller.signal, {
+          requestId: this.createId(),
+          sessionGeneration: generationAtStart,
+        }),
         new Promise<never>((_, reject) => {
           onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
           controller.signal.addEventListener("abort", onAbort, { once: true });
@@ -683,14 +686,22 @@ export class Pipeline {
       }
       const idx = this.transcriptionControllers.indexOf(controller);
       if (idx >= 0) this.transcriptionControllers.splice(idx, 1);
-      if (generationAtStart === this.sessionGeneration && this.sessionState === "active") {
+      if (
+        generationAtStart === this.sessionGeneration &&
+        audioSeqAtStart === this.audioStartSeq &&
+        this.sessionState === "active"
+      ) {
         this.activeTranscriptions = Math.max(0, this.activeTranscriptions - 1);
         this.cb.onTranscribing?.(this.activeTranscriptions > 0);
       }
     }
 
     // Strict stale-result rejection after async transcription resolves
-    if (!this.isGenerationActive(generationAtStart) || !text) {
+    if (
+      !this.isGenerationActive(generationAtStart) ||
+      audioSeqAtStart !== this.audioStartSeq ||
+      !text
+    ) {
       if (text) this.diagnostics.rejectedStaleResults += 1;
       return;
     }
@@ -738,13 +749,17 @@ export class Pipeline {
       final: true,
     };
     this.cb.onTranscript(entry);
-    this.history.push({
+    const turn: ConversationTurn = {
       seq: ++this.turnSeqCounter,
       role: speaker === "you" ? "user" : "other",
       speaker,
       source,
       text,
-    });
+    };
+    if (!this.openingGoalTurn && isSubstantiveOpeningTurn(turn)) {
+      this.openingGoalTurn = { ...turn };
+    }
+    this.history.push(turn);
     if (this.history.length > MAX_PIPELINE_HISTORY) {
       this.history = this.history.slice(-MAX_PIPELINE_HISTORY);
     }
@@ -769,6 +784,47 @@ export class Pipeline {
     });
   }
 
+  private clearSessionConversationBuffers(): void {
+    this.history = [];
+    this.openingGoalTurn = null;
+    this.draftLineage.clear();
+    this.resetRollingSummaryState();
+    this.sessionContext = createEmptySessionContext();
+    this.lastUtterance = null;
+    this.lastCompletedAnswer = null;
+  }
+
+  private appendDraftLineage(turnSeq: number, action: LlmRequestAction, text: string): void {
+    const clean = text.trim();
+    if (!clean || turnSeq <= 0) return;
+    const existing = this.draftLineage.get(turnSeq) ?? [];
+    if (existing.length > 0 && existing[existing.length - 1].text === clean) return;
+    const next: AnswerDraft[] = [
+      ...existing,
+      {
+        id: this.createId(),
+        action,
+        text: clean,
+        createdAt: Date.now(),
+      },
+    ].slice(-MAX_DRAFTS_PER_ANSWER);
+    this.draftLineage.set(turnSeq, next);
+  }
+
+  /** Returns preserved draft versions (`answer` / `shorter` / `regenerate`) for a turn or latest answer. */
+  getAnswerDrafts(turnSeq?: number): readonly AnswerDraft[] {
+    if (turnSeq !== undefined) {
+      return this.draftLineage.get(turnSeq) ?? [];
+    }
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      const seq = this.history[i].seq;
+      if (this.history[i].role === "assistant" && seq !== undefined) {
+        return this.draftLineage.get(seq) ?? [];
+      }
+    }
+    return [];
+  }
+
   getHistory(): readonly ConversationTurn[] {
     return this.history;
   }
@@ -779,28 +835,22 @@ export class Pipeline {
     action: LlmRequestAction,
     previousAnswer: string | undefined,
   ): ConversationTurn[] {
-    const watermark = this.rollingSummary?.lastSummarizedTurnSeq ?? 0;
-    const copy = this.history
-      .filter((turn) => (turn.seq ?? Infinity) > watermark)
-      .map((turn) => ({ ...turn }));
-    const prevClean = (previousAnswer ?? "").trim();
-
-    if ((action === "shorter" || action === "regenerate") && copy.length > 0) {
-      const last = copy[copy.length - 1];
-      if (last.role === "assistant" && (!prevClean || last.text.trim() === prevClean)) {
-        copy.pop();
-      }
-    }
-
-    if (copy.length > 0 && focusText) {
-      const last = copy[copy.length - 1];
-      const lastRole = last.role ?? (last.speaker === "you" ? "user" : "other");
-      if (lastRole !== "assistant" && lastRole === focusRole && last.text.trim() === focusText) {
-        copy.pop();
-      }
-    }
-
-    return copy.slice(-MAX_REQUEST_HISTORY_TURNS);
+    const watermark = this.rollingSummary?.lastSummarizedTurnSeq;
+    const hasCoveredObjectiveSummary = Boolean(
+      this.rollingSummary && this.rollingSummary.sections.objective.trim().length > 0,
+    );
+    return selectConversationHistoryWindow(this.history, {
+      focusText,
+      focusRole,
+      explicitFocusRole: true,
+      isRefinement: action === "shorter" || action === "regenerate",
+      previousAnswer: (previousAnswer ?? "").trim(),
+      summarizedUpToSeq: watermark,
+      hasCoveredObjectiveSummary,
+      hasExplicitSessionFocus: Boolean(this.getSessionContext().focus),
+      openingTurnHint: this.openingGoalTurn,
+      maxTurns: MAX_REQUEST_HISTORY_TURNS,
+    }).turns;
   }
 
   private recordAssistantAnswer(
@@ -816,7 +866,10 @@ export class Pipeline {
       if (prevClean) {
         for (let i = this.history.length - 1; i >= 0; i--) {
           if (this.history[i].role === "assistant" && this.history[i].text.trim() === prevClean) {
-            this.history[i] = { ...this.history[i], role: "assistant", text: clean };
+            const seq = this.history[i].seq ?? ++this.turnSeqCounter;
+            this.appendDraftLineage(seq, "answer", this.history[i].text);
+            this.appendDraftLineage(seq, action, clean);
+            this.history[i] = { ...this.history[i], seq, role: "assistant", text: clean };
             return;
           }
         }
@@ -825,8 +878,13 @@ export class Pipeline {
         this.history.length > 0 &&
         this.history[this.history.length - 1].role === "assistant"
       ) {
-        this.history[this.history.length - 1] = {
-          ...this.history[this.history.length - 1],
+        const lastIdx = this.history.length - 1;
+        const seq = this.history[lastIdx].seq ?? ++this.turnSeqCounter;
+        this.appendDraftLineage(seq, "answer", this.history[lastIdx].text);
+        this.appendDraftLineage(seq, action, clean);
+        this.history[lastIdx] = {
+          ...this.history[lastIdx],
+          seq,
           role: "assistant",
           text: clean,
         };
@@ -834,7 +892,9 @@ export class Pipeline {
       }
     }
 
-    this.history.push({ seq: ++this.turnSeqCounter, role: "assistant", text: clean });
+    const seq = ++this.turnSeqCounter;
+    this.appendDraftLineage(seq, action, clean);
+    this.history.push({ seq, role: "assistant", text: clean });
     if (this.history.length > MAX_PIPELINE_HISTORY) {
       this.history = this.history.slice(-MAX_PIPELINE_HISTORY);
     }

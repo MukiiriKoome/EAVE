@@ -171,6 +171,20 @@ export function classifyProviderError(
 }
 
 /**
+ * Error raised by provider stream execution carrying pre-classified category metadata
+ * and already user-safe redacted text so callers do not double-wrap or lose category info.
+ */
+export class CategorizedStreamError extends Error {
+  constructor(
+    message: string,
+    public readonly category: LlmErrorCategory,
+  ) {
+    super(message);
+    this.name = "CategorizedStreamError";
+  }
+}
+
+/**
  * Classifies a dedicated connection-test failure into an explicit connection-test outcome
  * and structured error category.
  */

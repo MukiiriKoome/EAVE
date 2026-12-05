@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { APP_NAME } from "@shared/branding";
 import type { OverlaySyncPayload } from "@shared/ipc";
 import { shouldAcceptOverlaySync } from "@shared/sessionSync";
@@ -23,16 +23,19 @@ import {
 } from "../components/icons";
 import {
   Button,
+  CommandPalette,
   FOCUS_RING,
   IconButton,
   Kbd,
   Notice,
   Popover,
+  RangeSlider,
   Skeleton,
   StatusIndicator,
   ToastViewport,
   Tooltip,
   type StatusTone,
+  type CommandPaletteItem,
 } from "../components/ui";
 
 const EMPTY: OverlaySyncPayload = {
@@ -59,6 +62,11 @@ export function OverlayApp(): JSX.Element {
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedPrevId, setExpandedPrevId] = useState<string | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  // Determine modifier key label early for use in callbacks and UI
+  const isMac = navigator.platform.toLowerCase().includes("mac");
+  const modKey = isMac ? "⌘" : "Ctrl";
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -107,6 +115,27 @@ export function OverlayApp(): JSX.Element {
     return () => window.removeEventListener("blur", onBlur);
   }, []);
 
+  // Keyboard shortcuts for overlay (⌘K command palette, ⌘Enter answer, ⌘\ hide)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      } else if (e.key === "Enter") {
+        if (!state.answering) {
+          e.preventDefault();
+          window.keet.overlay.triggerAnswer();
+        }
+      } else if (e.key === "\\" || e.key === "|") {
+        e.preventDefault();
+        window.keet.overlay.setVisible(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [state.answering]);
+
   // Smart-scroll while streaming: follow bottom unless the user scrolled up to read.
   useEffect(() => {
     const el = bodyRef.current;
@@ -144,7 +173,11 @@ export function OverlayApp(): JSX.Element {
 
   const onHeaderPointerDown = (e: PointerEvent<HTMLElement>): void => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("button, a, input, select, [role='dialog']")) return;
+    const target = e.target as HTMLElement;
+    // Exclude interactive elements and floating UI from triggering drag
+    if (
+      target.closest("button, a, input, select, [role='dialog'], [role='menu'], [role='tooltip'], [data-overlay-drag-exclude]")
+    ) return;
     e.preventDefault();
     setControlsOpen(false);
     dragPointerId.current = e.pointerId;
@@ -168,7 +201,7 @@ export function OverlayApp(): JSX.Element {
     window.keet.overlay.dragEnd();
   };
 
-  const copyText = async (text: string, label = "Answer copied"): Promise<void> => {
+  const copyText = useCallback(async (text: string, label = "Answer copied"): Promise<void> => {
     if (!text) return;
     const ok = await copyTextToClipboard(text);
     if (ok) {
@@ -176,7 +209,7 @@ export function OverlayApp(): JSX.Element {
     } else {
       feedback.error("Couldn't copy to clipboard. Try again.", "overlay:copy-error");
     }
-  };
+  }, []);
 
   const commitOpacity = async (value: number): Promise<void> => {
     const clamped = Math.max(MIN_READABLE_OPACITY, Math.min(1, Number(value.toFixed(2))));
@@ -193,7 +226,7 @@ export function OverlayApp(): JSX.Element {
     }
   };
 
-  const setClickThroughMode = async (next: boolean): Promise<void> => {
+  const setClickThroughMode = useCallback(async (next: boolean): Promise<void> => {
     setControlsOpen(false);
     window.keet.overlay.setClickThrough(next);
     try {
@@ -211,10 +244,44 @@ export function OverlayApp(): JSX.Element {
         "overlay:settings-error",
       );
     }
-  };
+  }, [modKey]);
 
-  const isMac = navigator.platform.toLowerCase().includes("mac");
-  const modKey = isMac ? "⌘" : "Ctrl";
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [
+      {
+        id: "answer-now",
+        label: "Answer now",
+        shortcut: `${modKey}Enter`,
+        action: () => window.keet.overlay.triggerAnswer(),
+        disabled: state.answering,
+      },
+      {
+        id: "copy-answer",
+        label: "Copy suggested answer",
+        shortcut: `${modKey}C`,
+        action: () => state.answer && copyText(state.answer),
+        disabled: !state.answer,
+      },
+      {
+        id: "toggle-click-through",
+        label: clickThrough ? "Disable click-through" : "Enable click-through",
+        shortcut: `${modKey}⇧C`,
+        action: () => void setClickThroughMode(!clickThrough),
+      },
+      {
+        id: "hide-overlay",
+        label: "Hide overlay",
+        shortcut: `${modKey}\\`,
+        action: () => window.keet.overlay.setVisible(false),
+      },
+      {
+        id: "open-main-window",
+        label: "Open main Eave window",
+        action: () => window.keet.app.showControl(),
+      },
+    ];
+    return items;
+  }, [state.answering, state.answer, clickThrough, modKey, setClickThroughMode, copyText]);
 
   const statusMeta: { label: string; tone: StatusTone; pulse: boolean } = state.answering
     ? { label: "Writing answer…", tone: "accent", pulse: true }
@@ -308,30 +375,17 @@ export function OverlayApp(): JSX.Element {
               >
                 <div className="space-y-3.5 p-3.5">
                   <div>
-                    <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                      <label htmlFor="overlay-opacity-range" className="font-medium text-ink-primary">
-                        Surface opacity
-                      </label>
-                      <span className="font-mono text-[11.5px] text-ink-secondary">
-                        {Math.round(surfaceOpacity * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      id="overlay-opacity-range"
-                      type="range"
+                    <RangeSlider
+                      value={surfaceOpacity}
                       min={MIN_READABLE_OPACITY}
                       max={1}
                       step={0.02}
-                      value={surfaceOpacity}
-                      onChange={(e) => setLiveOpacity(parseFloat(e.target.value))}
-                      onMouseUp={(e) => void commitOpacity(parseFloat(e.currentTarget.value))}
-                      onKeyUp={(e) => void commitOpacity(parseFloat(e.currentTarget.value))}
-                      onTouchEnd={(e) => void commitOpacity(parseFloat(e.currentTarget.value))}
-                      className="h-1.5 w-full cursor-pointer accent-accent"
+                      onChange={setLiveOpacity}
+                      onCommit={commitOpacity}
+                      label="Surface opacity"
+                      formatValue={(v) => `${Math.round(v * 100)}%`}
+                      hint="Kept at 72%–100% so answers remain readable over calls."
                     />
-                    <p className="mt-1 text-[11px] leading-snug text-ink-muted">
-                      Kept at 72%–100% so answers remain readable over calls.
-                    </p>
                   </div>
 
                   <div className="border-t border-line-subtle pt-3">
@@ -340,9 +394,9 @@ export function OverlayApp(): JSX.Element {
                         Click-through mode
                       </span>
                       <span className="inline-flex items-center gap-0.5 text-[10.5px] text-ink-muted">
-                        <Kbd>{modKey}</Kbd>
-                        <Kbd>⇧</Kbd>
-                        <Kbd>C</Kbd>
+                        <Kbd ariaLabel="Command key">{modKey}</Kbd>
+                        <Kbd ariaLabel="Shift key">⇧</Kbd>
+                        <Kbd ariaLabel="C key">C</Kbd>
                       </span>
                     </div>
                     <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">
@@ -488,8 +542,8 @@ export function OverlayApp(): JSX.Element {
                     : "Drag the grip at the top to position this window alongside your call."}
                 </p>
                 <div className="mt-3.5 inline-flex items-center gap-1 text-[11.5px] text-ink-muted">
-                  <Kbd>{modKey}</Kbd>
-                  <Kbd>\</Kbd>
+                  <Kbd ariaLabel="Command key">{modKey}</Kbd>
+                  <Kbd ariaLabel="Backslash key">\</Kbd>
                   <span className="ml-0.5">to hide</span>
                 </div>
               </div>
@@ -569,6 +623,14 @@ export function OverlayApp(): JSX.Element {
         </div>
 
         <ToastViewport className="bottom-3" />
+
+        <CommandPalette
+          open={commandPaletteOpen}
+          onClose={() => setCommandPaletteOpen(false)}
+          items={commandPaletteItems}
+          placeholder="Search commands…"
+          onAction={(item) => void item.action()}
+        />
       </div>
     </div>
   );

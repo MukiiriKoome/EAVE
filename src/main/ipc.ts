@@ -5,12 +5,57 @@ import {
   ipcMain,
   shell,
   app,
+  BrowserWindow,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import type { CareerProfile } from "@shared/career";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
+
+/** Simple markdown-to-HTML conversion for CV content (subset for PDF generation). */
+function markdownToHtml(markdown: string): string {
+  let html = markdown
+    // Escape HTML first
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    // Headings
+    .replace(/^### (.*$)/gim, "<h3>$1</h3>")
+    .replace(/^## (.*$)/gim, "<h2>$1</h2>")
+    .replace(/^# (.*$)/gim, "<h1>$1</h1>")
+    // Bold
+    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
+    // Italic
+    .replace(/\*(.*?)\*/g, "<em>$1</em>")
+    // Inline code
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    // Code blocks
+    .replace(/```([\s\S]*?)```/g, "<pre><code>$1</code></pre>")
+    // Horizontal rule
+    .replace(/^---$/gm, "<hr>")
+    // Links
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
+    // Blockquotes
+    .replace(/^> (.*$)/gim, "<blockquote>$1</blockquote>")
+    // Unordered lists
+    .replace(/^\- (.*$)/gim, "<li>$1</li>")
+    // Wrap consecutive <li> in <ul>
+    .replace(/(<li>.*<\/li>\n?)+/g, (match) => `<ul>${match}</ul>`)
+    // Paragraphs (double newline)
+    .replace(/\n\n/g, "</p><p>")
+    // Single newlines to <br>
+    .replace(/\n/g, "<br>");
+
+  // Wrap in paragraph tags if not already wrapped
+  if (!html.startsWith("<h1") && !html.startsWith("<h2") && !html.startsWith("<h3") && !html.startsWith("<ul") && !html.startsWith("<blockquote") && !html.startsWith("<pre") && !html.startsWith("<hr")) {
+    html = "<p>" + html + "</p>";
+  }
+
+  // Clean up empty paragraphs
+  html = html.replace(/<p><\/p>/g, "").replace(/<p><br><\/p>/g, "");
+
+  return html;
+}
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { sanitizeErrorText } from "@shared/feedback";
 import {
@@ -20,6 +65,7 @@ import {
   validateBenchmarkRequest,
   validateBooleanArg,
   validateCareerExportPayload,
+  validateCareerProfileSavePayload,
   validateCareerWorkflowPayload,
   validateCvBufferPayload,
   validateLlmRequest,
@@ -62,19 +108,22 @@ import {
   getDiagnosticsSnapshot,
   resetProviderHealthOnCredentialChange,
 } from "./diagnostics";
-import { transcribeCloud } from "./stt";
+import { createCloudSttCoordinator, transcribeCloud } from "./stt";
 import { getPlatformInfo } from "./platform";
+import { dispatchOverlayDragBy } from "./overlayBoundsPersistence";
 import {
   applyClickThrough,
   applyHideFromDock,
   applyOverlayWorkspaceVisibility,
   beginOverlayDrag,
   broadcastPrivacyStatus,
+  cancelOverlayBoundsPersistence,
   endOverlayDrag,
   getControlWindow,
   getOverlayWindow,
   getPrivacyRuntimeStatus,
   hideControlWindow,
+  moveOverlayBy,
   moveOverlayDrag,
   reapplyAllProtection,
   setMainWindowContentProtection,
@@ -130,6 +179,10 @@ const activeCareerWorkflows = new Map<string, AbortController>();
 let latestCareerRequestId = "";
 const senderSessionGeneration = new Map<number, number>();
 const trackedSenders = new Set<number>();
+const sttCoordinator = createCloudSttCoordinator({
+  getSenderGeneration: (senderId) => senderSessionGeneration.get(senderId) ?? 0,
+  runTranscribe: (req, signal) => transcribeCloud(req, signal),
+});
 
 function trackSenderGeneration(sender: WebContents, generation: number): void {
   const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
@@ -137,6 +190,7 @@ function trackSenderGeneration(sender: WebContents, generation: number): void {
   if (!trackedSenders.has(sender.id)) {
     trackedSenders.add(sender.id);
     sender.once("destroyed", () => {
+      sttCoordinator.invalidateSender(sender.id);
       senderSessionGeneration.delete(sender.id);
       trackedSenders.delete(sender.id);
     });
@@ -147,8 +201,9 @@ let lastOverlayPayload: OverlaySyncPayload | null = null;
 let latestOverlayGeneration = 0;
 let ipcRegistered = false;
 
-/** Aborts all active LLM streams, summary requests, and benchmarks cleanly (e.g., on app shutdown). */
+/** Aborts all active LLM streams, summary requests, cloud STT jobs, and benchmarks cleanly (e.g., on app shutdown). */
 export function abortAllActiveLlmStreams(): void {
+  sttCoordinator.abortAll();
   for (const [, entry] of activeLlm.entries()) {
     entry.controller.abort();
   }
@@ -238,6 +293,7 @@ export function registerIpc(): void {
   });
   ipcMain.handle(IPC.settingsReset, (e) => {
     assertTrustedSender(e, ["control"]);
+    cancelOverlayBoundsPersistence();
     const next = resetSettings();
     applyClickThrough(next.overlay.clickThrough);
     reapplyAllProtection();
@@ -249,13 +305,34 @@ export function registerIpc(): void {
   });
 
   // ---- cloud STT (single utterance) ----
-  ipcMain.handle(IPC.sttTranscribe, (e, req: unknown) => {
+  ipcMain.handle(IPC.sttTranscribe, async (e, req: unknown) => {
     assertTrustedSender(e, ["control"]);
     const valid = validateSttRequest(req);
     if (!valid) {
       return { text: "", error: "Invalid audio transcription request." };
     }
-    return transcribeCloud(valid);
+    const sender = e.sender;
+    if (valid.sessionGeneration !== undefined) {
+      const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+      if (valid.sessionGeneration < currentGen) {
+        return { text: "", cancelled: true, error: "Cancelled" };
+      }
+      trackSenderGeneration(sender, valid.sessionGeneration);
+    }
+    const onDestroyed = (): void => {
+      sttCoordinator.invalidateSender(sender.id);
+    };
+    sender.once("destroyed", onDestroyed);
+    try {
+      return await sttCoordinator.transcribe(sender.id, valid, () => !sender.isDestroyed());
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+    }
+  });
+  ipcMain.on(IPC.sttCancel, (e, requestId?: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    const id = typeof requestId === "string" ? requestId.trim() : undefined;
+    sttCoordinator.cancel(e.sender.id, id || undefined);
   });
 
   // ---- LLM connection test, model discovery & diagnostics ----
@@ -404,6 +481,7 @@ export function registerIpc(): void {
     const validGen = validateSessionGeneration(generation);
     if (validGen === null) return;
     trackSenderGeneration(e.sender, validGen);
+    sttCoordinator.invalidateSender(e.sender.id);
     for (const [id, entry] of activeLlm.entries()) {
       if (entry.senderId === e.sender.id) {
         entry.controller.abort();
@@ -519,6 +597,9 @@ export function registerIpc(): void {
   ipcMain.on(IPC.overlayDragEnd, (e) => {
     if (!isTrustedSender(e, ["overlay", "control"])) return;
     endOverlayDrag();
+  });
+  ipcMain.on(IPC.overlayDragBy, (e, ...args: unknown[]) => {
+    dispatchOverlayDragBy(isTrustedSender(e, ["overlay", "control"]), args, moveOverlayBy);
   });
   ipcMain.on(IPC.panicToggle, (e) => {
     if (!isTrustedSender(e, ["control", "overlay"])) return;
@@ -644,7 +725,8 @@ export function registerIpc(): void {
 
   ipcMain.handle(IPC.careerSave, (e, next: unknown) => {
     assertTrustedSender(e, ["control"]);
-    return saveCareerProfile(next as CareerProfile);
+    const valid = validateCareerProfileSavePayload(next);
+    return saveCareerProfile(valid);
   });
 
   ipcMain.handle(IPC.careerReset, (e) => {
@@ -671,7 +753,13 @@ export function registerIpc(): void {
         careerProfile: getCareerProfile(),
         request: valid,
         callerSignal: controller.signal,
-        transport: (s, conv, maxTok, sig) => runProviderCompletion(s, conv, maxTok, sig, 36_000),
+        transport: (s, conv, maxTok, sig) =>
+          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
+            requestId: valid.requestId,
+            kind: "career",
+            idleTimeoutMs: 35_000,
+            totalTimeoutMs: 58_000,
+          }),
         getModelInfo: getCachedModelInfo,
         isCurrentRequest: () =>
           !controller.signal.aborted &&
@@ -705,6 +793,94 @@ export function registerIpc(): void {
     assertTrustedSender(e, ["control"]);
     const valid = validateCareerExportPayload(raw);
     const control = getControlWindow();
+
+    // Handle PDF export using Electron's printToPDF
+    if (valid.format === "pdf") {
+      const saveOpts = {
+        title: "Export Career Document as PDF",
+        defaultPath: `${valid.suggestedName}.pdf`,
+        filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+      };
+      const chosen = control
+        ? await dialog.showSaveDialog(control, saveOpts)
+        : await dialog.showSaveDialog(saveOpts);
+      if (chosen.canceled || !chosen.filePath) {
+        return { cancelled: true };
+      }
+
+      try {
+        // Create a hidden window to render the content for PDF generation
+        const pdfWindow = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+          },
+        });
+
+        // Convert markdown to HTML for PDF rendering if needed
+        let htmlContent = valid.content;
+        if (valid.content.trim().startsWith("#") || valid.content.includes("##")) {
+          // Simple markdown to HTML conversion for basic CV content
+          htmlContent = markdownToHtml(valid.content);
+        }
+
+        const fullHtml = `
+          <!DOCTYPE html>
+          <html>
+            <head>
+              <meta charset="UTF-8">
+              <style>
+                @page { margin: 20mm; size: A4; }
+                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11pt; line-height: 1.6; color: #1a1a2e; max-width: 100%; margin: 0 auto; padding: 0; }
+                h1 { font-size: 24pt; font-weight: 700; color: #1a1a2e; margin: 0 0 4pt 0; border-bottom: 2px solid #2563eb; padding-bottom: 4pt; }
+                h2 { font-size: 16pt; font-weight: 600; color: #1a1a2e; margin: 16pt 0 6pt 0; border-bottom: 1px solid #e2e8f0; padding-bottom: 2pt; }
+                h3 { font-size: 13pt; font-weight: 600; color: #334155; margin: 12pt 0 4pt 0; }
+                p { margin: 0 0 8pt 0; text-align: justify; }
+                ul { margin: 0 0 8pt 16pt; padding-left: 16pt; }
+                li { margin: 2pt 0; }
+                strong { font-weight: 600; }
+                em { font-style: italic; }
+                code { font-family: "SF Mono", "Fira Code", monospace; font-size: 0.9em; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+                pre { background: #0f172a; color: #e2e8f0; padding: 12pt; border-radius: 6pt; overflow-x: auto; font-size: 9pt; }
+                pre code { background: none; padding: 0; font-size: inherit; }
+                blockquote { border-left: 3px solid #2563eb; padding-left: 12pt; margin: 8pt 0; color: #475569; font-style: italic; }
+                hr { border: none; border-top: 1px solid #e2e8f0; margin: 16pt 0; }
+                a { color: #2563eb; text-decoration: none; }
+                a:hover { text-decoration: underline; }
+                .contact-info { font-size: 10pt; color: #475569; margin-bottom: 12pt; }
+                .section { page-break-inside: avoid; }
+              </style>
+            </head>
+            <body>${htmlContent}</body>
+          </html>
+        `;
+
+        await pdfWindow.loadURL(`data:text/html,${encodeURIComponent(fullHtml)}`);
+
+        // Wait for content to render
+        await new Promise((resolve) => setTimeout(resolve, 500));
+
+        const pdfBuffer = await pdfWindow.webContents.printToPDF({
+          pageSize: "A4",
+          margins: { top: 20, bottom: 20, left: 20, right: 20 },
+          printBackground: true,
+          preferCSSPageSize: true,
+        });
+
+        pdfWindow.destroy();
+        writeFileSync(chosen.filePath, pdfBuffer);
+        return { cancelled: false, fileName: basename(chosen.filePath) };
+      } catch (err) {
+        return {
+          cancelled: false,
+          error: sanitizeErrorText(err) || "Could not export PDF.",
+        };
+      }
+    }
+
+    // Original text-based formats (md, html, txt, json)
     const saveOpts = {
       title: "Export Career Document",
       defaultPath: `${valid.suggestedName}.${valid.format}`,

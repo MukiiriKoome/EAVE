@@ -9,28 +9,34 @@ import {
   createResumeVersion,
   exportCareerProfileJson,
   parseCareerProfileJson,
+  isCareerProfile,
   type CareerImportPreview,
   type CareerImportResolution,
   type CareerProfile,
+  type CareerProfileUnion,
   type CareerSkillProficiency,
 } from "@shared/career";
 import { parseResumeText, type DocumentExtractionResult } from "@shared/cvImport";
-import type { UserProfile } from "@shared/types";
+import type { RendererSettings, UserProfile } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { Check, Download, FileText, ICON_STROKE, Plus, Trash2, Upload } from "../components/icons";
-import { Button, Card, Input, Notice, Select, StatusPill, Textarea } from "../components/ui";
+import { semanticClasses } from "../lib/tokens";
+import { Check, Download, FileText, ICON_STROKE, Plus, Trash2, Upload, Sparkles } from "../components/icons";
+import { Button, Card, Input, Notice, Select, Textarea } from "../components/ui";
 import { formatShortDate } from "./careerUiHelpers";
+import { CvAiImport } from "./CvAiImport";
 
 interface Props {
-  career: CareerProfile;
+  career: CareerProfileUnion;
+  settings: RendererSettings;
   persistentProfile: UserProfile;
   saving: boolean;
-  onSaveCareer: (next: CareerProfile, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
   onSyncToPersistentProfile: (nextProfile: UserProfile) => Promise<void>;
 }
 
 export function CareerProfileEditor({
   career,
+  settings,
   persistentProfile,
   saving,
   onSaveCareer,
@@ -40,6 +46,7 @@ export function CareerProfileEditor({
   const [summaryRes, setSummaryRes] = useState<CareerImportResolution>("add");
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [showAiImport, setShowAiImport] = useState(false);
 
   // Quick-add form states
   const [newExpRole, setNewExpRole] = useState("");
@@ -69,6 +76,11 @@ export function CareerProfileEditor({
   const handleExtractResult = (res: DocumentExtractionResult): void => {
     if (!res.ok) {
       setExtractError(res.message);
+      setImportPreview(null);
+      return;
+    }
+    if (!isCareerProfile(career)) {
+      setExtractError("CV import is only available for legacy Career Profile (v1). Please use JSON backup/restore for v2 profiles.");
       setImportPreview(null);
       return;
     }
@@ -106,6 +118,10 @@ export function CareerProfileEditor({
 
   const handleApplyImport = async (): Promise<void> => {
     if (!importPreview) return;
+    if (!isCareerProfile(career)) {
+      setExtractError("CV import is only available for legacy Career Profile (v1).");
+      return;
+    }
     try {
       const updated = applyCareerImportPreview(career, importPreview, {
         summaryResolution: summaryRes,
@@ -124,7 +140,7 @@ export function CareerProfileEditor({
       { sourceType: "manual", sourceLabel: "Manual entry", verification: "user-confirmed" },
       now,
     );
-    const next: CareerProfile = {
+    const next: CareerProfileUnion = {
       ...career,
       experience: [
         {
@@ -160,7 +176,7 @@ export function CareerProfileEditor({
       sourceLabel: "Manual entry",
       verification: "user-confirmed",
     });
-    const next: CareerProfile = {
+    const next: CareerProfileUnion = {
       ...career,
       skills: [
         {
@@ -186,7 +202,7 @@ export function CareerProfileEditor({
       sourceLabel: "Manual entry",
       verification: newMetricEst ? "user-estimate" : "user-confirmed",
     });
-    const next: CareerProfile = {
+    const next: CareerProfileUnion = {
       ...career,
       verifiedMetrics: [
         {
@@ -225,7 +241,7 @@ export function CareerProfileEditor({
           },
           ...career.education,
         ],
-      },
+      } as CareerProfileUnion,
       "Education added",
     );
     setNewEduSchool("");
@@ -250,7 +266,7 @@ export function CareerProfileEditor({
           },
           ...career.projects,
         ],
-      },
+      } as CareerProfileUnion,
       "Project added",
     );
     setNewProjName("");
@@ -259,23 +275,51 @@ export function CareerProfileEditor({
   };
 
   const handleGenerateMaster = async (): Promise<void> => {
-    const md = composeMasterResumeMarkdown(career);
+    // Generate markdown from verified records (works with both v1 and v2 at runtime)
+    const md = isCareerProfile(career)
+      ? composeMasterResumeMarkdown(career)
+      : composeMasterResumeMarkdown(career as unknown as CareerProfile);
     if (!md) {
       feedback.toast("Add some roles or skills before generating a Master CV.", { tone: "warning" });
       return;
     }
-    const master = createResumeVersion({
-      name: `Master CV (${formatShortDate(Date.now())})`,
-      kind: "master",
-      targetRole: career.identity.headline || career.targetRoles[0] || "General",
-      status: "ready",
-      contentMarkdown: md,
-      note: "Generated from verified Career Profile records",
-    });
-    await onSaveCareer(
-      { ...career, resumeVersions: [master, ...career.resumeVersions] },
-      "Master CV version created",
-    );
+    const now = Date.now();
+    const targetRole = career.identity.headline || career.targetRoles[0] || "General";
+    const note = "Generated from verified Career Profile records";
+
+    if (isCareerProfile(career)) {
+      // v1: create ResumeVersion
+      const master = createResumeVersion({
+        name: `Master CV (${formatShortDate(now)})`,
+        kind: "master",
+        targetRole,
+        status: "ready",
+        contentMarkdown: md,
+        note,
+      });
+      await onSaveCareer(
+        { ...career, resumeVersions: [master, ...career.resumeVersions] },
+        "Master CV version created",
+      );
+    } else {
+      // v2: create MasterCVDraft inline
+      const masterDraft = {
+        id: createCareerId("cvd"),
+        name: `Master CV (${formatShortDate(now)})`,
+        kind: "master" as const,
+        targetRole,
+        company: "",
+        status: "ready" as const,
+        contentMarkdown: md,
+        createdAt: now,
+        updatedAt: now,
+        changeHistory: [{ id: createCareerId("chg"), savedAt: now, note, contentMarkdown: md }],
+      };
+      await onSaveCareer(
+        { ...career, cvDrafts: [masterDraft, ...career.cvDrafts] },
+        "Master CV version created",
+      );
+    }
   };
 
   const handleExportBackup = async (): Promise<void> => {
@@ -309,17 +353,33 @@ export function CareerProfileEditor({
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-[14px] font-semibold text-ink-primary">
+            <h3 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
               Career Source of Truth
             </h3>
-            <p className="text-[12px] text-ink-secondary">
+            <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
               Import CVs without overwriting verified records, maintain structured history, and optionally sync a concise summary into Persistent Profile.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" loading={extracting} onClick={() => void handlePickCv()}>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={extracting}
+              disabled={!isCareerProfile(career)}
+              onClick={() => isCareerProfile(career) ? void handlePickCv() : undefined}
+            >
               <Upload size={13} strokeWidth={ICON_STROKE} />
               <span>Import CV (.pdf/.docx/.txt)</span>
+              {!isCareerProfile(career) && <span className="ml-1 font-caption2">(v1 only)</span>}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setShowAiImport(true)}
+              className="bg-accent-text/10 hover:bg-accent-text/20 text-accent-text border-accent-text/30"
+            >
+              <Sparkles size={13} strokeWidth={ICON_STROKE} />
+              <span>AI-Assisted Import</span>
             </Button>
             <Button variant="secondary" size="sm" onClick={() => void handleGenerateMaster()}>
               <FileText size={13} strokeWidth={ICON_STROKE} />
@@ -328,18 +388,22 @@ export function CareerProfileEditor({
             <Button
               variant="secondary"
               size="sm"
+              disabled={!isCareerProfile(career)}
               onClick={() =>
-                void onSyncToPersistentProfile(
-                  careerProfileToUserProfileDraft(career, persistentProfile),
-                )
+                isCareerProfile(career)
+                  ? void onSyncToPersistentProfile(
+                      careerProfileToUserProfileDraft(career, persistentProfile),
+                    )
+                  : undefined
               }
             >
-              Sync to Persistent Profile
+              Sync to persistent profile
+              {!isCareerProfile(career) && <span className="ml-1 font-caption2">(v1 only)</span>}
             </Button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2.5 text-[11.5px]">
+        <div className={`flex flex-wrap items-center gap-2 border-t ${semanticClasses.border.subtle} pt-2.5 ${semanticClasses.type.caption2}`}>
           <Button variant="ghost" size="sm" onClick={() => void handleExportBackup()}>
             <Download size={12} strokeWidth={ICON_STROKE} />
             <span>Export JSON backup</span>
@@ -348,15 +412,16 @@ export function CareerProfileEditor({
             Restore JSON backup
           </Button>
           {career.sourceDocuments.length > 0 && (
-            <span className="ml-auto text-ink-muted">
+            <span className={`ml-auto ${semanticClasses.text.muted}`}>
               Stored source CVs: {career.sourceDocuments.map((d) => d.fileName).join(", ")}
             </span>
           )}
         </div>
 
         {showJsonImport && (
-          <div className="space-y-2 rounded-lg border border-line-subtle bg-bg-subtle p-3">
+          <div className={`mt-3 space-y-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} p-3`}>
             <Textarea
+              label="JSON backup"
               rows={4}
               value={jsonBackupText}
               onChange={(e) => setJsonBackupText(e.target.value)}
@@ -381,10 +446,10 @@ export function CareerProfileEditor({
         <Card variant="tint" className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="text-[13.5px] font-semibold text-ink-primary">
+              <h4 className="font-body-strong font-semibold text-ink-primary">
                 Review CV Import: {importPreview.sourceDocument.fileName}
               </h4>
-              <p className="text-[12px] text-ink-secondary">
+              <p className="font-caption1 text-ink-secondary">
                 {importPreview.newExperience.length} new roles · {importPreview.conflictingExperience.length} matching existing · {importPreview.newSkills.length} new skills ({importPreview.duplicateSkillsCount} duplicates skipped)
               </p>
             </div>
@@ -399,19 +464,17 @@ export function CareerProfileEditor({
 
           {importPreview.summaryCandidate && (
             <div className="rounded-lg border border-line-subtle bg-bg-surface p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-ink-primary">Summary</span>
-                <Select
-                  value={summaryRes}
-                  onChange={(e) => setSummaryRes(e.target.value as CareerImportResolution)}
-                  options={[
-                    ["add", "Add alongside existing"],
-                    ["replace", "Replace primary summary"],
-                    ["skip", "Keep existing (skip)"],
-                  ]}
-                />
-              </div>
-              <p className="text-[12px] text-ink-secondary">{importPreview.summaryCandidate}</p>
+              <Select
+                label="Summary resolution"
+                value={summaryRes}
+                onChange={(e) => setSummaryRes(e.target.value as CareerImportResolution)}
+                options={[
+                  ["add", "Add alongside existing"],
+                  ["replace", "Replace primary summary"],
+                  ["skip", "Keep existing (skip)"],
+                ]}
+              />
+              <p className="font-caption1 text-ink-secondary">{importPreview.summaryCandidate}</p>
             </div>
           )}
 
@@ -420,32 +483,28 @@ export function CareerProfileEditor({
               key={c.existingId}
               className="rounded-lg border border-line-subtle bg-bg-surface p-3 space-y-2"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-ink-primary">
-                  Existing match: {c.existingLabel}
-                </span>
-                <Select
-                  value={c.resolution}
-                  onChange={(e) => {
-                    const val = e.target.value as CareerImportResolution;
-                    setImportPreview((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            conflictingExperience: prev.conflictingExperience.map((item, j) =>
-                              j === idx ? { ...item, resolution: val } : item,
-                            ),
-                          }
-                        : prev,
-                    );
-                  }}
-                  options={[
-                    ["skip", "Keep existing verified record"],
-                    ["replace", "Replace existing with imported"],
-                    ["add", "Add as separate entry"],
-                  ]}
-                />
-              </div>
+              <Select
+                label={`Resolution for ${c.existingLabel}`}
+                value={c.resolution}
+                onChange={(e) => {
+                  const val = e.target.value as CareerImportResolution;
+                  setImportPreview((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          conflictingExperience: prev.conflictingExperience.map((item, j) =>
+                            j === idx ? { ...item, resolution: val } : item,
+                          ),
+                        }
+                      : prev,
+                  );
+                }}
+                options={[
+                  ["skip", "Keep existing verified record"],
+                  ["replace", "Replace existing with imported"],
+                  ["add", "Add as separate entry"],
+                ]}
+              />
             </div>
           ))}
 
@@ -463,128 +522,113 @@ export function CareerProfileEditor({
 
       {/* Identity & Market Preferences */}
       <Card className="p-4 space-y-3">
-        <h3 className="text-[13.5px] font-semibold text-ink-primary">Identity &amp; Target Market</h3>
+        <h3 className="font-body-strong font-semibold text-ink-primary">Identity &amp; Target Market</h3>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
-              Full name
-            </label>
-            <Input
-              value={career.identity.fullName}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  identity: { ...career.identity, fullName: e.target.value },
-                })
-              }
-              placeholder="e.g. Amina Ochieng"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
-              Professional headline
-            </label>
-            <Input
-              value={career.identity.headline}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  identity: { ...career.identity, headline: e.target.value },
-                })
-              }
-              placeholder="e.g. Senior Backend Engineer · Payments & Distributed Systems"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
-              Current location
-            </label>
-            <Input
-              value={career.identity.location}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  identity: { ...career.identity, location: e.target.value },
-                })
-              }
-              placeholder="e.g. Nairobi, Kenya"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
-              Target country / hiring market
-            </label>
-            <Input
-              value={career.identity.targetCountry}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  identity: { ...career.identity, targetCountry: e.target.value },
-                })
-              }
-              placeholder="e.g. Kenya, UK, EU Remote, US"
-            />
-          </div>
+          <Input
+            label="Full name"
+            value={career.identity.fullName}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                identity: { ...career.identity, fullName: e.target.value },
+              })
+            }
+            placeholder="e.g. Amina Ochieng"
+          />
+          <Input
+            label="Professional headline"
+            value={career.identity.headline}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                identity: { ...career.identity, headline: e.target.value },
+              })
+            }
+            placeholder="e.g. Senior Backend Engineer · Payments & Distributed Systems"
+          />
+          <Input
+            label="Current location"
+            value={career.identity.location}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                identity: { ...career.identity, location: e.target.value },
+              })
+            }
+            placeholder="e.g. Nairobi, Kenya"
+          />
+          <Input
+            label="Target country / hiring market"
+            value={career.identity.targetCountry}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                identity: { ...career.identity, targetCountry: e.target.value },
+              })
+            }
+            placeholder="e.g. Kenya, UK, EU Remote, US"
+          />
         </div>
-        <div>
-          <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
-            Target roles (comma-separated) &amp; work preferences
-          </label>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Input
-              value={career.targetRoles.join(", ")}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  targetRoles: e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-              placeholder="e.g. Staff Backend Engineer, Solutions Architect"
-            />
-            <Input
-              value={career.identity.workPreferences}
-              onChange={(e) =>
-                void onSaveCareer({
-                  ...career,
-                  identity: { ...career.identity, workPreferences: e.target.value },
-                })
-              }
-              placeholder="e.g. Remote-first, Hybrid Nairobi, Fintech / Cloud"
-            />
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Input
+            label="Target roles (comma-separated)"
+            value={career.targetRoles.join(", ")}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                targetRoles: e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+            placeholder="Staff Backend Engineer, Solutions Architect"
+          />
+          <Input
+            label="Work preferences"
+            value={career.identity.workPreferences}
+            onChange={(e) =>
+              void onSaveCareer({
+                ...career,
+                identity: { ...career.identity, workPreferences: e.target.value },
+              })
+            }
+            placeholder="Remote-first, Hybrid Nairobi, Fintech / Cloud"
+          />
           </div>
-        </div>
       </Card>
 
       {/* Experience */}
       <Card className="p-4 space-y-3">
-        <h3 className="text-[13.5px] font-semibold text-ink-primary">
+        <h3 className="font-body-strong font-semibold text-ink-primary">
           Work Experience ({career.experience.length})
         </h3>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <Input
+            label="Role title"
             value={newExpRole}
             onChange={(e) => setNewExpRole(e.target.value)}
-            placeholder="Role title"
+            placeholder="Senior Backend Engineer"
           />
           <Input
+            label="Employer"
             value={newExpCompany}
             onChange={(e) => setNewExpCompany(e.target.value)}
-            placeholder="Employer"
+            placeholder="Stripe"
           />
           <Input
+            label="Dates"
             value={newExpDates}
             onChange={(e) => setNewExpDates(e.target.value)}
-            placeholder="Dates (e.g. 2022 - Present)"
+            placeholder="2022 – Present"
           />
         </div>
         <div className="flex gap-2">
           <Input
+            label="Key responsibility"
             value={newExpBullet}
             onChange={(e) => setNewExpBullet(e.target.value)}
-            placeholder="Key responsibility or verified bullet…"
+            placeholder="Key responsibility"
           />
           <Button variant="secondary" size="sm" onClick={() => void handleAddExperience()}>
             <Plus size={13} strokeWidth={ICON_STROKE} />
@@ -597,16 +641,14 @@ export function CareerProfileEditor({
             <div key={exp.id} className="rounded-lg border border-line-subtle bg-bg-subtle p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] font-semibold text-ink-primary">{exp.role}</span>
-                  {exp.company && <span className="text-[12.5px] text-ink-secondary">@ {exp.company}</span>}
+                  <span className="font-body-strong font-semibold text-ink-primary">{exp.role}</span>
+                  {exp.company && <span className="font-body text-ink-secondary">@ {exp.company}</span>}
                   {(exp.startDate || exp.endDate) && (
-                    <span className="text-[11.5px] text-ink-muted">
+                    <span className="font-caption2 text-ink-muted">
                       ({[exp.startDate, exp.current ? "Present" : exp.endDate].filter(Boolean).join(" – ")})
                     </span>
                   )}
-                  <StatusPill tone="success" dot={false}>
-                    Verified
-                  </StatusPill>
+                  <span className="font-caption2 font-medium text-state-success">Verified</span>
                 </div>
                 <Button
                   variant="ghost"
@@ -623,7 +665,7 @@ export function CareerProfileEditor({
                 </Button>
               </div>
               {exp.bullets.length > 0 && (
-                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[12px] text-ink-secondary">
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 font-caption1 text-ink-secondary">
                   {exp.bullets.map((b) => (
                     <li key={b.id}>{b.text}</li>
                   ))}
@@ -637,16 +679,18 @@ export function CareerProfileEditor({
       {/* Skills + Metrics side by side */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="p-4 space-y-3">
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Skills &amp; Evidence ({career.skills.length})
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Input
+              label="Skill name"
               value={newSkillName}
               onChange={(e) => setNewSkillName(e.target.value)}
-              placeholder="Skill (e.g. TypeScript)"
+              placeholder="e.g. TypeScript"
             />
             <Select
+              label="Proficiency"
               value={newSkillProf}
               onChange={(e) => setNewSkillProf(e.target.value as CareerSkillProficiency)}
               options={[
@@ -661,22 +705,23 @@ export function CareerProfileEditor({
             </Button>
           </div>
           <Input
+            label="Evidence (optional)"
             value={newSkillEvidence}
             onChange={(e) => setNewSkillEvidence(e.target.value)}
-            placeholder="Optional evidence (e.g. Production service, 4 yrs)…"
+            placeholder="Production service, 4 yrs"
           />
           <div className="flex flex-wrap gap-1.5">
             {career.skills.map((s) => (
               <span
                 key={s.id}
-                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-bg-subtle px-2.5 py-1 text-[11.5px] text-ink-primary"
+                className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-bg-subtle px-2 py-1 font-caption2 text-ink-primary"
                 title={s.evidence || s.proficiency}
               >
                 <span>{s.name}</span>
                 <button
                   type="button"
                   aria-label={`Remove ${s.name}`}
-                  className="text-ink-muted hover:text-state-error"
+                  className="p-1 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
                   onClick={() =>
                     void onSaveCareer({
                       ...career,
@@ -692,23 +737,25 @@ export function CareerProfileEditor({
         </Card>
 
         <Card className="p-4 space-y-3">
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Verified Metrics &amp; Estimates ({career.verifiedMetrics.length})
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Input
+              label="Metric"
               value={newMetricLabel}
               onChange={(e) => setNewMetricLabel(e.target.value)}
-              placeholder="Metric (e.g. API p99 latency)"
+              placeholder="API p99 latency"
             />
             <Input
+              label="Value"
               value={newMetricVal}
               onChange={(e) => setNewMetricVal(e.target.value)}
-              placeholder="Value (e.g. 420ms -> 95ms)"
+              placeholder="420ms → 95ms"
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-[12px] text-ink-secondary">
+            <label className="inline-flex items-center gap-2 font-caption1 text-ink-secondary">
               <input
                 type="checkbox"
                 checked={newMetricEst}
@@ -726,21 +773,19 @@ export function CareerProfileEditor({
             {career.verifiedMetrics.map((m) => (
               <div
                 key={m.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 text-[12px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 font-caption1"
               >
                 <div className="min-w-0">
                   <span className="font-medium text-ink-primary">{m.label}:</span>{" "}
                   <span className="text-ink-secondary">{m.value}</span>
                   {m.isEstimate && (
-                    <StatusPill tone="warning" dot={false} className="ml-2">
-                      User estimate
-                    </StatusPill>
+                    <span className="ml-2 font-caption2 font-medium text-state-warning">User estimate</span>
                   )}
                 </div>
                 <button
                   type="button"
                   aria-label={`Delete ${m.label}`}
-                  className="text-ink-muted hover:text-state-error"
+                  className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
                   onClick={() =>
                     void onSaveCareer({
                       ...career,
@@ -759,24 +804,27 @@ export function CareerProfileEditor({
       {/* Education & Projects */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="p-4 space-y-3">
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Education ({career.education.length})
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Input
+              label="Institution"
               value={newEduSchool}
               onChange={(e) => setNewEduSchool(e.target.value)}
-              placeholder="Institution"
+              placeholder="University of Nairobi"
             />
             <Input
+              label="Degree / award"
               value={newEduDegree}
               onChange={(e) => setNewEduDegree(e.target.value)}
-              placeholder="Degree / Award"
+              placeholder="BSc Computer Science"
             />
             <Input
+              label="Year(s)"
               value={newEduDates}
               onChange={(e) => setNewEduDates(e.target.value)}
-              placeholder="Year(s)"
+              placeholder="2018–2022"
             />
           </div>
           <Button variant="secondary" size="sm" onClick={() => void handleAddEducation()}>
@@ -786,7 +834,7 @@ export function CareerProfileEditor({
           {career.education.map((e) => (
             <div
               key={e.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 text-[12px]"
+              className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 font-caption1"
             >
               <span>
                 <strong className="text-ink-primary">{e.degree || e.institution}</strong>
@@ -796,7 +844,7 @@ export function CareerProfileEditor({
               <button
                 type="button"
                 aria-label="Remove education"
-                className="text-ink-muted hover:text-state-error"
+                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
                 onClick={() =>
                   void onSaveCareer({
                     ...career,
@@ -811,23 +859,26 @@ export function CareerProfileEditor({
         </Card>
 
         <Card className="p-4 space-y-3">
-          <h3 className="text-[13.5px] font-semibold text-ink-primary">
+          <h3 className="font-body-strong font-semibold text-ink-primary">
             Projects ({career.projects.length})
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Input
+              label="Project name"
               value={newProjName}
               onChange={(e) => setNewProjName(e.target.value)}
-              placeholder="Project name"
+              placeholder="e.g. Payment Gateway Migration"
             />
             <Input
+              label="Link (optional)"
               value={newProjUrl}
               onChange={(e) => setNewProjUrl(e.target.value)}
-              placeholder="Link (optional)"
+              placeholder="https://…"
             />
           </div>
           <div className="flex gap-2">
             <Input
+              label="Description"
               value={newProjDesc}
               onChange={(e) => setNewProjDesc(e.target.value)}
               placeholder="Concise verified impact or scope…"
@@ -840,7 +891,7 @@ export function CareerProfileEditor({
           {career.projects.map((p) => (
             <div
               key={p.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 text-[12px]"
+              className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-1.5 font-caption1"
             >
               <span className="truncate">
                 <strong className="text-ink-primary">{p.name}</strong>
@@ -849,7 +900,7 @@ export function CareerProfileEditor({
               <button
                 type="button"
                 aria-label={`Remove ${p.name}`}
-                className="text-ink-muted hover:text-state-error"
+                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
                 onClick={() =>
                   void onSaveCareer({
                     ...career,
@@ -863,6 +914,17 @@ export function CareerProfileEditor({
           ))}
         </Card>
       </div>
+
+      {/* AI-Assisted CV Import Modal */}
+      {showAiImport && (
+        <CvAiImport
+          career={career}
+          settings={settings}
+          saving={saving}
+          onSaveCareer={onSaveCareer}
+          onClose={() => setShowAiImport(false)}
+        />
+      )}
     </div>
   );
 }

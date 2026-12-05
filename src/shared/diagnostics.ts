@@ -53,7 +53,9 @@ export function calculateTokensPerSecond(
 export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRecord {
   const contextWindowTokens = finiteOrNull(raw.contextWindowTokens);
   const contextWindowSource =
-    raw.contextWindowSource === "verified" || raw.contextWindowSource === "estimated-fallback"
+    raw.contextWindowSource === "verified" ||
+    raw.contextWindowSource === "documented-default" ||
+    raw.contextWindowSource === "estimated-fallback"
       ? raw.contextWindowSource
       : undefined;
   const estimatedInputTokens = finiteOrNull(raw.estimatedInputTokens);
@@ -69,6 +71,11 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
   const estimatedProfileTokens = finiteOrNull(raw.estimatedProfileTokens);
   const profileReducedOrOmitted =
     typeof raw.profileReducedOrOmitted === "boolean" ? raw.profileReducedOrOmitted : undefined;
+  const careerPresent = typeof raw.careerPresent === "boolean" ? raw.careerPresent : undefined;
+  const careerIncluded = typeof raw.careerIncluded === "boolean" ? raw.careerIncluded : undefined;
+  const estimatedCareerTokens = finiteOrNull(raw.estimatedCareerTokens);
+  const careerReducedOrOmitted =
+    typeof raw.careerReducedOrOmitted === "boolean" ? raw.careerReducedOrOmitted : undefined;
   const summaryPresent = typeof raw.summaryPresent === "boolean" ? raw.summaryPresent : undefined;
   const summaryIncluded = typeof raw.summaryIncluded === "boolean" ? raw.summaryIncluded : undefined;
   const summaryCoveredTurns = nonNegativeIntOrUndefined(raw.summaryCoveredTurns);
@@ -78,7 +85,10 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
 
   return {
     id: String(raw.id).slice(0, 128),
-    kind: raw.kind === "benchmark" ? "benchmark" : "live",
+    kind:
+      raw.kind === "benchmark" || raw.kind === "career" || raw.kind === "summary"
+        ? raw.kind
+        : "live",
     provider: raw.provider,
     model: String(raw.model || "").slice(0, 256),
     dispatchedAt: Number.isFinite(raw.dispatchedAt) ? raw.dispatchedAt : Date.now(),
@@ -107,6 +117,10 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
     ...(profileIncluded !== undefined ? { profileIncluded } : {}),
     ...(estimatedProfileTokens !== null ? { estimatedProfileTokens } : {}),
     ...(profileReducedOrOmitted !== undefined ? { profileReducedOrOmitted } : {}),
+    ...(careerPresent !== undefined ? { careerPresent } : {}),
+    ...(careerIncluded !== undefined ? { careerIncluded } : {}),
+    ...(estimatedCareerTokens !== null ? { estimatedCareerTokens } : {}),
+    ...(careerReducedOrOmitted !== undefined ? { careerReducedOrOmitted } : {}),
     ...(summaryPresent !== undefined ? { summaryPresent } : {}),
     ...(summaryIncluded !== undefined ? { summaryIncluded } : {}),
     ...(summaryCoveredTurns !== undefined ? { summaryCoveredTurns } : {}),

@@ -124,6 +124,30 @@ export function Combobox({
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
     const currentEnabledPos = enabledIndices.indexOf(highlightedIndex);
 
+    // Type-ahead: jump to first option matching typed characters
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const searchChar = e.key.toLowerCase();
+      const nextMatch = filteredOptions.findIndex(
+        (opt, idx) => !opt.disabled && idx > highlightedIndex && opt.label.toLowerCase().startsWith(searchChar),
+      );
+      if (nextMatch >= 0) {
+        e.preventDefault();
+        setHighlightedIndex(nextMatch);
+        if (!isOpen) setIsOpen(true);
+        return;
+      }
+      // Wrap around to first match
+      const firstMatch = filteredOptions.findIndex(
+        (opt) => !opt.disabled && opt.label.toLowerCase().startsWith(searchChar),
+      );
+      if (firstMatch >= 0) {
+        e.preventDefault();
+        setHighlightedIndex(firstMatch);
+        if (!isOpen) setIsOpen(true);
+        return;
+      }
+    }
+
     switch (e.key) {
       case "ArrowDown": {
         e.preventDefault();
@@ -269,7 +293,7 @@ export function Combobox({
             onBlur={handleBlur}
             disabled={disabled}
             className={cn(
-              "w-full rounded-lg border bg-bg-surface text-[13.5px] text-ink-primary placeholder:text-ink-muted",
+              "w-full rounded-lg border bg-bg-surface font-body-strong text-ink-primary placeholder:text-ink-muted",
               "transition-[border-color,box-shadow,background-color] duration-150",
               "focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent-soft",
               "disabled:cursor-not-allowed disabled:opacity-50",
@@ -307,7 +331,7 @@ export function Combobox({
         {error && (
           <div
             id={`${inputId}-error`}
-            className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug text-state-error"
+            className="mt-1.5 flex items-start gap-1.5 font-caption1 leading-snug text-state-error"
             role="alert"
           >
             <AlertCircle size={13} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -362,14 +386,14 @@ export function Combobox({
                   <div className="min-w-0 flex-1">
                     <div
                       className={cn(
-                        "truncate text-[13px] leading-snug",
+                        "truncate font-caption1 leading-snug",
                         isSelected ? "font-medium text-ink-primary" : "text-ink-secondary",
                       )}
                     >
                       {option.label}
                     </div>
                     {option.description && (
-                      <div className="mt-0.5 truncate text-[11.5px] text-ink-muted">
+                      <div className="mt-0.5 truncate font-caption2 text-ink-muted">
                         {option.description}
                       </div>
                     )}

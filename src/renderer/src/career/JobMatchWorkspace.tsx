@@ -3,7 +3,8 @@ import {
   composeMasterResumeMarkdown,
   createCareerId,
   createResumeVersion,
-  type CareerProfile,
+  isCareerProfile,
+  type CareerProfileUnion,
   type JobAnalysisRecord,
 } from "@shared/career";
 import {
@@ -14,15 +15,15 @@ import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { Check, ICON_STROKE, Sparkles, Target, Upload } from "../components/icons";
-import { Button, Card, Input, Notice, StatusPill, Textarea } from "../components/ui";
+import { Check, ICON_STROKE, Target, Upload, Zap, Sparkles, Wand, Wand2 } from "../components/icons";
+import { Button, Card, Input, Notice, Textarea } from "../components/ui";
 import { CareerDiffViewer, WorkflowOutputCard } from "./careerUiHelpers";
 
 interface Props {
-  career: CareerProfile;
+  career: CareerProfileUnion;
   settings: RendererSettings;
   saving: boolean;
-  onSaveCareer: (next: CareerProfile, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
   onLoadIntoSessionContext: (focus: string, instructions: string) => void;
   onOpenAiSettings: () => void;
   workflowState: {
@@ -52,6 +53,8 @@ export function JobMatchWorkspace({
   onOpenAiSettings,
   workflowState,
 }: Props): JSX.Element {
+  const isV1 = isCareerProfile(career);
+
   const [jobTitle, setJobTitle] = useState("");
   const [company, setCompany] = useState("");
   const [countryOrRegion, setCountryOrRegion] = useState(career.identity.targetCountry || "");
@@ -59,9 +62,13 @@ export function JobMatchWorkspace({
   const [localResult, setLocalResult] = useState<LocalJobAnalysisResult | null>(null);
   const [extractError, setExtractError] = useState<string | null>(null);
 
+  // For v2, use cvDrafts instead of resumeVersions
+  const masterVersions = isV1
+    ? career.resumeVersions.filter((v) => v.kind === "master" && v.status !== "archived")
+    : career.cvDrafts.filter((v) => v.kind === "master" && v.status !== "archived");
+
   const baseResumeMarkdown =
-    career.resumeVersions.find((v) => v.kind === "master" && v.status !== "archived")
-      ?.contentMarkdown || composeMasterResumeMarkdown(career);
+    masterVersions[0]?.contentMarkdown || (isV1 ? composeMasterResumeMarkdown(career) : "");
 
   const handleImportJdFile = async (): Promise<void> => {
     setExtractError(null);
@@ -73,9 +80,14 @@ export function JobMatchWorkspace({
         return;
       }
       setJdText(picked.result.text);
-      const local = analyzeJobDescriptionLocal(picked.result.text, career);
-      setLocalResult(local);
-      if (!jobTitle.trim() && local.titleGuess) setJobTitle(local.titleGuess);
+      if (isCareerProfile(career)) {
+        const local = analyzeJobDescriptionLocal(picked.result.text, career);
+        setLocalResult(local);
+        if (!jobTitle.trim() && local.titleGuess) setJobTitle(local.titleGuess);
+      } else {
+        setLocalResult(null);
+        feedback.toast("Local job analysis is only available for legacy Career Profile (v1).", { tone: "warning" });
+      }
     } catch {
       setExtractError("Could not read the selected job posting file.");
     }
@@ -83,39 +95,48 @@ export function JobMatchWorkspace({
 
   const handleRunLocalAnalysis = async (): Promise<void> => {
     if (!jdText.trim()) return;
-    const local = analyzeJobDescriptionLocal(jdText, career);
-    setLocalResult(local);
+    if (isCareerProfile(career)) {
+      const local = analyzeJobDescriptionLocal(jdText, career);
+      setLocalResult(local);
 
-    const resolvedTitle = jobTitle.trim() || local.titleGuess || "Target Role";
-    if (!jobTitle.trim()) setJobTitle(resolvedTitle);
+      const resolvedTitle = jobTitle.trim() || local.titleGuess || "Target Role";
+      if (!jobTitle.trim()) setJobTitle(resolvedTitle);
 
-    const record: JobAnalysisRecord = {
-      id: createCareerId("job"),
-      title: resolvedTitle,
-      company: company.trim(),
-      countryOrRegion: countryOrRegion.trim(),
-      rawText: jdText.slice(0, 30_000),
-      requiredSkills: local.requiredSkills,
-      preferredSkills: local.preferredSkills,
-      responsibilities: local.responsibilities,
-      qualifications: local.qualifications,
-      keywords: local.keywords,
-      supportedByRecords: local.supportedByRecords,
-      needsConfirmation: local.needsConfirmation,
-      missingFromRecords: local.missingFromRecords,
-      transferableAngles: local.transferableAngles,
-      heuristicCoveragePercent: local.heuristicCoveragePercent,
-      strategyNotes: "",
-      createdAt: Date.now(),
-    };
+      const record: JobAnalysisRecord = {
+        id: createCareerId("job"),
+        title: resolvedTitle,
+        company: company.trim(),
+        countryOrRegion: countryOrRegion.trim(),
+        rawText: jdText.slice(0, 30_000),
+        requiredSkills: local.requiredSkills,
+        preferredSkills: local.preferredSkills,
+        responsibilities: local.responsibilities,
+        qualifications: local.qualifications,
+        keywords: local.keywords,
+        supportedByRecords: local.supportedByRecords,
+        needsConfirmation: local.needsConfirmation,
+        missingFromRecords: local.missingFromRecords,
+        transferableAngles: local.transferableAngles,
+        heuristicCoveragePercent: local.heuristicCoveragePercent,
+        strategyNotes: "",
+        createdAt: Date.now(),
+      };
 
-    await onSaveCareer(
-      { ...career, jobAnalyses: [record, ...career.jobAnalyses].slice(0, 30) },
-      "Job description analyzed & saved",
-    );
+      await onSaveCareer(
+        { ...career, jobAnalyses: [record, ...career.jobAnalyses].slice(0, 30) },
+        "Job description analyzed & saved",
+      );
+    } else {
+      setLocalResult(null);
+      feedback.toast("Local job analysis is only available for legacy Career Profile (v1).", { tone: "warning" });
+    }
   };
 
   const handleSaveTailoredVersion = async (tailoredMarkdown: string): Promise<void> => {
+    if (!isV1) {
+      feedback.toast("Saving tailored versions is only available for legacy Career Profile (v1).", { tone: "warning" });
+      return;
+    }
     const labelRole = jobTitle.trim() || "Target Role";
     const versionName = company.trim()
       ? `${labelRole} — ${company.trim()}`
@@ -138,14 +159,14 @@ export function JobMatchWorkspace({
 
   return (
     <div className="space-y-4">
-      <Card className="p-4 space-y-3">
+      <Card variant="borderless" className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-primary">
+            <h3 className="flex items-center gap-2 font-body-strong font-semibold text-ink-primary">
               <Target size={15} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
               <span>Target Job Description</span>
             </h3>
-            <p className="text-[12px] text-ink-secondary">
+            <p className="font-caption1 text-ink-secondary">
               Analyze requirements against your verified Career Profile before tailoring.
             </p>
           </div>
@@ -157,23 +178,27 @@ export function JobMatchWorkspace({
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <Input
+            label="Role title"
             value={jobTitle}
             onChange={(e) => setJobTitle(e.target.value)}
-            placeholder="Role title (e.g. Senior Backend Engineer)"
+            placeholder="Senior Backend Engineer"
           />
           <Input
+            label="Company / organization"
             value={company}
             onChange={(e) => setCompany(e.target.value)}
-            placeholder="Company / Organization"
+            placeholder="Stripe"
           />
           <Input
+            label="Country / market"
             value={countryOrRegion}
             onChange={(e) => setCountryOrRegion(e.target.value)}
-            placeholder="Country / Market (e.g. Kenya, Remote)"
+            placeholder="Kenya, Remote"
           />
         </div>
 
         <Textarea
+          label="Job description"
           rows={7}
           value={jdText}
           onChange={(e) => setJdText(e.target.value)}
@@ -197,7 +222,7 @@ export function JobMatchWorkspace({
               });
             }}
           >
-            Use in Live Interview Session
+            Use in live interview session
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -224,8 +249,8 @@ export function JobMatchWorkspace({
                 })
               }
             >
-              <Sparkles size={13} strokeWidth={ICON_STROKE} />
-              <span>AI Deep Analysis</span>
+              <Zap size={13} strokeWidth={ICON_STROKE} />
+              <span>AI deep analysis</span>
             </Button>
             <Button
               variant="primary"
@@ -242,8 +267,8 @@ export function JobMatchWorkspace({
                 })
               }
             >
-              <Sparkles size={13} strokeWidth={ICON_STROKE} />
-              <span>Generate Tailored Resume</span>
+              <Zap size={13} strokeWidth={ICON_STROKE} />
+              <span>Generate tailored resume</span>
             </Button>
           </div>
         </div>
@@ -251,17 +276,12 @@ export function JobMatchWorkspace({
 
       {/* Local Requirement & Evidence Breakdown */}
       {localResult && (
-        <Card className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-[13.5px] font-semibold text-ink-primary">
-              Evidence Breakdown vs. Verified Records
-            </h4>
-            <StatusPill tone="accent" dot={false}>
-              Heuristic keyword match: {localResult.heuristicCoveragePercent}%
-            </StatusPill>
-          </div>
+        <Card variant="borderless" className="p-4 space-y-3">
+          <h4 className="font-body-strong font-semibold text-ink-primary">
+            Evidence Breakdown vs. Verified Records · Heuristic keyword match: {localResult.heuristicCoveragePercent}%
+          </h4>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div className="rounded-lg border border-state-success-border bg-state-success-soft p-3 text-[12px]">
+            <div className="rounded-lg border border-state-success-border bg-state-success-soft p-3 font-caption1">
               <div className="font-semibold text-state-success">
                 Supported by records ({localResult.supportedByRecords.length})
               </div>
@@ -269,7 +289,7 @@ export function JobMatchWorkspace({
                 {localResult.supportedByRecords.join(", ") || "None detected yet — import or add skills."}
               </p>
             </div>
-            <div className="rounded-lg border border-state-warning-border bg-state-warning-soft p-3 text-[12px]">
+            <div className="rounded-lg border border-state-warning-border bg-state-warning-soft p-3 font-caption1">
               <div className="font-semibold text-state-warning">
                 Needs confirmation ({localResult.needsConfirmation.length})
               </div>
@@ -277,7 +297,7 @@ export function JobMatchWorkspace({
                 {localResult.needsConfirmation.join(", ") || "No pending suggestions match."}
               </p>
             </div>
-            <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 text-[12px]">
+            <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 font-caption1">
               <div className="font-semibold text-ink-primary">
                 Missing from records ({localResult.missingFromRecords.length})
               </div>
@@ -287,13 +307,96 @@ export function JobMatchWorkspace({
             </div>
           </div>
           {localResult.transferableAngles.length > 0 && (
-            <p className="text-[12px] text-ink-secondary">
+            <p className="font-caption1 text-ink-secondary">
               <strong className="text-ink-primary">Transferable angle:</strong>{" "}
               {localResult.transferableAngles.join(" ")}
             </p>
           )}
         </Card>
       )}
+
+      {/* CV Improvement Workflows (ResumeSkills) */}
+      <Card variant="borderless" className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="flex items-center gap-2 font-body-strong font-semibold text-ink-primary">
+              <Wand size={15} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
+              <span>CV Improvement (ResumeSkills)</span>
+            </h4>
+            <p className="font-caption1 text-ink-secondary">
+              Enhance your Master CV with AI-powered analysis and rewriting. All suggestions preserve verified facts only.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void workflowState.run("resume-ats-optimizer", {
+                  activeResumeMarkdown: baseResumeMarkdown,
+                })
+              }
+              disabled={workflowState.running || !baseResumeMarkdown.trim()}
+            >
+              <Zap size={13} strokeWidth={ICON_STROKE} />
+              <span>ATS Optimizer</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void workflowState.run("resume-bullet-writer", {
+                  activeResumeMarkdown: baseResumeMarkdown,
+                })
+              }
+              disabled={workflowState.running || !baseResumeMarkdown.trim()}
+            >
+              <Sparkles size={13} strokeWidth={ICON_STROKE} />
+              <span>Bullet Writer</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void workflowState.run("resume-quantifier", {
+                  activeResumeMarkdown: baseResumeMarkdown,
+                })
+              }
+              disabled={workflowState.running || !baseResumeMarkdown.trim()}
+            >
+              <Wand2 size={13} strokeWidth={ICON_STROKE} />
+              <span>Quantifier</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void workflowState.run("resume-formatter", {
+                  activeResumeMarkdown: baseResumeMarkdown,
+                })
+              }
+              disabled={workflowState.running || !baseResumeMarkdown.trim()}
+            >
+              <Wand2 size={13} strokeWidth={ICON_STROKE} />
+              <span>Formatter</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void workflowState.run("resume-section-builder", {
+                  activeResumeMarkdown: baseResumeMarkdown,
+                })
+              }
+              disabled={workflowState.running || !baseResumeMarkdown.trim()}
+            >
+              <Target size={13} strokeWidth={ICON_STROKE} />
+              <span>Section Builder</span>
+            </Button>
+          </div>
+        </div>
+        <Notice tone="info" compact message="These workflows run against your Master CV. Review output before saving — verified facts are never overwritten without explicit approval." />
+      </Card>
 
       {/* AI Output + Before/After Diff for Tailoring */}
       <WorkflowOutputCard

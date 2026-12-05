@@ -125,7 +125,10 @@ export interface ProviderTestTransport {
     signal: AbortSignal;
   }) => Promise<void>;
   fetchFn?: typeof fetch;
-  listGeminiModels?: (apiKey: string) => Promise<AsyncIterable<{
+  listGeminiModels?: (
+    apiKey: string,
+    signal?: AbortSignal,
+  ) => Promise<AsyncIterable<{
     name?: string;
     supportedActions?: string[];
     inputTokenLimit?: number;
@@ -258,6 +261,7 @@ function resolveInferenceRunner(opts: {
 
 export function createProviderTestCoordinator(): ProviderTestCoordinator {
   const activeTests = new Map<LlmProviderId, { seq: number; controller: AbortController }>();
+  const activeModelLists = new Map<LlmProviderId, AbortController>();
   const seqCounters = new Map<LlmProviderId, number>();
   const modelCache = new Map<LlmProviderId, ModelCacheEntry>();
 
@@ -411,17 +415,33 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
       return { ...cached.result, cached: true };
     }
 
+    const timeoutMs = opts.timeoutMs ?? MODEL_LIST_TIMEOUT_MS;
+    const prevListCtrl = activeModelLists.get(provider);
+    if (prevListCtrl) {
+      prevListCtrl.abort();
+    }
+    const listController = new AbortController();
+    activeModelLists.set(provider, listController);
+    let timedOut = false;
+
     const doFetch = opts.transport?.fetchFn ?? fetch;
     const fetchWithTimeout = async (
       url: string,
       headers: Record<string, string>,
     ): Promise<Response> => {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? MODEL_LIST_TIMEOUT_MS);
+      const onOuterAbort = (): void => ctrl.abort();
+      if (listController.signal.aborted) ctrl.abort();
+      else listController.signal.addEventListener("abort", onOuterAbort, { once: true });
+      const t = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs);
       try {
         return await doFetch(url, { headers, signal: ctrl.signal });
       } finally {
         clearTimeout(t);
+        listController.signal.removeEventListener("abort", onOuterAbort);
       }
     };
 
@@ -524,55 +544,97 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
           opts.sink?.onModelDiscovery?.(provider, res, settings);
           return res;
         }
-        const pager = opts.transport?.listGeminiModels
-          ? await opts.transport.listGeminiModels(apiKey)
-          : await (async function* (): AsyncGenerator<{
-              name?: string;
-              supportedActions?: string[];
-              inputTokenLimit?: number;
-              outputTokenLimit?: number;
-            }> {
-              // Empty default if no Gemini model transport was injected.
-            })();
-        const discovered: ModelInfo[] = [];
-        const fallbackOrder = getFallbackModels("gemini").map((m) => m.id);
+        const ctrl = new AbortController();
+        const onOuterAbort = (): void => ctrl.abort();
+        if (listController.signal.aborted) ctrl.abort();
+        else listController.signal.addEventListener("abort", onOuterAbort, { once: true });
+        const timer = setTimeout(() => {
+          timedOut = true;
+          ctrl.abort();
+        }, timeoutMs);
 
-        for await (const m of pager) {
-          const id = (m.name || "").replace(/^models\//, "");
-          const actions = m.supportedActions ?? [];
-          if (
-            id.startsWith("gemini-") &&
-            !/(embedding|imagen|veo|tts|aqa|bisheng)/i.test(id) &&
-            (actions.length === 0 || actions.includes("generateContent"))
-          ) {
-            const maxOut =
-              typeof m.outputTokenLimit === "number" &&
-              Number.isFinite(m.outputTokenLimit) &&
-              m.outputTokenLimit > 0
-                ? m.outputTokenLimit
-                : null;
-            discovered.push({
-              id,
-              displayName: formatModelDisplayName("gemini", id),
-              supportsStreaming: true,
-              contextWindow:
-                typeof m.inputTokenLimit === "number" &&
-                Number.isFinite(m.inputTokenLimit) &&
-                m.inputTokenLimit > 0
-                  ? m.inputTokenLimit
-                  : null,
-              ...(maxOut !== null ? { maxOutputTokens: maxOut } : {}),
-            });
+        let abortRejectListener: (() => void) | null = null;
+        try {
+          const runGeminiDiscovery = async (): Promise<ModelInfo[]> => {
+            const pager = opts.transport?.listGeminiModels
+              ? await opts.transport.listGeminiModels(apiKey, ctrl.signal)
+              : await (async function* (): AsyncGenerator<{
+                  name?: string;
+                  supportedActions?: string[];
+                  inputTokenLimit?: number;
+                  outputTokenLimit?: number;
+                }> {
+                  // Empty default if no Gemini model transport was injected.
+                })();
+            const items: ModelInfo[] = [];
+            for await (const m of pager) {
+              if (ctrl.signal.aborted) {
+                throw new DOMException("Model discovery aborted", "AbortError");
+              }
+              const id = (m.name || "").replace(/^models\//, "");
+              const actions = m.supportedActions ?? [];
+              if (
+                id.startsWith("gemini-") &&
+                !/(embedding|imagen|veo|tts|aqa|bisheng)/i.test(id) &&
+                (actions.length === 0 || actions.includes("generateContent"))
+              ) {
+                const maxOut =
+                  typeof m.outputTokenLimit === "number" &&
+                  Number.isFinite(m.outputTokenLimit) &&
+                  m.outputTokenLimit > 0
+                    ? m.outputTokenLimit
+                    : null;
+                items.push({
+                  id,
+                  displayName: formatModelDisplayName("gemini", id),
+                  supportsStreaming: true,
+                  contextWindow:
+                    typeof m.inputTokenLimit === "number" &&
+                    Number.isFinite(m.inputTokenLimit) &&
+                    m.inputTokenLimit > 0
+                      ? m.inputTokenLimit
+                      : null,
+                  ...(maxOut !== null ? { maxOutputTokens: maxOut } : {}),
+                });
+              }
+            }
+            return items;
+          };
+
+          const discoveryPromise = runGeminiDiscovery();
+          discoveryPromise.catch(() => undefined);
+          const abortPromise = new Promise<never>((_, reject) => {
+            if (ctrl.signal.aborted) {
+              reject(new DOMException("Model discovery timed out", "AbortError"));
+              return;
+            }
+            abortRejectListener = (): void => {
+              reject(
+                new DOMException(
+                  timedOut ? "Model discovery timed out" : "Model discovery aborted",
+                  "AbortError",
+                ),
+              );
+            };
+            ctrl.signal.addEventListener("abort", abortRejectListener, { once: true });
+          });
+
+          const discovered = await Promise.race([discoveryPromise, abortPromise]);
+          const fallbackOrder = getFallbackModels("gemini").map((m) => m.id);
+          const preferred = discovered
+            .filter((d) => fallbackOrder.includes(d.id))
+            .sort((a, b) => fallbackOrder.indexOf(a.id) - fallbackOrder.indexOf(b.id));
+          const rest = discovered
+            .filter((d) => !fallbackOrder.includes(d.id))
+            .sort((a, b) => b.id.localeCompare(a.id));
+          details = [...preferred, ...rest];
+        } finally {
+          clearTimeout(timer);
+          listController.signal.removeEventListener("abort", onOuterAbort);
+          if (abortRejectListener) {
+            ctrl.signal.removeEventListener("abort", abortRejectListener);
           }
         }
-
-        const preferred = discovered
-          .filter((d) => fallbackOrder.includes(d.id))
-          .sort((a, b) => fallbackOrder.indexOf(a.id) - fallbackOrder.indexOf(b.id));
-        const rest = discovered
-          .filter((d) => !fallbackOrder.includes(d.id))
-          .sort((a, b) => b.id.localeCompare(a.id));
-        details = [...preferred, ...rest];
       }
 
       if (details.length === 0) {
@@ -606,15 +668,26 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
       opts.sink?.onModelDiscovery?.(provider, result, settings);
       return result;
     } catch (err) {
+      const superseded = listController.signal.aborted && !timedOut;
+      if (superseded) {
+        return makeFallbackDiscovery(provider, {
+          status: "error",
+          error: "Superseded by a newer model refresh request.",
+        });
+      }
       const detail = redactSecrets(err instanceof Error ? err.message : String(err), knownSecrets);
       console.warn(`[llm:${provider}] model discovery failed:`, detail);
-      const formatted = formatProviderError(provider, err, { secrets: knownSecrets });
+      const formatted = formatProviderError(provider, err, { secrets: knownSecrets, timedOut });
       const res = makeFallbackDiscovery(provider, {
         status: "error",
         error: formatted.message,
       });
       opts.sink?.onModelDiscovery?.(provider, res, settings);
       return res;
+    } finally {
+      if (activeModelLists.get(provider) === listController) {
+        activeModelLists.delete(provider);
+      }
     }
   };
 

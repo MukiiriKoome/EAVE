@@ -8,11 +8,13 @@ import {
   calculateTokensPerSecond,
 } from "@shared/diagnostics";
 import {
+  CategorizedStreamError,
   classifyProviderError,
   formatProviderError,
   redactSecrets,
 } from "@shared/feedback";
 import {
+  getProviderCapabilities,
   getProviderSelectedModel,
   PROVIDER_CATALOG,
 } from "@shared/providers";
@@ -23,17 +25,17 @@ import type {
   BenchmarkRunRecord,
   ContextWindowSource,
   LlmConversation,
-  LlmErrorCategory,
   LlmProviderId,
   LlmRequest,
   ModelDiscoveryResult,
+  RequestMetricRecord,
   RequestMetricStatus,
   RollingSummaryRequest,
   RollingSummaryResult,
   Settings,
   TestConnectionResult,
 } from "@shared/types";
-import type { CareerProfile } from "../../shared/career";
+import type { CareerProfileUnion } from "../../shared/career";
 import { getCareerProfile } from "../careerStore";
 import {
   markConnectionTestStart,
@@ -89,7 +91,8 @@ const defaultTestTransport = {
     baseURL: string | undefined;
     signal: AbortSignal;
   }): Promise<void> => {
-    if (provider === "anthropic") {
+    const protocolFamily = getProviderCapabilities(provider).protocolFamily;
+    if (protocolFamily === "anthropic") {
       const client = new Anthropic({ apiKey });
       await client.messages.create(
         {
@@ -102,7 +105,7 @@ const defaultTestTransport = {
       return;
     }
 
-    if (provider === "gemini") {
+    if (protocolFamily === "gemini") {
       const ai = new GoogleGenAI({ apiKey });
       await ai.models.generateContent({
         model: model || "gemini-2.5-flash",
@@ -125,9 +128,11 @@ const defaultTestTransport = {
       { signal },
     );
   },
-  listGeminiModels: async (apiKey: string) => {
+  listGeminiModels: async (apiKey: string, signal?: AbortSignal) => {
     const ai = new GoogleGenAI({ apiKey });
-    return ai.models.list();
+    return ai.models.list({
+      config: signal ? { abortSignal: signal } : undefined,
+    });
   },
 };
 
@@ -221,15 +226,6 @@ async function streamGemini(
   }
 }
 
-class CategorizedStreamError extends Error {
-  constructor(
-    message: string,
-    public readonly category: LlmErrorCategory,
-  ) {
-    super(message);
-  }
-}
-
 async function streamOpenAiCompatible(
   settings: Settings,
   provider: LlmProviderId,
@@ -303,6 +299,10 @@ interface StreamBudgetMeta {
   profileIncluded?: boolean;
   estimatedProfileTokens?: number | null;
   profileReducedOrOmitted?: boolean;
+  careerPresent?: boolean;
+  careerIncluded?: boolean;
+  estimatedCareerTokens?: number | null;
+  careerReducedOrOmitted?: boolean;
   summaryPresent?: boolean;
   summaryIncluded?: boolean;
   summaryCoveredTurns?: number;
@@ -312,7 +312,7 @@ interface StreamBudgetMeta {
 
 async function executeTimedStream(opts: {
   id: string;
-  kind: "live" | "benchmark";
+  kind: RequestMetricRecord["kind"];
   settings: Settings;
   provider: LlmProviderId;
   model: string;
@@ -397,22 +397,37 @@ async function executeTimedStream(opts: {
 
   markProviderRequestStart(provider, settings);
 
+  let onCombinedAbort: (() => void) | null = null;
   try {
-    if (provider === "anthropic") {
-      await streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal);
-    } else if (provider === "gemini") {
-      await streamGemini(settings, model, conversation, maxTokens, cb, combined.signal);
-    } else {
-      await streamOpenAiCompatible(
-        settings,
-        provider,
-        model,
-        conversation,
-        maxTokens,
-        cb,
-        combined.signal,
-      );
-    }
+    const protocolFamily = getProviderCapabilities(provider).protocolFamily;
+    const streamPromise =
+      protocolFamily === "anthropic"
+        ? streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal)
+        : protocolFamily === "gemini"
+          ? streamGemini(settings, model, conversation, maxTokens, cb, combined.signal)
+          : streamOpenAiCompatible(
+              settings,
+              provider,
+              model,
+              conversation,
+              maxTokens,
+              cb,
+              combined.signal,
+            );
+    streamPromise.catch(() => undefined);
+
+    const abortPromise = new Promise<never>((_, reject) => {
+      if (combined.signal.aborted) {
+        reject(new DOMException("Stream aborted", "AbortError"));
+        return;
+      }
+      onCombinedAbort = (): void => {
+        reject(new DOMException(timedOut ? "Stream timed out" : "Stream aborted", "AbortError"));
+      };
+      combined.signal.addEventListener("abort", onCombinedAbort, { once: true });
+    });
+
+    await Promise.race([streamPromise, abortPromise]);
 
     const totalDurationMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
     const generationDurationMs =
@@ -539,10 +554,13 @@ async function executeTimedStream(opts: {
     clearTimeout(idleTimer);
     clearTimeout(totalTimer);
     callerSignal.removeEventListener("abort", onCallerAbort);
+    if (onCombinedAbort) {
+      combined.signal.removeEventListener("abort", onCombinedAbort);
+    }
   }
 }
 
-function readCareerProfileSafely(): CareerProfile | null {
+function readCareerProfileSafely(): CareerProfileUnion | null {
   try {
     return getCareerProfile();
   } catch {
@@ -565,6 +583,7 @@ export async function streamAnswer(
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
   const profileFieldCount = countPopulatedProfileFields(settings.profile);
   const profilePresent = profileFieldCount > 0;
+  const careerPresent = built.systemSegments.contextBlocks.some((b) => b.category === "career");
   const summaryPresent = Boolean(req.rollingSummary);
   const summaryCoveredTurns = req.rollingSummary?.coveredTurnCount ?? 0;
   let streamedAnyDelta = false;
@@ -579,6 +598,7 @@ export async function streamAnswer(
         systemEssential: built.systemSegments.essential,
         systemContextBlocks: built.systemSegments.contextBlocks,
         preserveTrailingRefinementTurns: built.preserveTrailingRefinementTurns,
+        preserveOpeningTurn: built.preserveOpeningTurn,
         desiredOutputTokens: Math.min(MAX_TOKENS, DEFAULT_REQUESTED_OUTPUT_TOKENS),
       },
       runAttempt: async (budget, retryIndex) => {
@@ -608,6 +628,10 @@ export async function streamAnswer(
             profileIncluded: budget.profileIncluded,
             estimatedProfileTokens: budget.estimatedProfileTokens,
             profileReducedOrOmitted: budget.profileReducedOrOmitted,
+            careerPresent,
+            careerIncluded: budget.careerIncluded,
+            estimatedCareerTokens: budget.estimatedCareerTokens,
+            careerReducedOrOmitted: budget.careerReducedOrOmitted,
             summaryPresent,
             summaryIncluded: budget.summaryIncluded,
             summaryCoveredTurns,
@@ -661,6 +685,10 @@ export async function streamAnswer(
           omittedMessageCount: built.conversation.messages.length,
           historyReduced: false,
           budgetRetries: 0,
+          careerPresent,
+          careerIncluded: false,
+          estimatedCareerTokens: 0,
+          careerReducedOrOmitted: careerPresent,
         },
         settings,
       );
@@ -780,8 +808,15 @@ export async function runProviderBenchmark(
   return run;
 }
 
+export interface ProviderCompletionOptions {
+  requestId?: string;
+  kind?: RequestMetricRecord["kind"];
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
+}
+
 /**
- * Runs a single non-streaming completion through Eave's configured provider & model
+ * Runs a single completion through Eave's shared timed stream & diagnostics pipeline
  * across all 7 supported providers (Anthropic, Gemini, OpenAI, Groq, Fireworks, Ollama, OpenAI-compatible).
  */
 export async function runProviderCompletion(
@@ -790,35 +825,36 @@ export async function runProviderCompletion(
   maxTokens: number,
   callerSignal: AbortSignal,
   maxChars = 32_000,
+  opts: ProviderCompletionOptions = {},
 ): Promise<{ text: string; inputTokens: number | null; outputTokens: number | null }> {
   const provider = settings.llm.provider;
   const model = getProviderSelectedModel(settings.llm, provider);
   let out = "";
-  let inputTokens: number | null = null;
-  let outputTokens: number | null = null;
 
-  const cb: AdapterCallbacks = {
-    onFirstByte: () => undefined,
+  const outcome = await executeTimedStream({
+    id: opts.requestId || `completion-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: opts.kind ?? "career",
+    settings,
+    provider,
+    model,
+    conversation,
+    maxTokens,
+    idleTimeoutMs: opts.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
+    totalTimeoutMs: opts.totalTimeoutMs ?? STREAM_TOTAL_TIMEOUT_MS,
     onDelta: (delta) => {
       if (out.length < maxChars) {
-        out += delta;
+        const remaining = maxChars - out.length;
+        out += delta.length <= remaining ? delta : delta.slice(0, remaining);
       }
     },
-    onUsage: (u) => {
-      if (u.inputTokens !== undefined && u.inputTokens !== null) inputTokens = u.inputTokens;
-      if (u.outputTokens !== undefined && u.outputTokens !== null) outputTokens = u.outputTokens;
-    },
+    callerSignal,
+  });
+
+  return {
+    text: out,
+    inputTokens: outcome.inputTokens,
+    outputTokens: outcome.outputTokens,
   };
-
-  if (provider === "anthropic") {
-    await streamAnthropic(settings, model, conversation, maxTokens, cb, callerSignal);
-  } else if (provider === "gemini") {
-    await streamGemini(settings, model, conversation, maxTokens, cb, callerSignal);
-  } else {
-    await streamOpenAiCompatible(settings, provider, model, conversation, maxTokens, cb, callerSignal);
-  }
-
-  return { text: out, inputTokens, outputTokens };
 }
 
 /**
@@ -834,7 +870,12 @@ export async function generateRollingSummary(
     req,
     callerSignal,
     runCompletion: async (conversation, maxTokens, signal) => {
-      const res = await runProviderCompletion(settings, conversation, maxTokens, signal, 8_192);
+      const res = await runProviderCompletion(settings, conversation, maxTokens, signal, 8_192, {
+        requestId: req.requestId,
+        kind: "summary",
+        idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+        totalTimeoutMs: STREAM_TOTAL_TIMEOUT_MS,
+      });
       return res.text;
     },
   });

@@ -4,8 +4,8 @@ import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { isAiReady, formatProviderLabel } from "../lib/readiness";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
-import { AlertTriangle, Check, ICON_STROKE, ShieldCheck, Sparkles, X } from "../components/icons";
-import { Button, Notice, Spinner, StatusPill } from "../components/ui";
+import { AlertTriangle, Check, ICON_STROKE, ShieldCheck, X, Zap } from "../components/icons";
+import { Button, Notice, Spinner } from "../components/ui";
 
 export function formatShortDate(ts: number): string {
   try {
@@ -34,8 +34,8 @@ export function CareerDiffViewer({
   const changedCount = lines.filter((l) => l.type !== "same").length;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line-subtle bg-bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-bg-subtle px-3 py-2 text-[11.5px] text-ink-muted">
+    <div className="overflow-hidden rounded-lg border border-line-subtle bg-bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-bg-subtle px-3 py-2 font-caption2 text-ink-muted">
         <span>
           Before &amp; After Diff ({beforeLabel} vs. {afterLabel})
         </span>
@@ -45,7 +45,7 @@ export function CareerDiffViewer({
             : `${changedCount} changed line${changedCount === 1 ? "" : "s"}`}
         </span>
       </div>
-      <div className="max-h-[300px] overflow-y-auto p-2.5 font-mono text-[11.5px] leading-relaxed">
+      <div className="max-h-[300px] overflow-y-auto p-2.5 font-mono font-caption2 leading-relaxed">
         {lines.map((line, i) => (
           <div
             key={i}
@@ -80,7 +80,7 @@ export function CareerConsentPrompt({
   onCancel: () => void;
 }): JSX.Element {
   return (
-    <div className="rounded-xl border border-state-warning-border bg-state-warning-soft p-3.5 text-[12.5px]">
+    <div className="rounded-lg border border-state-warning-border bg-state-warning-soft p-3.5 font-body">
       <div className="flex items-start gap-2.5">
         <ShieldCheck
           size={16}
@@ -92,7 +92,7 @@ export function CareerConsentPrompt({
           <div className="font-medium text-ink-primary">
             External AI disclosure ({providerLabel})
           </div>
-          <p className="text-[12px] leading-relaxed text-ink-secondary">
+          <p className="font-caption1 leading-relaxed text-ink-secondary">
             Running this workflow sends only your relevant verified career summary and selected draft/job text to{" "}
             <span className="font-medium text-ink-primary">{providerLabel}</span> using your configured API key. Your source files never leave Eave unless you confirm here.
           </p>
@@ -169,8 +169,8 @@ export function WorkflowOutputCard({
       )}
 
       {running && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-bg-surface px-3.5 py-2.5">
-          <div className="flex items-center gap-2 text-[12.5px] text-ink-secondary">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-line-subtle bg-bg-surface px-3.5 py-2.5">
+          <div className="flex items-center gap-2 font-body text-ink-secondary">
             <Spinner size={14} className="text-accent-text" />
             <span>Running via {providerLabel}…</span>
           </div>
@@ -198,18 +198,19 @@ export function WorkflowOutputCard({
       )}
 
       {result && result.ok && (
-        <div className="rounded-xl border border-line bg-bg-surface p-4 space-y-3">
+        <div className="rounded-lg bg-bg-surface p-4 space-y-3 border-t border-line-subtle">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <Sparkles size={14} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
-              <span className="text-[13px] font-medium text-ink-primary">
+              <Zap size={14} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
+              <span className="font-body-strong font-medium text-ink-primary">
                 {CAREER_WORKFLOW_CATALOG[result.workflowId]?.title ?? "AI Draft"}
               </span>
-              <StatusPill tone="accent" dot={false}>
+              <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
                 AI Suggestion · Requires review
-              </StatusPill>
+              </span>
             </div>
-            <span className="text-[11px] text-ink-muted">
+            <span className="font-caption2 text-ink-muted">
               {result.provider} · {result.model} · ~{result.estimatedInputTokens.toLocaleString()} est. in tokens
             </span>
           </div>
@@ -219,13 +220,13 @@ export function WorkflowOutputCard({
           ))}
 
           {result.budgetWarnings.map((w, idx) => (
-            <div key={idx} className="flex items-center gap-1.5 text-[11.5px] text-state-warning">
+            <div key={idx} className="flex items-center gap-1.5 font-caption2 text-state-warning">
               <AlertTriangle size={12} strokeWidth={ICON_STROKE} />
               <span>{w}</span>
             </div>
           ))}
 
-          <div className="prose-sm max-w-none text-[13px] leading-relaxed text-ink-primary">
+          <div className="prose-sm max-w-none font-body-strong leading-relaxed text-ink-primary">
             <AnswerMarkdown content={result.output.markdown} />
           </div>
 

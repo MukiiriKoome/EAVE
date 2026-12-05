@@ -3,7 +3,7 @@ import { sanitizeErrorText, validateApiKey } from "@shared/feedback";
 import type { ApiKeyProvider, RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
 import { ExternalLink, Eye, EyeOff, ICON_STROKE } from "./icons";
-import { Button, Card, Dialog, FOCUS_RING, FieldMessage, Input, StatusPill } from "./ui";
+import { Button, Dialog, FOCUS_RING, FieldMessage, Input } from "./ui";
 
 export function SecureKeyField({
   provider,
@@ -88,32 +88,34 @@ export function SecureKeyField({
   };
 
   return (
-    <Card variant="surface" className="p-3.5">
+    <div className="rounded-xl border border-line bg-bg-surface shadow-surface p-3.5">
       <div className="mb-2.5 flex items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[13.5px] font-medium text-ink-primary">{label} API key</span>
+            <span className="font-body-strong font-medium text-ink-primary">{label} API key</span>
             {keyUrl && keyUrlLabel && (
               <button
                 type="button"
                 onClick={() => window.keet.app.openExternal(keyUrl)}
-                className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-accent-text transition-colors hover:text-accent ${FOCUS_RING}`}
+                className={`inline-flex items-center gap-1.5 rounded px-space-3 py-1 font-caption2 font-medium text-accent-text transition-colors hover:text-accent ${FOCUS_RING}`}
               >
                 <span>{keyUrlLabel}</span>
                 <ExternalLink size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
               </button>
             )}
           </div>
-          <div className="mt-0.5 text-[11.5px] text-ink-muted">{description}</div>
+          <div className="mt-0.5 font-caption2 text-ink-muted">{description}</div>
         </div>
         {status.configured ? (
-          <StatusPill tone="success" dot={false} className="font-mono">
+          <span className="inline-flex items-center gap-1.5 font-caption2 font-medium font-mono">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-success" aria-hidden="true" />
             {status.hint}
-          </StatusPill>
+          </span>
         ) : (
-          <StatusPill tone="neutral" dot={false}>
+          <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-muted" aria-hidden="true" />
             Not set
-          </StatusPill>
+          </span>
         )}
       </div>
 
@@ -224,6 +226,6 @@ export function SecureKeyField({
           </>
         }
       />
-    </Card>
+    </div>
   );
 }

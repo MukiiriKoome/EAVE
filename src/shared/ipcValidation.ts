@@ -25,6 +25,16 @@ import {
   VALID_COMMUNICATION_STYLES,
 } from "./profile";
 import { SUMMARY_MAX_BATCH_TURNS, validateRollingSummary } from "./summary";
+import {
+  assertCareerProfileNoSecrets,
+  assertRawCareerPayloadWithinLimit,
+  MAX_CAREER_JSON_BYTES,
+  validateCareerRecordShape,
+  validateMasterProfile,
+  type CareerProfile,
+  type CareerProfileUnion,
+  type MasterProfile,
+} from "./career";
 import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId } from "./careerWorkflows";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -784,11 +794,27 @@ export function validateSttRequest(input: unknown): SttTranscribeRequest | null 
     return null;
   }
 
+  let requestId: string | undefined;
+  if (input.requestId !== undefined) {
+    const trimmed = asBoundedString(input.requestId, 128)?.trim();
+    if (!trimmed) return null;
+    requestId = trimmed;
+  }
+
+  let sessionGeneration: number | undefined;
+  if (input.sessionGeneration !== undefined) {
+    const validGen = validateSessionGeneration(input.sessionGeneration);
+    if (validGen === null) return null;
+    sessionGeneration = validGen;
+  }
+
   return {
     provider: input.provider,
     model: input.model,
     language: input.language,
     wav: wavBuffer,
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
   };
 }
 
@@ -876,6 +902,41 @@ export function validateOverlaySyncPayload(input: unknown): OverlaySyncPayload |
     ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
     ...(sessionState !== undefined ? { sessionState } : {}),
   };
+}
+
+export const MAX_OVERLAY_DRAG_STEP_PX = 200;
+export const MAX_OVERLAY_DRAG_RAW_PX = 2000;
+
+/**
+ * Validates and clamps keyboard-driven overlay movement deltas (`overlay:drag-by`).
+ * Rejects non-finite, non-numeric, zero-op, or extreme-magnitude coordinates and clamps
+ * valid deltas to `±MAX_OVERLAY_DRAG_STEP_PX` (±200 px) per step.
+ */
+export function validateOverlayDragDelta(
+  rawDx: unknown,
+  rawDy: unknown,
+): { dx: number; dy: number } | null {
+  if (
+    typeof rawDx !== "number" ||
+    typeof rawDy !== "number" ||
+    !Number.isFinite(rawDx) ||
+    !Number.isFinite(rawDy)
+  ) {
+    return null;
+  }
+  if (Math.abs(rawDx) > MAX_OVERLAY_DRAG_RAW_PX || Math.abs(rawDy) > MAX_OVERLAY_DRAG_RAW_PX) {
+    return null;
+  }
+  const dx = Math.max(
+    -MAX_OVERLAY_DRAG_STEP_PX,
+    Math.min(MAX_OVERLAY_DRAG_STEP_PX, Math.round(rawDx)),
+  );
+  const dy = Math.max(
+    -MAX_OVERLAY_DRAG_STEP_PX,
+    Math.min(MAX_OVERLAY_DRAG_STEP_PX, Math.round(rawDy)),
+  );
+  if (dx === 0 && dy === 0) return null;
+  return { dx, dy };
 }
 
 export function isAllowedExternalUrl(rawUrl: unknown): boolean {
@@ -1120,7 +1181,7 @@ export function validateCareerWorkflowPayload(input: unknown): ValidatedCareerWo
 export interface ValidatedCareerExportPayload {
   suggestedName: string;
   content: string;
-  format: "md" | "html" | "txt" | "json";
+  format: "md" | "html" | "txt" | "json" | "pdf";
 }
 
 /** Validates file export requests from the Career Intelligence workspace. */
@@ -1131,7 +1192,7 @@ export function validateCareerExportPayload(input: unknown): ValidatedCareerExpo
   const rawName = asBoundedString(input.suggestedName, 180)?.trim() || "eave-career-export";
   const safeName = rawName.split(/[/\\]/).pop()?.replace(/[^A-Za-z0-9._-]/g, "-") || "export";
   const format =
-    input.format === "html" || input.format === "txt" || input.format === "json"
+    input.format === "html" || input.format === "txt" || input.format === "json" || input.format === "pdf"
       ? input.format
       : "md";
   const content = asBoundedString(input.content, 8 * 1024 * 1024);
@@ -1139,4 +1200,29 @@ export function validateCareerExportPayload(input: unknown): ValidatedCareerExpo
     throw new Error("Nothing to export.");
   }
   return { suggestedName: safeName, content, format };
+}
+
+/**
+ * Strictly validates an incoming `career:save` IPC payload before normalization or disk write:
+ * rejects non-objects, enforces the 8 MB raw payload bound up front, strips dangerous keys,
+ * checks full `CareerProfile` (v1) or `MasterProfile` (v2) schema structure, and rejects secrets.
+ */
+export function validateCareerProfileSavePayload(input: unknown): CareerProfileUnion {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid career profile payload.");
+  }
+  assertRawCareerPayloadWithinLimit(input, MAX_CAREER_JSON_BYTES);
+  const stripped = stripDangerousKeys(input);
+  assertCareerProfileNoSecrets(stripped);
+
+  // Try v1 validation first, then v2
+  try {
+    validateCareerRecordShape(stripped, { requireFullSchema: true });
+    return stripped as unknown as CareerProfile;
+  } catch {
+    if (validateMasterProfile(stripped)) {
+      return stripped as unknown as MasterProfile;
+    }
+    throw new Error("Invalid career profile payload structure (neither v1 nor v2).");
+  }
 }

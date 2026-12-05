@@ -88,6 +88,7 @@ export function AnswerMarkdown({
             language={block.language}
             code={block.code}
             streaming={showCaret || Boolean(block.streaming && streaming)}
+            compact={compact}
           />
         );
       })}
@@ -100,12 +101,20 @@ function InlineContent({ text }: { text: string }): JSX.Element {
   return (
     <>
       {tokens.map((tok, i) => {
-        if (tok.type === "code") return <code key={i}>{tok.value}</code>;
+        if (tok.type === "code") return <InlineCode key={i}>{tok.value}</InlineCode>;
         if (tok.type === "strong") return <strong key={i}>{tok.value}</strong>;
         if (tok.type === "em") return <em key={i}>{tok.value}</em>;
         return <Fragment key={i}>{tok.value}</Fragment>;
       })}
     </>
+  );
+}
+
+function InlineCode({ children }: { children: React.ReactNode }): JSX.Element {
+  return (
+    <code className="font-mono font-caption2 text-ink-primary bg-bg-elevated border border-line-subtle px-[0.35em] py-[0.1em] rounded-[4px]">
+      {children}
+    </code>
   );
 }
 
@@ -122,10 +131,12 @@ function CodeBlock({
   language,
   code,
   streaming,
+  compact = false,
 }: {
   language: string;
   code: string;
   streaming: boolean;
+  compact?: boolean;
 }): JSX.Element {
   const [copied, setCopied] = useState(false);
 
@@ -142,9 +153,9 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-[10px] border border-line bg-bg-surface">
+    <div className={`my-3 overflow-hidden rounded-[10px] border border-line bg-bg-surface ${compact ? "font-caption1" : ""}`}>
       <div className="flex items-center justify-between gap-2 border-b border-line-subtle bg-bg-subtle px-3 py-1.5">
-        <span className="font-mono text-[11px] font-medium text-ink-muted">
+        <span className="font-mono font-caption2 font-medium text-ink-muted">
           {language || "code"}
         </span>
         <button
@@ -152,7 +163,7 @@ function CodeBlock({
           onClick={() => void handleCopy()}
           disabled={!code}
           aria-label={`Copy ${language || "code"} snippet`}
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${FOCUS_RING} ${
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-caption2 font-medium transition-colors disabled:opacity-40 ${FOCUS_RING} ${
             copied
               ? "text-state-success"
               : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
@@ -171,7 +182,7 @@ function CodeBlock({
           )}
         </button>
       </div>
-      <pre className="!m-0 !rounded-none !border-0 !bg-transparent !px-3.5 !py-3">
+      <pre className={`!m-0 !rounded-none !border-0 !bg-transparent px-3.5 py-3 ${compact ? "font-caption2" : ""}`}>
         <code>
           {code}
           {streaming && <StreamingCaret />}
