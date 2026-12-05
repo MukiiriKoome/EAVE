@@ -100,6 +100,12 @@
   --shadow-dialog: var(--shadow-lg);
   --shadow-card: var(--shadow-sm);
 
+  /* CV paper tokens (light theme on dark app) */
+  --cv-paper-bg: #ffffff;
+  --cv-paper-ink: #1a1a2e;
+  --cv-paper-muted: #6b7280;
+  --cv-paper-border: #d1d5db;
+
   /* Radii — 5 steps */
   --radius-xs: 4px;
   --radius-sm: 6px;
@@ -833,10 +839,10 @@ input[type="checkbox"] {
 }
 
 /* Scoped CV document typography — isolated from app theme & global body styles */
-/* Warm paper tone: #f3f1ec background, #1a1b22 ink */
+/* White CV paper on dark app: uses --cv-paper-bg / --cv-paper-ink tokens */
 .eave-cv-sheet {
-  background-color: #f3f1ec;
-  color: #1a1b22;
+  background-color: var(--cv-paper-bg);
+  color: var(--cv-paper-ink);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 11pt;
   line-height: 1.5;
@@ -844,7 +850,7 @@ input[type="checkbox"] {
 .eave-cv-sheet h1 {
   font-size: 18pt;
   font-weight: 700;
-  color: #1a1b22;
+  color: var(--cv-paper-ink);
   margin: 0 0 4px;
 }
 .eave-cv-sheet h2 {
@@ -852,20 +858,20 @@ input[type="checkbox"] {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #1a1b22;
-  border-bottom: 1px solid #d1d5db;
+  color: var(--cv-paper-ink);
+  border-bottom: 1px solid var(--cv-paper-border);
   padding-bottom: 3px;
   margin: 18px 0 8px;
 }
 .eave-cv-sheet h3 {
   font-size: 11pt;
   font-weight: 600;
-  color: #1a1b22;
+  color: var(--cv-paper-ink);
   margin: 12px 0 4px;
 }
 .eave-cv-sheet p {
   margin: 4px 0;
-  color: #1f2937;
+  color: var(--cv-paper-ink);
 }
 .eave-cv-sheet ul {
   list-style: disc;
@@ -874,11 +880,11 @@ input[type="checkbox"] {
 }
 .eave-cv-sheet li {
   margin-bottom: 3px;
-  color: #1f2937;
+  color: var(--cv-paper-ink);
 }
 .eave-cv-sheet strong {
   font-weight: 600;
-  color: #1a1b22;
+  color: var(--cv-paper-ink);
 }
 
 @media print {

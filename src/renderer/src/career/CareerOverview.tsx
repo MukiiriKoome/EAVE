@@ -96,7 +96,7 @@ export function CareerOverview({
         <Notice
           tone="warning"
           compact
-          title={`${pendingCount} pending career memory suggestion${pendingCount === 1 ? "" : "s"}`}
+          title={`${pendingCount} pending suggestion${pendingCount === 1 ? "" : "s"}`}
           message="Unapproved suggestions stay out of live AI prompts and resume drafts until you review them."
           action={
             <Button variant="secondary" size="sm" onClick={() => onNavigate("memory")}>

@@ -160,6 +160,14 @@ export const tokenStyle = {
   motion: (token: MotionToken) => tokens.motion[token],
 };
 
+/** CV paper tokens for white document on dark app background */
+export const cvPaperTokens = {
+  bg: 'var(--cv-paper-bg)',
+  ink: 'var(--cv-paper-ink)',
+  muted: 'var(--cv-paper-muted)',
+  border: 'var(--cv-paper-border)',
+};
+
 /** Semantic color class names for Tailwind-style usage (maps to CSS variables) */
 export const semanticClasses = {
   /** Backgrounds */
@@ -297,6 +305,13 @@ export const semanticClasses = {
     fast: 'transition-[var(--transition-fast)]',
     normal: 'transition-[var(--transition-normal)]',
     slow: 'transition-[var(--transition-slow)]',
+  },
+  /** CV paper (white document on dark app) */
+  cvPaper: {
+    bg: 'bg-[var(--cv-paper-bg)]',
+    ink: 'text-[var(--cv-paper-ink)]',
+    muted: 'text-[var(--cv-paper-muted)]',
+    border: 'border-[var(--cv-paper-border)]',
   },
 } as const;
 

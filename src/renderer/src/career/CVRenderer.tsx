@@ -19,6 +19,7 @@ import {
   parseAtsMarkdownBlocks,
 } from "@shared/careerLocalAnalysis";
 import type { MasterCVDraft } from "@shared/career";
+import { semanticClasses } from "../lib/tokens";
 
 /** Props for CVRenderer - can render either a CV draft or the full MasterProfile */
 interface CVRendererProps {
@@ -265,23 +266,10 @@ export function CVRenderer({
     return "";
   }, [cvDraft, masterProfile]);
 
-  // Crisp white CV sheet in both light and dark application themes
-  const paperBackground = "#ffffff";
-  const paperInk = "#111827";
-
   if (!content.trim()) {
     return (
-      <div
-        className={`rounded-xl shadow-xl p-8 md:p-12 ${className}`}
-        style={{
-          width: "210mm",
-          minHeight: "297mm",
-          boxSizing: "border-box",
-          backgroundColor: paperBackground,
-          color: paperInk,
-        }}
-      >
-        <div className="text-center py-12" style={{ color: "#6b7280" }}>
+      <div className={`${semanticClasses.shadow.card} ${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]} ${semanticClasses.radius.lg} ${className}`} style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box" }}>
+        <div className="text-center py-12" style={{ color: "var(--cv-paper-muted)" }}>
           <p className="font-medium text-lg">No CV content to display</p>
           <p className="text-sm mt-1">Create a Master CV or tailored version to see it rendered here.</p>
         </div>
@@ -291,15 +279,8 @@ export function CVRenderer({
 
   return (
     <article
-      className={`cv-document ${printMode ? "cv-document--print p-0" : "p-8 md:p-12"} rounded-xl shadow-xl ${className}`}
-      style={{
-        width: "210mm",
-        minHeight: "297mm",
-        boxSizing: "border-box",
-        backgroundColor: paperBackground,
-        color: paperInk,
-        fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-      }}
+      className={`cv-document ${printMode ? "cv-document--print p-0" : `${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]}`} ${semanticClasses.shadow.card} ${semanticClasses.radius.lg} ${className}`}
+      style={{ width: "210mm", minHeight: "297mm", boxSizing: "border-box" }}
       role="document"
       aria-label={title || "Curriculum Vitae"}
     >

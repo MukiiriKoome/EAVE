@@ -380,7 +380,7 @@ export function CareerWorkspace({
   if (!settings || !career) {
     return (
       <div className="flex h-full items-center justify-center bg-[var(--color-bg-app)]">
-        <div className="animate-pulse-soft" style={{ width: 32, height: 32, borderRadius: "50%", border: "3px solid var(--color-border-subtle)", borderTopColor: "var(--color-accent)" }} />
+        <div className="animate-pulse-soft w-8 h-8 rounded-full border-3 border-[var(--color-border-subtle)] border-t-[var(--color-accent)]" />
       </div>
     );
   }
@@ -638,7 +638,7 @@ export function CareerWorkspace({
             </div>
 
             {/* CV Preview */}
-            <div style={{ minWidth: 0 }}>
+            <div className="min-w-0">
               <p className="font-body text-[var(--color-text-secondary)] mb-[14px] max-w-[62ch]" id="vnote">
                 {getVersionNote(selectedVersion)}
               </p>
@@ -656,7 +656,7 @@ export function CareerWorkspace({
 
         {/* Career Profile Tab */}
         <section className="view" id="v-profile" role="tabpanel" hidden={section !== "profile"}>
-          <div style={{ maxWidth: "860px" }}>
+          <div className="max-w-[860px]">
             <CareerProfileEditor
               career={career}
               settings={settings}
@@ -668,11 +668,11 @@ export function CareerWorkspace({
 
         {/* Interview Prep Tab */}
         <section className="view" id="v-prep" role="tabpanel" hidden={section !== "interview-prep"}>
-          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px]" style={{ maxWidth: "860px" }}>
+          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px] max-w-[860px]">
             <div className="flex-1 min-w-0">
               <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Interview prep</h2>
               <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[62ch]">
-                Build STAR stories from your confirmed experience, then send the ones you want to your live session.
+                Build STAR stories from your confirmed experience, then send the ones you want to your live conversation.
               </p>
             </div>
           </div>
@@ -689,7 +689,7 @@ export function CareerWorkspace({
 
         {/* Career Memory Tab */}
         <section className="view" id="v-memory" role="tabpanel" hidden={section !== "career-memory"}>
-          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px]" style={{ maxWidth: "860px" }}>
+          <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[28px] max-w-[860px]">
             <div className="flex-1 min-w-0">
               <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Career memory</h2>
               <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[62ch]">
@@ -708,7 +708,7 @@ export function CareerWorkspace({
 
         {/* Backup & Sync Tab */}
         <section className="view" id="v-backup" role="tabpanel" hidden={section !== "backup-sync"}>
-          <div style={{ maxWidth: "860px" }}>
+          <div className="max-w-[860px]">
             <BackupSyncPanel
               career={career}
               persistentProfile={persistentProfile}

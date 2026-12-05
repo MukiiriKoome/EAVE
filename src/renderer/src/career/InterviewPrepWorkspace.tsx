@@ -256,7 +256,7 @@ export function InterviewPrepWorkspace({
                       });
                     }}
                   >
-                    Load into live session context
+                    Load into live context
                   </Button>
                   <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
                     Save prep pack

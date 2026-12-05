@@ -792,7 +792,7 @@ export function CareerProfileEditor({
           <EmptyState
             icon={<Briefcase size={24} strokeWidth={ICON_STROKE} />}
             title="No work experience yet"
-            description="Add your first role to start building your career profile. You can import from a CV or add manually."
+            description="Add your first role to start building your profile. You can import from a CV or add manually."
             children={
               <Button variant="secondary" size="sm" onClick={() => void handleAddExperience()}>
                 <Plus size={13} strokeWidth={ICON_STROKE} />

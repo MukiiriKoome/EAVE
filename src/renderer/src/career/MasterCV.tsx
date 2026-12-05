@@ -18,7 +18,7 @@ import {
 import { CvDocumentBody } from "./CVRenderer";
 import type { RendererSettings } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
-import { semanticClasses } from "../lib/tokens";
+import { semanticClasses, cvPaperTokens } from "../lib/tokens";
 import {
   Check,
   ChevronDown,
@@ -592,7 +592,10 @@ export function MasterCV({
           </div>
           <div
             className="print-preview-content border border-line-subtle rounded-lg p-8 max-h-[70vh] overflow-auto"
-            style={{ backgroundColor: "#ffffff", color: "#111827" }}
+            style={{
+              backgroundColor: cvPaperTokens.bg,
+              color: cvPaperTokens.ink,
+            }}
           >
             <CvDocumentBody markdown={draftText} />
           </div>
@@ -683,7 +686,7 @@ export function MasterCV({
         tone="info"
         compact
         title="Verified facts only"
-        message="This Master CV contains only your confirmed career records. AI suggestions never auto-save here — review in Job Match first."
+        message="This Master CV contains only your confirmed records. AI suggestions never auto-save here — review in Job Match first."
       />
     </div>
   );

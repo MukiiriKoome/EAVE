@@ -17,6 +17,7 @@ import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
+import { semanticClasses, cvPaperTokens } from "../lib/tokens";
 import { CvDocumentBody } from "./CVRenderer";
 
 interface ImproveWithAIPanelProps {
@@ -373,8 +374,8 @@ export function ImproveWithAIPanel({
             </div>
 
             <div className="border-t border-line-subtle pt-3">
-              <p className="font-caption1 font-medium text-ink-muted mb-2">Job &amp; Career Kit</p>
-              <ul className="space-y-1.5" role="listbox" aria-label="Job and career kit workflows">
+              <p className="font-caption1 font-medium text-ink-muted mb-2">Job Kit</p>
+              <ul className="space-y-1.5" role="listbox" aria-label="Job kit workflows">
                 {kitWorkflows.map(wf => (
                   <li key={wf.id}>
                     <Button
@@ -546,16 +547,16 @@ export function ImproveWithAIPanel({
               <div className="flex-1 flex overflow-hidden">
                 {/* Original */}
                 <div className="w-1/2 border-r border-line-subtle overflow-y-auto p-4 bg-bg-subtle space-y-3">
-                  <div className="font-caption1 text-ink-secondary">Current CV</div>
-                  <div className="p-4 rounded-lg shadow-sm" style={{ backgroundColor: "#ffffff", color: "#111827", minHeight: "300px" }}>
+                  <div className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>Current CV</div>
+                  <div className="p-4 rounded-lg shadow-sm" style={{ backgroundColor: cvPaperTokens.bg, color: cvPaperTokens.ink, minHeight: "300px" }}>
                     <CvDocumentBody markdown={masterMd} />
                   </div>
                 </div>
 
                 {/* Improved */}
                 <div className="w-1/2 overflow-y-auto p-4 bg-bg-subtle space-y-3">
-                  <div className="font-caption1 text-ink-secondary">Generated Output</div>
-                  <div className="p-4 rounded-lg shadow-sm" style={{ backgroundColor: "#ffffff", color: "#111827", minHeight: "300px", border: "2px solid var(--color-accent)" }}>
+                  <div className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>Generated Output</div>
+                  <div className="p-4 rounded-lg shadow-sm border-2 border-[var(--color-accent)]" style={{ backgroundColor: cvPaperTokens.bg, color: cvPaperTokens.ink, minHeight: "300px" }}>
                     <CvDocumentBody markdown={improvedMarkdown} />
                   </div>
                 </div>

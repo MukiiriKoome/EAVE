@@ -163,8 +163,8 @@ export function CareerMemoryPanel({
                     onClick={() => handleToggleMode(m)}
                     className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 font-caption2 font-medium transition-colors ${
                       active
-                        ? "border-accent-border bg-accent-tint text-accent-text"
-                        : "border-line-subtle bg-bg-subtle text-ink-secondary hover:border-line hover:text-ink-primary"
+                        ? `${semanticClasses.status.accent.border} ${semanticClasses.status.accent.bg} ${semanticClasses.status.accent.text}`
+                        : `${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} ${semanticClasses.text.secondary} hover:${semanticClasses.border.default} hover:${semanticClasses.text.primary}`
                     }`}
                   >
                     <Check
@@ -215,7 +215,7 @@ export function CareerMemoryPanel({
           <Notice
             tone="info"
             compact
-            message="No pending suggestions. You can propose facts from completed live session answers or AI career workflows for review here."
+            message="No pending suggestions. You can propose facts from completed live answers or AI workflows for review here."
           />
         ) : (
           <VirtualList
@@ -223,7 +223,7 @@ export function CareerMemoryPanel({
             itemKey={(s) => s.id}
             estimatedItemHeight={200}
             role="list"
-            ariaLabel="Pending career memory suggestions"
+            ariaLabel="Pending suggestions"
             className="space-y-2.5"
             renderItem={(s, _index) => {
               const isEditing = editingId === s.id;
@@ -336,7 +336,7 @@ export function CareerMemoryPanel({
               )
             </h3>
             <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
-              Toggle whether individual records can appear in live session context, mark outdated items inactive, or remove them.
+              Toggle whether individual records can appear in live context, mark outdated items inactive, or remove them.
             </p>
           </div>
           <Button
@@ -356,7 +356,7 @@ export function CareerMemoryPanel({
               itemKey={(fact) => fact.id}
               estimatedItemHeight={120}
               role="list"
-              ariaLabel="Confirmed career facts"
+              ariaLabel="Confirmed facts"
               className="space-y-2"
               renderItem={(fact) => (
                 <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
@@ -482,7 +482,7 @@ export function CareerMemoryPanel({
                   itemKey={(sum) => sum.id}
                   estimatedItemHeight={120}
                   role="list"
-                  ariaLabel="Confirmed career highlights"
+                  ariaLabel="Confirmed highlights"
                   className="space-y-2"
                   renderItem={(sum) => (
                     <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>
@@ -549,7 +549,7 @@ export function CareerMemoryPanel({
                   itemKey={(metric) => metric.id}
                   estimatedItemHeight={100}
                   role="list"
-                  ariaLabel="Verified career metrics"
+                  ariaLabel="Verified metrics"
                   className="space-y-2"
                   renderItem={(metric) => (
                     <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}>

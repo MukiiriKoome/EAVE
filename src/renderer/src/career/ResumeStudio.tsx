@@ -192,7 +192,7 @@ export function ResumeStudio({
           rows={13}
           value={draftText}
           onChange={(e) => setDraftText(e.target.value)}
-          placeholder="Paste a resume draft, import a CV in Career Profile, or build from your verified career records…"
+          placeholder="Paste a resume draft, import a CV in Profile, or build from your verified records…"
           className="font-mono font-caption1 leading-relaxed"
         />
 

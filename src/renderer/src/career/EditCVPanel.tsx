@@ -27,6 +27,7 @@ import type {
 } from "@shared/career";
 import type { CareerProfileUnion } from "@shared/career";
 import { CvDocumentBody, getMasterProfile } from "./CVRenderer";
+import { semanticClasses, cvPaperTokens } from "../lib/tokens";
 
 /** Section definition for the CV editor */
 interface CVSection {
@@ -758,25 +759,25 @@ export function EditCVPanel({
 
         {/* Right: Live Preview */}
         {showPreview && (
-          <aside className="w-96 shrink-0 border-l border-line-subtle overflow-y-auto" style={{ minHeight: "100%", backgroundColor: "#f8fafc" }}>
+          <aside className="w-96 shrink-0 border-l border-line-subtle overflow-y-auto min-h-full bg-[var(--color-bg-surface)]">
             <div className="p-4 border-b border-line-subtle bg-bg-elevated">
-              <h4 className="font-body-strong text-ink-primary">Live Preview</h4>
-              <p className="font-caption1 text-ink-secondary">Updates as you edit</p>
+              <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>Live Preview</h4>
+              <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>Updates as you edit</p>
             </div>
-            <div className="p-4" style={{ minHeight: "calc(100% - 80px)" }}>
+            <div className="p-4 min-h-[calc(100%-80px)]">
               {liveMarkdown ? (
                 <div
                   className="p-6 rounded-lg shadow-sm"
                   style={{
-                    backgroundColor: "#ffffff",
-                    color: "#111827",
+                    backgroundColor: cvPaperTokens.bg,
+                    color: cvPaperTokens.ink,
                     minHeight: "200mm",
                   }}
                 >
                   <CvDocumentBody markdown={liveMarkdown} />
                 </div>
               ) : (
-                <div className="text-center text-ink-muted py-12">
+                <div className="text-center py-12" style={{ color: "var(--cv-paper-muted)" }}>
                   <FileText size={32} strokeWidth={ICON_STROKE} className="mx-auto mb-2" />
                   <p>Start editing sections to see preview</p>
                 </div>
