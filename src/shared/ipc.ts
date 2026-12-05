@@ -51,9 +51,12 @@ export const IPC = {
   // global hotkeys (main -> control renderer)
   hotkeyAnswer: "hotkey:answer",
 
-  // document / CV extraction (control window only)
+  // document / CV extraction & immutable originals (control window only)
   cvPickAndExtract: "cv:pick-and-extract",
   cvExtractBuffer: "cv:extract-buffer",
+  documentsPreserveOriginal: "documents:preserve-original",
+  documentsOpenOriginal: "documents:open-original",
+  documentsDeleteOriginal: "documents:delete-original",
 
   // career intelligence (control window only — never overlay)
   careerGet: "career:get",

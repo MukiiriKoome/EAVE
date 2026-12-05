@@ -38,6 +38,7 @@ export function BackupSyncPanel({
   const draftCount = isMasterProfile(career)
     ? career.cvDrafts.length
     : career.resumeVersions.length;
+  const originalsCount = career.sourceDocuments.length;
 
   const handleExportJson = async (): Promise<void> => {
     const json = exportCareerProfileJson(career);
@@ -112,7 +113,7 @@ export function BackupSyncPanel({
               Portable JSON Backup &amp; Restore
             </h3>
             <p className="font-caption1 text-ink-secondary">
-              Currently storing {career.experience.length} roles, {career.skills.length} skills, and {draftCount} CV version{draftCount === 1 ? "" : "s"}. Restoring a v1 or v2 backup validates structure and secrets before saving and preserves a local `.bak` recovery copy.
+              Currently storing {career.experience.length} roles, {career.skills.length} skills, {draftCount} CV version{draftCount === 1 ? "" : "s"}, and {originalsCount} original document{originalsCount === 1 ? "" : "s"} metadata. Restoring a v1 or v2 backup validates structure and secrets before saving and preserves a local `.bak` recovery copy.
             </p>
           </div>
         </div>

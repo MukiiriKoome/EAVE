@@ -584,6 +584,8 @@ export async function streamAnswer(
   const profileFieldCount = countPopulatedProfileFields(settings.profile);
   const profilePresent = profileFieldCount > 0;
   const careerPresent = built.systemSegments.contextBlocks.some((b) => b.category === "career");
+  const sourceCvVersionId =
+    built.resolvedSourceCvVersionId ?? req.sessionContext?.sourceCvVersionId;
   const summaryPresent = Boolean(req.rollingSummary);
   const summaryCoveredTurns = req.rollingSummary?.coveredTurnCount ?? 0;
   let streamedAnyDelta = false;
@@ -632,6 +634,7 @@ export async function streamAnswer(
             careerIncluded: budget.careerIncluded,
             estimatedCareerTokens: budget.estimatedCareerTokens,
             careerReducedOrOmitted: budget.careerReducedOrOmitted,
+            ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
             summaryPresent,
             summaryIncluded: budget.summaryIncluded,
             summaryCoveredTurns,
@@ -689,6 +692,7 @@ export async function streamAnswer(
           careerIncluded: false,
           estimatedCareerTokens: 0,
           careerReducedOrOmitted: careerPresent,
+          ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
         },
         settings,
       );

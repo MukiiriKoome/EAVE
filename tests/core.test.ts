@@ -21,11 +21,33 @@ import {
   validateBooleanArg,
   validateLlmConversation,
   validateLlmRequest,
+  validateOpenOriginalPayload,
   validateOverlaySyncPayload,
   validateRollingSummaryRequest,
   validateSessionGeneration,
+  validateStoredOriginalId,
   validateSttRequest,
 } from "../src/shared/ipcValidation";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createCareerId,
+  createDefaultMasterProfile,
+  createMasterProvenance,
+  createResumeVersion,
+  normalizeMasterProfile,
+} from "../src/shared/career";
+import { selectCareerContextBlocks } from "../src/shared/careerContext";
+import { exportResumeToAtsBodyHtml } from "../src/shared/careerLocalAnalysis";
+import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "../src/shared/cvMarkdown";
+import {
+  clearOriginalDocuments,
+  commitOriginalDocument,
+  resolveSafeOriginalDocumentPath,
+  setOriginalDocumentsDirForTests,
+  stageOriginalDocument,
+} from "../src/main/documents/originalDocuments";
 import {
   formatRollingSummaryText,
   ROLLING_SUMMARY_SCHEMA_VERSION,
@@ -6091,4 +6113,336 @@ test("Dashboard session & cancellation: Stop generating preserves audio & allows
   assert.equal(pipeline.getSessionState(), "ended");
   assert.equal(useStore.getState().answer, "");
   assert.equal(useStore.getState().previousAnswers.length, 0);
+});
+
+test("Career Studio: original PDFs remain immutable across Master CV edits and block path traversal", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "eave-orig-docs-"));
+  try {
+    setOriginalDocumentsDirForTests(tempDir);
+    const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n", "utf-8");
+    const staged = stageOriginalDocument({
+      fileName: "../../evil/../resume-2026.pdf",
+      format: "pdf",
+      buffer: pdfBytes,
+    });
+    assert.ok(staged.stagingId.startsWith("stg-"));
+    assert.equal(staged.byteSize, pdfBytes.byteLength);
+
+    const committed = commitOriginalDocument({
+      stagingId: staged.stagingId,
+      fileName: "resume-2026.pdf",
+      format: "pdf",
+    });
+    assert.ok(committed.storedFileId.endsWith("resume-2026.pdf"));
+    const safePath = resolveSafeOriginalDocumentPath(committed.storedFileId);
+    assert.ok(safePath);
+    assert.deepEqual(readFileSync(safePath!), pdfBytes);
+
+    // Path traversal payloads rejected cleanly
+    assert.equal(resolveSafeOriginalDocumentPath("../outside.pdf"), null);
+    assert.equal(resolveSafeOriginalDocumentPath("/etc/passwd"), null);
+    assert.throws(() => validateStoredOriginalId("../outside.pdf"));
+    assert.throws(() =>
+      validateOpenOriginalPayload({ storedFileId: "../../evil.pdf", fileName: "evil.pdf", format: "pdf" }),
+    );
+
+    // Clear removes stored originals on Career reset
+    clearOriginalDocuments();
+    assert.equal(resolveSafeOriginalDocumentPath(committed.storedFileId), null);
+  } finally {
+    setOriginalDocumentsDirForTests(null);
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Career Studio: parseCvMarkdown preserves provenance, ai-suggested isolation, and low-confidence records", () => {
+  const now = Date.now();
+  const importProv = createMasterProvenance(
+    { sourceType: "cv-import", sourceLabel: "CV import: original.pdf", verification: "user-confirmed", addedAt: now - 10_000 },
+    now - 10_000,
+  );
+  const aiProv = createMasterProvenance(
+    { sourceType: "conversation", sourceLabel: "Live suggestion", verification: "ai-suggested", includeInAiContext: false },
+    now - 5_000,
+  );
+
+  const profile = createDefaultMasterProfile();
+  profile.identity.workPreferences = "Remote preferred (Kenya EAT)";
+  profile.targetRoles = ["Staff Backend Engineer"];
+  profile.experience = [
+    {
+      id: "exp-confirmed",
+      role: "Senior Software Engineer",
+      company: "Acme Corp",
+      location: "Nairobi",
+      startDate: "Jan 2020",
+      endDate: "Mar 2022",
+      current: false,
+      summary: "Owned distributed ingestion",
+      responsibilities: [],
+      bullets: [{ id: "bul-1", text: "Cut tail latency by 35%", provenance: importProv }],
+      skillsUsed: ["Go", "PostgreSQL"],
+      provenance: importProv,
+    },
+    {
+      id: "exp-unverified",
+      role: "Unverified Advisory Role",
+      company: "Stealth",
+      location: "",
+      startDate: "2023",
+      endDate: "",
+      current: true,
+      summary: "",
+      responsibilities: [],
+      bullets: [],
+      skillsUsed: [],
+      provenance: aiProv,
+    },
+  ];
+  profile.skills = [
+    { id: "skl-ts", name: "TypeScript", category: "Confirmed", proficiency: "core", evidence: "4 years production", provenance: importProv },
+    { id: "skl-ai", name: "Rust (unverified)", category: "Suggested", proficiency: "familiar", evidence: "Chat mention", provenance: aiProv },
+  ];
+  profile.pendingSuggestions = [
+    {
+      id: "sug-1",
+      category: "fact",
+      title: "Latency milestone",
+      content: "Reduced queue depth 4x",
+      sourceType: "conversation",
+      sourceLabel: "Session #1",
+      createdAt: now - 2_000,
+    },
+  ];
+
+  // 1. Canonical Markdown edit preserves matched provenance, unexpressed fields, and unapproved ai-suggested entries
+  const editedMd = `# Antony Baragu
+**Principal Software Engineer**
+Nairobi, Kenya | GitHub: https://github.com/starnex
+
+## Summary
+
+Builder of resilient distributed systems.
+
+## Experience
+
+### Senior Software Engineer — Acme Corp (Jan 2020 – Mar 2022)
+- Cut tail latency by 35%
+- Designed zero-downtime schema migrations
+
+## Skills
+
+TypeScript • Go
+
+## Community Volunteering
+
+- Open-source contributor
+`;
+
+  const parsed = parseCvMarkdown(editedMd);
+  assert.equal(parsed.confidence, "medium"); // Custom heading triggers warning
+  assert.ok(parsed.warnings.some((w) => w.includes("Community Volunteering")));
+  assert.equal(parsed.experience[0].startDate, "Jan 2020");
+  assert.equal(parsed.experience[0].endDate, "Mar 2022");
+
+  const merged = mergeParsedCvIntoMasterProfile(profile, parsed, { now });
+  assert.equal(merged.profile.identity.workPreferences, "Remote preferred (Kenya EAT)");
+  assert.deepEqual(merged.profile.targetRoles, ["Staff Backend Engineer"]);
+  assert.equal(merged.profile.pendingSuggestions?.length, 1);
+
+  const retainedConfirmed = merged.profile.experience.find((e) => e.id === "exp-confirmed");
+  assert.ok(retainedConfirmed);
+  assert.equal(retainedConfirmed.provenance.sourceType, "cv-import");
+  assert.equal(retainedConfirmed.provenance.addedAt, now - 10_000);
+  assert.equal(retainedConfirmed.bullets[0].provenance.sourceLabel, "CV import: original.pdf");
+
+  const retainedAiExp = merged.profile.experience.find((e) => e.id === "exp-unverified");
+  assert.ok(retainedAiExp);
+  assert.equal(retainedAiExp.provenance.verification, "ai-suggested");
+  assert.equal(retainedAiExp.provenance.includeInAiContext, false);
+
+  const retainedAiSkill = merged.profile.skills.find((s) => s.id === "skl-ai");
+  assert.ok(retainedAiSkill);
+  assert.equal(retainedAiSkill.provenance.verification, "ai-suggested");
+
+  // 2. Low-confidence unstructured blob never wipes structured records
+  const lowParsed = parseCvMarkdown("Just an unstructured scratchpad note without headings that spans more than forty characters cleanly.");
+  assert.equal(lowParsed.confidence, "low");
+  const safeMerged = mergeParsedCvIntoMasterProfile(merged.profile, lowParsed, { now });
+  assert.equal(safeMerged.profile.experience.length, merged.profile.experience.length);
+  assert.equal(safeMerged.profile.skills.length, merged.profile.skills.length);
+});
+
+test("Career T3 integration: tailored versions, Interview Prep snapshots, sourceCvVersionId live context, and Overlay isolation", () => {
+  const profile = createDefaultMasterProfile();
+  const baseTime = Date.now() - 50_000;
+  const masterDraft = createResumeVersion(
+    {
+      name: "Master CV",
+      kind: "master",
+      targetRole: "Staff Engineer",
+      status: "ready",
+      contentMarkdown: "# Antony\n## Summary\nGeneral full-stack builder.",
+    },
+    baseTime,
+  );
+  const tailoredDraft = createResumeVersion(
+    {
+      name: "Applied AI — Acme",
+      kind: "tailored",
+      targetRole: "Applied AI Engineer",
+      company: "Acme AI",
+      sourceVersionId: masterDraft.id,
+      sourceVersionUpdatedAt: masterDraft.updatedAt,
+      jobDescription: "Seeking LLM evaluation and RAG grounding expertise.",
+      status: "draft",
+      contentMarkdown: "# Antony\n## Summary\nBuilt production LLM evaluation harness and FAISS retrieval for Acme AI.",
+    },
+    baseTime + 1_000,
+  );
+  profile.cvDrafts = [masterDraft, tailoredDraft];
+  profile.materials = [
+    {
+      id: createCareerId("mat"),
+      kind: "interview-prep",
+      title: "Interview Prep — Applied AI Engineer @ Acme AI",
+      targetRole: "Applied AI Engineer",
+      company: "Acme AI",
+      countryOrMarket: "Remote",
+      contentMarkdown: "## STAR Story 1\nBuilt deterministic eval harness.",
+      workflowId: "interview-prep-generator",
+      sourceCvVersionId: tailoredDraft.id,
+      sourceCvName: tailoredDraft.name,
+      sourceCvKind: "tailored",
+      sourceCvUpdatedAt: tailoredDraft.updatedAt,
+      sourceCvSnapshot: tailoredDraft.contentMarkdown,
+      jobDescriptionSnapshot: tailoredDraft.jobDescription,
+      createdAt: baseTime + 2_000,
+      updatedAt: baseTime + 2_000,
+    },
+  ];
+
+  // Round-trip normalization preserves additive lineage + snapshot fields
+  const normalized = normalizeMasterProfile(profile);
+  const persistedTailored = normalized.cvDrafts.find((v) => v.id === tailoredDraft.id)!;
+  assert.equal(persistedTailored.sourceVersionId, masterDraft.id);
+  assert.equal(persistedTailored.jobDescription, "Seeking LLM evaluation and RAG grounding expertise.");
+  assert.equal(normalized.materials[0].sourceCvVersionId, tailoredDraft.id);
+  assert.equal(normalized.materials[0].sourceCvSnapshot, tailoredDraft.contentMarkdown);
+
+  // Subsequent edit to Master CV does NOT alter Tailored draft or Interview Prep snapshot
+  masterDraft.contentMarkdown = "# Antony\n## Summary\nEdited Master CV later.";
+  masterDraft.updatedAt = baseTime + 20_000;
+  assert.equal(persistedTailored.contentMarkdown.includes("FAISS retrieval for Acme AI"), true);
+  assert.equal(normalized.materials[0].sourceCvSnapshot?.includes("FAISS retrieval for Acme AI"), true);
+
+  // Passing sourceCvVersionId in SessionContext resolves & injects actual tailored CV content into live interview prompt
+  const liveSessionCtx = normalizeSessionContext({
+    focus: "Interviewing for Applied AI Engineer at Acme AI",
+    instructions: normalized.materials[0].contentMarkdown,
+    sourceCvVersionId: tailoredDraft.id,
+    sourceCvName: tailoredDraft.name,
+    sourcePrepId: normalized.materials[0].id,
+  });
+  const baseSettings = {
+    stt: { provider: "openai" as const, model: "whisper-1", language: "auto" },
+    llm: { provider: "openai" as const, model: "gpt-4o" },
+    endpoints: { ollamaBaseUrl: "", openaiCompatibleBaseUrl: "" },
+    apiKeyStatus: {
+      anthropic: { configured: false, hint: "" },
+      openai: { configured: true, hint: "••••" },
+      gemini: { configured: false, hint: "" },
+      groq: { configured: false, hint: "" },
+      fireworks: { configured: false, hint: "" },
+      "openai-compatible": { configured: false, hint: "" },
+    },
+    context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
+    behavior: { autoAnswer: false, autoAnswerQuestionsOnly: true, answerStyle: "concise" as const },
+    overlay: { opacity: 0.95, fontSize: 14, clickThrough: false, contentProtection: true, protectMainWindow: false, autoHideMainOnListen: false, neverStealFocus: true, hideFromDock: false },
+    capture: { micEnabled: true, systemEnabled: false, micDeviceId: "", vadThreshold: 0.015, silenceMs: 800 },
+    appearance: { theme: "dark" as const },
+    profile: { role: "", background: "", skills: "", ongoingContext: "", communicationStyle: "default" as const, notes: "" },
+  };
+
+  const builtInterview = buildConversationWithSegments(
+    baseSettings,
+    {
+      requestId: "req-cv-live",
+      focus: "How do you evaluate LLM outputs in production?",
+      history: [{ speaker: "them", text: "How do you evaluate LLM outputs in production?", final: true }],
+      sessionContext: liveSessionCtx,
+    },
+    { careerProfile: normalized },
+  );
+  assert.equal(builtInterview.resolvedSourceCvVersionId, tailoredDraft.id);
+  assert.ok(builtInterview.conversation.system.includes("FAISS retrieval for Acme AI"));
+
+  // IPC validation accepts extended SessionContext & diagnostics preserves content-free sourceCvVersionId
+  const validatedReq = validateLlmRequest({
+    requestId: "req-cv-live",
+    focus: "Question?",
+    history: [],
+    sessionContext: liveSessionCtx,
+  });
+  assert.ok(validatedReq?.sessionContext?.sourceCvVersionId === tailoredDraft.id);
+
+  const sanitizedMetric = sanitizeRequestMetric({
+    id: "m1",
+    kind: "live",
+    provider: "openai",
+    model: "gpt-4o",
+    dispatchedAt: Date.now(),
+    connectionSetupMs: null,
+    timeToFirstByteMs: null,
+    timeToFirstTokenMs: null,
+    generationDurationMs: null,
+    totalDurationMs: 120,
+    inputTokens: 100,
+    outputTokens: 50,
+    tokensPerSecond: null,
+    status: "success",
+    careerPresent: true,
+    careerIncluded: true,
+    sourceCvVersionId: tailoredDraft.id,
+  });
+  assert.equal(sanitizedMetric.sourceCvVersionId, tailoredDraft.id);
+
+  // Lecture mode excludes ALL career & CV version blocks by default
+  const lectureBlocks = selectCareerContextBlocks({
+    careerProfile: normalized,
+    mode: "lecture",
+    focusText: "Evaluating LLMs",
+    sessionContext: liveSessionCtx,
+  });
+  assert.equal(lectureBlocks.length, 0);
+
+  // Overlay stays strictly isolated from Career & Profile data
+  const overlaySettings = stripProfileForOverlay({
+    ...baseSettings,
+    apiKeys: { anthropic: "", openai: "sk-secret", gemini: "", groq: "", fireworks: "", "openai-compatible": "" },
+    audio: { sampleRate: 16000 },
+  } as unknown as Parameters<typeof stripProfileForOverlay>[0]);
+  assert.equal(overlaySettings.profile.background, "");
+  const sanitizedOverlay = validateOverlaySyncPayload({
+    listening: false,
+    transcribing: false,
+    status: "Ready",
+    error: null,
+    lastQuestion: "",
+    answer: "",
+    answering: false,
+    provider: "OpenAI",
+    persona: "interview",
+    careerProfile: normalized,
+  });
+  assert.ok(sanitizedOverlay);
+  assert.equal("careerProfile" in sanitizedOverlay, false);
+  assert.equal(JSON.stringify(sanitizedOverlay).includes("FAISS retrieval"), false);
+});
+
+test("Career Studio: ATS PDF/HTML export escapes malicious markup cleanly", () => {
+  const html = exportResumeToAtsBodyHtml("# Jane <script>alert(1)</script>\n\n## Skills\n\n- **React** & TypeScript");
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(html.includes("<strong>React</strong>"));
 });

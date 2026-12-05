@@ -19,7 +19,7 @@ import {
   parseAtsMarkdownBlocks,
 } from "@shared/careerLocalAnalysis";
 import type { MasterCVDraft } from "@shared/career";
-import { semanticClasses } from "../lib/tokens";
+import { semanticClasses, cvPaperTokens } from "../lib/tokens";
 
 /** Props for CVRenderer - can render either a CV draft or the full MasterProfile */
 interface CVRendererProps {
@@ -268,7 +268,7 @@ export function CVRenderer({
 
   if (!content.trim()) {
     return (
-      <div className={`${semanticClasses.shadow.card} ${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]} ${semanticClasses.radius.lg} ${className}`} style={{ maxWidth: "210mm", width: "100%", minHeight: "297mm", boxSizing: "border-box", margin: "0 auto" }}>
+      <div className={`${semanticClasses.shadow.card} ${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]} ${semanticClasses.radius.lg} ${className}`} style={{ width: "100%", boxSizing: "border-box" }}>
         <div className="text-center py-12" style={{ color: "var(--cv-paper-muted)" }}>
           <p className="font-medium text-lg">No CV content to display</p>
           <p className="text-sm mt-1">Create a Master CV or tailored version to see it rendered here.</p>
@@ -280,7 +280,14 @@ export function CVRenderer({
   return (
     <article
       className={`cv-document ${printMode ? "cv-document--print p-0" : `${semanticClasses.space.p[4]} md:${semanticClasses.space.p[6]}`} ${semanticClasses.shadow.card} ${semanticClasses.radius.lg} ${className}`}
-      style={{ maxWidth: "210mm", width: "100%", minHeight: "297mm", boxSizing: "border-box", margin: "0 auto" }}
+      style={{
+        width: "100%",
+        maxWidth: "210mm",
+        boxSizing: "border-box",
+        margin: "0 auto",
+        backgroundColor: cvPaperTokens.bg,
+        color: cvPaperTokens.ink,
+      }}
       role="document"
       aria-label={title || "Curriculum Vitae"}
     >

@@ -1,5 +1,4 @@
-import { isCareerProfile } from "./career";
-import type { CareerProfileUnion, CareerVerificationState } from "./career";
+import { isCareerProfile, type CareerProfileUnion, type CareerVerificationState } from "./career";
 import type { PersonaId, SessionContext } from "./types";
 
 export interface CareerContextBlockOutput {
@@ -8,6 +7,7 @@ export interface CareerContextBlockOutput {
   category: "career";
   estimatedTokens: number;
   selectedItemCount: number;
+  sourceCvVersionId?: string;
 }
 
 function estimateRoughTokens(text: string): number {
@@ -65,10 +65,26 @@ export function selectCareerContextBlocks(params: {
   }
 
   const maxTokens = Math.max(150, Math.min(1800, careerProfile.contextSettings.maxContextTokens || 600));
+
+  // Resolve optional selected CV version (`sourceCvVersionId`) so tailored versions
+  // actively inform live interview relevance and provide bounded role-specific grounding.
+  const requestedCvId = sessionContext?.sourceCvVersionId?.trim();
+  const drafts = isCareerProfile(careerProfile)
+    ? careerProfile.resumeVersions
+    : careerProfile.cvDrafts;
+  const activeDraft = requestedCvId
+    ? requestedCvId === "master"
+      ? drafts.find((d) => d.kind === "master" && d.status !== "archived")
+      : drafts.find((d) => d.id === requestedCvId && d.status !== "archived")
+    : undefined;
+  const resolvedSourceCvVersionId = activeDraft?.id ?? (requestedCvId === "master" ? "master" : undefined);
+
   const queryText = [
     focusText,
     sessionContext?.focus ?? "",
     sessionContext?.instructions ?? "",
+    activeDraft?.targetRole ?? "",
+    activeDraft?.company ?? "",
     historyText.slice(-800),
   ]
     .filter(Boolean)
@@ -82,6 +98,18 @@ export function selectCareerContextBlocks(params: {
   }
 
   const candidates: RankedSnippet[] = [];
+
+  if (activeDraft && activeDraft.contentMarkdown.trim()) {
+    const cleanExcerpt = activeDraft.contentMarkdown
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 700);
+    candidates.push({
+      priority: 105,
+      relevance: 12,
+      line: `Active CV version (${activeDraft.name}${activeDraft.targetRole ? ` — ${activeDraft.targetRole}` : ""}): ${cleanExcerpt}`,
+    });
+  }
 
   if (careerProfile.identity.headline) {
     candidates.push({
@@ -220,6 +248,7 @@ export function selectCareerContextBlocks(params: {
       content,
       estimatedTokens: usedTokens,
       selectedItemCount: selectedLines.length,
+      ...(resolvedSourceCvVersionId ? { sourceCvVersionId: resolvedSourceCvVersionId } : {}),
     },
   ];
 }

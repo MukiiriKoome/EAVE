@@ -633,7 +633,9 @@ export function LivePanel({
           ? "failed"
           : "idle";
 
-  const hasSessionFocus = sessionContext.focus.trim().length > 0;
+  const hasSessionFocus =
+    sessionContext.focus.trim().length > 0 ||
+    Boolean(sessionContext.sourceCvName?.trim() || sessionContext.sourceCvVersionId?.trim());
   const renderTranscriptItem = useCallback(
     (entry: TranscriptEntry, idx: number) => (
       <TranscriptRow
@@ -741,12 +743,29 @@ export function LivePanel({
 
           {hasSessionFocus && (
             <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-subtle px-2.5 py-1.5 font-caption2 text-ink-secondary">
-              <span className="truncate" title={sessionContext.focus}>
-                <span className="font-medium text-ink-primary">Focus:</span> {sessionContext.focus}
+              <span className="truncate" title={sessionContext.focus || sessionContext.sourceCvName}>
+                {sessionContext.sourceCvName && (
+                  <span className="mr-2 rounded bg-accent-tint px-1.5 py-0.5 text-accent-text font-medium">
+                    CV: {sessionContext.sourceCvName}
+                  </span>
+                )}
+                {sessionContext.focus && (
+                  <>
+                    <span className="font-medium text-ink-primary">Focus:</span> {sessionContext.focus}
+                  </>
+                )}
               </span>
               <button
                 type="button"
-                onClick={() => setSessionContext({ focus: "", instructions: "" })}
+                onClick={() =>
+                  setSessionContext({
+                    focus: "",
+                    instructions: "",
+                    sourceCvVersionId: "",
+                    sourceCvName: "",
+                    sourcePrepId: "",
+                  })
+                }
                 className={`shrink-0 font-caption2 text-ink-muted hover:text-ink-primary ${FOCUS_RING}`}
               >
                 Clear

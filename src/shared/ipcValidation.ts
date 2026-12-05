@@ -589,6 +589,9 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     if (!isPlainObject(input.sessionContext)) return null;
     const rawFocus = input.sessionContext.focus;
     const rawInstructions = input.sessionContext.instructions;
+    const rawSourceCvVersionId = input.sessionContext.sourceCvVersionId;
+    const rawSourceCvName = input.sessionContext.sourceCvName;
+    const rawSourcePrepId = input.sessionContext.sourcePrepId;
     if (
       rawFocus !== undefined &&
       (typeof rawFocus !== "string" || rawFocus.length > SESSION_CONTEXT_LIMITS.focus)
@@ -602,10 +605,41 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     ) {
       return null;
     }
+    if (
+      rawSourceCvVersionId !== undefined &&
+      (typeof rawSourceCvVersionId !== "string" ||
+        rawSourceCvVersionId.length > SESSION_CONTEXT_LIMITS.sourceCvVersionId)
+    ) {
+      return null;
+    }
+    if (
+      rawSourceCvName !== undefined &&
+      (typeof rawSourceCvName !== "string" ||
+        rawSourceCvName.length > SESSION_CONTEXT_LIMITS.sourceCvName)
+    ) {
+      return null;
+    }
+    if (
+      rawSourcePrepId !== undefined &&
+      (typeof rawSourcePrepId !== "string" ||
+        rawSourcePrepId.length > SESSION_CONTEXT_LIMITS.sourcePrepId)
+    ) {
+      return null;
+    }
     const focusText = typeof rawFocus === "string" ? rawFocus.trim() : "";
     const instructionsText = typeof rawInstructions === "string" ? rawInstructions.trim() : "";
-    if (focusText || instructionsText) {
-      sessionContext = { focus: focusText, instructions: instructionsText };
+    const sourceCvVersionId =
+      typeof rawSourceCvVersionId === "string" ? rawSourceCvVersionId.trim() : "";
+    const sourceCvName = typeof rawSourceCvName === "string" ? rawSourceCvName.trim() : "";
+    const sourcePrepId = typeof rawSourcePrepId === "string" ? rawSourcePrepId.trim() : "";
+    if (focusText || instructionsText || sourceCvVersionId) {
+      sessionContext = {
+        focus: focusText,
+        instructions: instructionsText,
+        ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
+        ...(sourceCvName ? { sourceCvName } : {}),
+        ...(sourcePrepId ? { sourcePrepId } : {}),
+      };
     }
   }
 
@@ -1125,6 +1159,119 @@ export function validateCvBufferPayload(input: unknown): ValidatedCvBufferPayloa
       : undefined;
 
   return { fileName: safeName, data, mimeType };
+}
+
+export interface ValidatedPreserveOriginalPayload {
+  stagingId?: string;
+  fileName: string;
+  format: "pdf" | "docx" | "txt";
+  data?: Uint8Array;
+}
+
+/** Validates original CV binary preservation payloads (Control window only). */
+export function validatePreserveOriginalPayload(input: unknown): ValidatedPreserveOriginalPayload {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid original document payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const rawName = typeof clean.fileName === "string" ? clean.fileName.trim() : "";
+  const safeName = rawName.split(/[/\\]/).pop()?.trim() ?? "";
+  if (!safeName || safeName.length > 260) {
+    throw new Error("Invalid original document filename.");
+  }
+  const format =
+    clean.format === "pdf" || clean.format === "docx" || clean.format === "txt"
+      ? clean.format
+      : null;
+  if (!format) {
+    throw new Error("Unsupported original document format.");
+  }
+  const stagingId =
+    typeof clean.stagingId === "string" && clean.stagingId.trim()
+      ? clean.stagingId.trim().slice(0, 128)
+      : undefined;
+
+  let data: Uint8Array | undefined;
+  if (clean.data !== undefined) {
+    if (clean.data instanceof Uint8Array) {
+      data = clean.data;
+    } else if (clean.data instanceof ArrayBuffer) {
+      data = new Uint8Array(clean.data);
+    } else if (ArrayBuffer.isView(clean.data)) {
+      data = new Uint8Array(clean.data.buffer, clean.data.byteOffset, clean.data.byteLength);
+    } else {
+      throw new Error("Invalid original document byte buffer.");
+    }
+    if (data.byteLength === 0 || data.byteLength > 10 * 1024 * 1024) {
+      throw new Error("Original document size is invalid or exceeds 10 MB.");
+    }
+  }
+
+  if (!stagingId && !data) {
+    throw new Error("Missing original document buffer or staging handle.");
+  }
+
+  return { stagingId, fileName: safeName, format, data };
+}
+
+export interface ValidatedOpenOriginalPayload {
+  storedFileId?: string;
+  fileName: string;
+  format: "pdf" | "docx" | "txt";
+  fallbackExcerpt?: string;
+  openExternally?: boolean;
+}
+
+/** Validates original CV open/view payloads (prevents path traversal). */
+export function validateOpenOriginalPayload(input: unknown): ValidatedOpenOriginalPayload {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid open original document payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const rawName = typeof clean.fileName === "string" ? clean.fileName.trim() : "";
+  const safeName = rawName.split(/[/\\]/).pop()?.trim() ?? "resume";
+  const format =
+    clean.format === "pdf" || clean.format === "docx" || clean.format === "txt"
+      ? clean.format
+      : "pdf";
+  const rawStoredId = typeof clean.storedFileId === "string" ? clean.storedFileId.trim() : "";
+  if (
+    rawStoredId &&
+    (rawStoredId.length > 160 ||
+      rawStoredId.includes("/") ||
+      rawStoredId.includes("\\") ||
+      rawStoredId.includes("..") ||
+      !/^[a-zA-Z0-9._-]+$/.test(rawStoredId))
+  ) {
+    throw new Error("Invalid stored original document identifier.");
+  }
+  const fallbackExcerpt =
+    typeof clean.fallbackExcerpt === "string" ? clean.fallbackExcerpt.slice(0, 150_000) : undefined;
+  return {
+    ...(rawStoredId ? { storedFileId: rawStoredId } : {}),
+    fileName: safeName.slice(0, 200),
+    format,
+    fallbackExcerpt,
+    openExternally: asBoolean(clean.openExternally),
+  };
+}
+
+export function validateStoredOriginalId(input: unknown): string {
+  if (typeof input !== "string") {
+    throw new Error("Invalid original document identifier.");
+  }
+  const trimmed = input.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 160 ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    !/^[a-zA-Z0-9._-]+$/.test(trimmed)
+  ) {
+    throw new Error("Invalid original document identifier.");
+  }
+  return trimmed;
 }
 
 export interface ValidatedCareerWorkflowPayload {

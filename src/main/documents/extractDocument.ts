@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import {
+  assessCvExtractionQuality,
   detectCvFormat,
   MAX_CV_EXTRACTED_CHARS,
   MAX_CV_FILE_BYTES,
@@ -61,6 +62,7 @@ export async function extractResumeDocument(
   let rawText = "";
   let pageCount: number | undefined;
   let isLikelyScanned = false;
+  let ocrUsed = false;
 
   try {
     if (format === "txt") {
@@ -74,6 +76,7 @@ export async function extractResumeDocument(
       rawText = res.text;
       pageCount = res.pageCount;
       isLikelyScanned = res.isLikelyScanned;
+      ocrUsed = Boolean(res.ocrUsed);
     }
   } catch (err) {
     if (err instanceof EncryptedPdfError) {
@@ -117,7 +120,7 @@ export async function extractResumeDocument(
         errorCode: "no-extractable-text",
         isLikelyScanned: true,
         message:
-          "This PDF appears to be scanned or image-only and contains no selectable text. Export a text-based PDF, DOCX, or TXT file instead.",
+          "This PDF appears to be scanned or image-only and no local OCR engine could extract readable text. Export a text-based PDF from Word/Google Docs, run local OCR (e.g. ocrmypdf / tesseract), or import a .docx or .txt version instead.",
       };
     }
     return {
@@ -137,11 +140,36 @@ export async function extractResumeDocument(
     });
   }
 
+  if (ocrUsed) {
+    warnings.push({
+      code: "ocr-applied",
+      message: "Local OCR was used to recover text from this PDF — please review extracted dates, links, and bullets carefully before applying.",
+    });
+  }
+
   if (isLikelyScanned) {
     warnings.push({
       code: "scanned-pdf",
       message:
-        "Very little text was detected in this PDF — it may contain scanned pages. Review the extracted fields carefully or use a text-based PDF/DOCX.",
+        "Very little text was detected in this PDF — it may contain scanned pages. Review the extracted text carefully, correct it manually, or try AI-assisted extraction.",
+    });
+  }
+
+  const qualityReport = assessCvExtractionQuality({
+    text,
+    format,
+    byteSize: buf.byteLength,
+    pageCount,
+    isLikelyScanned,
+  });
+
+  if (qualityReport.status !== "ok") {
+    warnings.push({
+      code: "quality-needs-review",
+      message:
+        qualityReport.status === "poor"
+          ? "Extraction quality is poor — Eave will keep this unverified and will not overwrite your trusted Master CV automatically."
+          : "Some formatting or extraction issues were detected — review the extracted details before saving.",
     });
   }
 
@@ -153,6 +181,8 @@ export async function extractResumeDocument(
     charCount: text.length,
     pageCount,
     isLikelyScanned,
+    ocrUsed,
     warnings,
+    qualityReport,
   };
 }

@@ -76,6 +76,10 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
   const estimatedCareerTokens = finiteOrNull(raw.estimatedCareerTokens);
   const careerReducedOrOmitted =
     typeof raw.careerReducedOrOmitted === "boolean" ? raw.careerReducedOrOmitted : undefined;
+  const sourceCvVersionId =
+    typeof raw.sourceCvVersionId === "string" && raw.sourceCvVersionId.trim()
+      ? raw.sourceCvVersionId.trim().replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 80) || undefined
+      : undefined;
   const summaryPresent = typeof raw.summaryPresent === "boolean" ? raw.summaryPresent : undefined;
   const summaryIncluded = typeof raw.summaryIncluded === "boolean" ? raw.summaryIncluded : undefined;
   const summaryCoveredTurns = nonNegativeIntOrUndefined(raw.summaryCoveredTurns);
@@ -121,6 +125,7 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
     ...(careerIncluded !== undefined ? { careerIncluded } : {}),
     ...(estimatedCareerTokens !== null ? { estimatedCareerTokens } : {}),
     ...(careerReducedOrOmitted !== undefined ? { careerReducedOrOmitted } : {}),
+    ...(sourceCvVersionId !== undefined ? { sourceCvVersionId } : {}),
     ...(summaryPresent !== undefined ? { summaryPresent } : {}),
     ...(summaryIncluded !== undefined ? { summaryIncluded } : {}),
     ...(summaryCoveredTurns !== undefined ? { summaryCoveredTurns } : {}),

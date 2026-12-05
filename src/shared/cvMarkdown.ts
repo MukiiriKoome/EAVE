@@ -1,0 +1,977 @@
+import {
+  createCareerId,
+  createMasterProvenance,
+  type MasterCertification,
+  type MasterEducation,
+  type MasterExperience,
+  type MasterIdentity,
+  type MasterLanguage,
+  type MasterLink,
+  type MasterMetric,
+  type MasterProfile,
+  type MasterProject,
+  type MasterProvenance,
+  type MasterSkill,
+  type MasterSkillProficiency,
+  type MasterSummary,
+} from "./career";
+
+export interface ParsedCvSectionExperience {
+  role: string;
+  company: string;
+  startDate: string;
+  endDate: string;
+  current: boolean;
+  summary: string;
+  bullets: string[];
+}
+
+export interface ParsedCvSectionSkill {
+  name: string;
+  category: string;
+  proficiency: MasterSkillProficiency;
+  evidence: string;
+}
+
+export interface ParsedCvMarkdownResult {
+  identity: {
+    fullName: string;
+    headline: string;
+    location: string;
+    links: Array<{ label: string; url: string }>;
+  };
+  summaries: Array<{ label: string; text: string }>;
+  experience: ParsedCvSectionExperience[];
+  skills: ParsedCvSectionSkill[];
+  projects: Array<{ name: string; description: string; url: string }>;
+  education: Array<{ degree: string; institution: string; dateRange: string; details: string }>;
+  certifications: Array<{ name: string; issuer: string; date: string }>;
+  languages: Array<{ name: string; proficiency: string }>;
+  verifiedMetrics: Array<{
+    label: string;
+    value: string;
+    unit: string;
+    timeframe: string;
+    isEstimate: boolean;
+  }>;
+  presentSections: string[];
+  unparsedSections: Array<{ heading: string; content: string }>;
+  warnings: string[];
+  confidence: "high" | "medium" | "low";
+}
+
+function normKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripMdBold(value: string): string {
+  return value.replace(/\*\*(.+?)\*\*/g, "$1").trim();
+}
+
+function splitDateRangeFromHeader(rawDates: string): {
+  startDate: string;
+  endDate: string;
+  current: boolean;
+} {
+  const clean = rawDates.trim();
+  if (!clean) return { startDate: "", endDate: "", current: false };
+  const current = /\b(?:present|current|now)\b/i.test(clean);
+  const parts = clean
+    .split(/\s*(?:–|—|\s+-\s+|\s+to\s+)\s*/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return {
+      startDate: parts[0],
+      endDate: /\b(?:present|current|now)\b/i.test(parts[1]) ? "" : parts[1],
+      current,
+    };
+  }
+  return { startDate: clean, endDate: "", current };
+}
+
+function classifyHeading(
+  rawHeading: string,
+):
+  | "summary"
+  | "experience"
+  | "skills"
+  | "projects"
+  | "education"
+  | "certifications"
+  | "languages"
+  | "metrics"
+  | "unknown" {
+  const h = normKey(rawHeading);
+  if (h === "summary" || h === "professional summary" || h === "profile" || h === "about") {
+    return "summary";
+  }
+  if (
+    h === "experience" ||
+    h === "work experience" ||
+    h === "professional experience" ||
+    h === "employment"
+  ) {
+    return "experience";
+  }
+  if (h === "skills" || h === "technical skills" || h === "core competencies") {
+    return "skills";
+  }
+  if (h === "projects" || h === "selected projects" || h === "key projects") {
+    return "projects";
+  }
+  if (h === "education" || h === "academic background") {
+    return "education";
+  }
+  if (
+    h === "certifications" ||
+    h === "certificates" ||
+    h === "publications awards" ||
+    h === "publications and awards"
+  ) {
+    return "certifications";
+  }
+  if (h === "languages") {
+    return "languages";
+  }
+  if (
+    h === "key metrics" ||
+    h === "verified metrics" ||
+    h === "metrics" ||
+    h === "verified achievements"
+  ) {
+    return "metrics";
+  }
+  return "unknown";
+}
+
+/**
+ * Deterministically parses Master CV Markdown into structured career sections while
+ * reporting unparsed sections and low-confidence parses so existing records are never lost.
+ */
+export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
+  const normalized = markdown.replace(/\r\n?/g, "\n").trim();
+  const lines = normalized.split("\n");
+
+  const result: ParsedCvMarkdownResult = {
+    identity: {
+      fullName: "",
+      headline: "",
+      location: "",
+      links: [],
+    },
+    summaries: [],
+    experience: [],
+    skills: [],
+    projects: [],
+    education: [],
+    certifications: [],
+    languages: [],
+    verifiedMetrics: [],
+    presentSections: [],
+    unparsedSections: [],
+    warnings: [],
+    confidence: "low",
+  };
+
+  if (!normalized) {
+    return result;
+  }
+
+  let currentSection: ReturnType<typeof classifyHeading> | null = null;
+  let currentRawHeading = "";
+  let sectionBuffer: string[] = [];
+
+  const flushUnknownSection = (): void => {
+    if (currentSection === "unknown" && currentRawHeading) {
+      const content = sectionBuffer.join("\n").trim();
+      if (content) {
+        result.unparsedSections.push({ heading: currentRawHeading, content });
+        result.warnings.push(
+          `Section "## ${currentRawHeading}" does not map to a standard field and will stay in Markdown only.`,
+        );
+      }
+    }
+    sectionBuffer = [];
+  };
+
+  let skillCategory = "Confirmed";
+  let currentExp: ParsedCvSectionExperience | null = null;
+  let summaryLines: string[] = [];
+
+  const flushExperience = (): void => {
+    if (currentExp && (currentExp.role || currentExp.company || currentExp.bullets.length > 0)) {
+      result.experience.push(currentExp);
+    }
+    currentExp = null;
+  };
+
+  const flushSummary = (): void => {
+    const text = summaryLines.join("\n").trim();
+    if (text) {
+      result.summaries.push({ label: currentRawHeading || "Professional Summary", text });
+    }
+    summaryLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+
+    if (line.startsWith("# ") && currentSection === null) {
+      result.identity.fullName = stripMdBold(line.slice(2)).slice(0, 140);
+      continue;
+    }
+
+    if (line.startsWith("## ")) {
+      flushExperience();
+      flushSummary();
+      flushUnknownSection();
+      currentRawHeading = line.slice(3).trim();
+      currentSection = classifyHeading(currentRawHeading);
+      if (currentSection !== "unknown" && !result.presentSections.includes(currentSection)) {
+        result.presentSections.push(currentSection);
+      }
+      skillCategory = "Confirmed";
+      continue;
+    }
+
+    if (!line) {
+      if (currentSection === "summary" && summaryLines.length > 0) {
+        summaryLines.push("");
+      }
+      continue;
+    }
+
+    // Header / contact lines before first ## heading
+    if (currentSection === null) {
+      if (!result.identity.headline && /^\*\*.+\*\*$/.test(line)) {
+        result.identity.headline = stripMdBold(line).slice(0, 200);
+        continue;
+      }
+      if (line.includes("|") || /https?:\/\//i.test(line)) {
+        const parts = line.split("|").map((p) => p.trim()).filter(Boolean);
+        for (const part of parts) {
+          const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/i.exec(part);
+          if (mdLinkMatch) {
+            result.identity.links.push({
+              label: mdLinkMatch[1].trim().slice(0, 60),
+              url: mdLinkMatch[2].trim().slice(0, 300),
+            });
+            continue;
+          }
+          const labeledUrl = /^([^:]{2,40}):\s*(https?:\/\/\S+)$/i.exec(part);
+          if (labeledUrl) {
+            result.identity.links.push({
+              label: labeledUrl[1].trim().slice(0, 60),
+              url: labeledUrl[2].trim().slice(0, 300),
+            });
+            continue;
+          }
+          if (/^https?:\/\/\S+$/i.test(part)) {
+            result.identity.links.push({ label: "Link", url: part.slice(0, 300) });
+            continue;
+          }
+          if (!result.identity.location) {
+            result.identity.location = part.slice(0, 120);
+          }
+        }
+        continue;
+      }
+      if (!result.identity.headline && result.identity.fullName) {
+        result.identity.headline = stripMdBold(line).slice(0, 200);
+      }
+      continue;
+    }
+
+    if (currentSection === "unknown") {
+      sectionBuffer.push(rawLine);
+      continue;
+    }
+
+    if (currentSection === "summary") {
+      summaryLines.push(line.replace(/^[-*•]\s+/, ""));
+      continue;
+    }
+
+    if (currentSection === "experience") {
+      if (line.startsWith("### ")) {
+        flushExperience();
+        let headerBody = line.slice(4).trim();
+        let startDate = "";
+        let endDate = "";
+        let current = false;
+
+        const parenDateMatch = /\(([^()]+)\)\s*$/.exec(headerBody);
+        if (parenDateMatch) {
+          const parsedDates = splitDateRangeFromHeader(parenDateMatch[1]);
+          startDate = parsedDates.startDate;
+          endDate = parsedDates.endDate;
+          current = parsedDates.current;
+          headerBody = headerBody.slice(0, parenDateMatch.index).trim();
+        }
+
+        let role = headerBody;
+        let company = "";
+        const sepMatch = /\s+(?:—|–|@|\|)\s+/.exec(headerBody);
+        if (sepMatch) {
+          role = headerBody.slice(0, sepMatch.index).trim();
+          company = headerBody.slice(sepMatch.index + sepMatch[0].length).trim();
+        }
+
+        currentExp = {
+          role: stripMdBold(role).slice(0, 160),
+          company: stripMdBold(company).slice(0, 160),
+          startDate: startDate.slice(0, 60),
+          endDate: endDate.slice(0, 60),
+          current,
+          summary: "",
+          bullets: [],
+        };
+        continue;
+      }
+
+      if (/^[-*•]\s+/.test(line)) {
+        const bulletText = line.replace(/^[-*•]\s+/, "").trim();
+        if (!currentExp) {
+          currentExp = {
+            role: "Experience",
+            company: "",
+            startDate: "",
+            endDate: "",
+            current: false,
+            summary: "",
+            bullets: [],
+          };
+        }
+        if (bulletText) {
+          currentExp.bullets.push(bulletText.slice(0, 500));
+        }
+        continue;
+      }
+
+      if (currentExp) {
+        currentExp.summary = currentExp.summary
+          ? `${currentExp.summary} ${line}`.slice(0, 1000)
+          : line.slice(0, 1000);
+      }
+      continue;
+    }
+
+    if (currentSection === "skills") {
+      if (line.startsWith("### ")) {
+        skillCategory = stripMdBold(line.slice(4)).slice(0, 60) || "Confirmed";
+        continue;
+      }
+      if (/^[-*•]\s+/.test(line)) {
+        const item = line.replace(/^[-*•]\s+/, "").trim();
+        const boldMatch = /^\*\*(.+?)\*\*(?:\s*\((core|proficient|familiar)\))?(?:\s*(?:—|-|:)\s*(.*))?$/i.exec(
+          item,
+        );
+        if (boldMatch) {
+          const profRaw = (boldMatch[2] || "proficient").toLowerCase();
+          result.skills.push({
+            name: boldMatch[1].trim().slice(0, 100),
+            category: skillCategory,
+            proficiency:
+              profRaw === "core" || profRaw === "familiar" ? profRaw : "proficient",
+            evidence: (boldMatch[3] || "").trim().slice(0, 300),
+          });
+        } else {
+          result.skills.push({
+            name: stripMdBold(item).slice(0, 100),
+            category: skillCategory,
+            proficiency: "proficient",
+            evidence: "",
+          });
+        }
+        continue;
+      }
+      const inlineTokens = line
+        .split(/\s*(?:•|,|\|)\s*/)
+        .map((t) => stripMdBold(t))
+        .filter(Boolean);
+      for (const token of inlineTokens) {
+        result.skills.push({
+          name: token.slice(0, 100),
+          category: skillCategory,
+          proficiency: "proficient",
+          evidence: "",
+        });
+      }
+      continue;
+    }
+
+    if (currentSection === "projects") {
+      const cleanLine = line.replace(/^[-*•]\s+/, "").trim();
+      const urlMatch = /\((https?:\/\/[^)]+)\)\s*$/.exec(cleanLine);
+      const url = urlMatch ? urlMatch[1].trim().slice(0, 300) : "";
+      const bodyWithoutUrl = urlMatch ? cleanLine.slice(0, urlMatch.index).trim() : cleanLine;
+      const boldSplit = /^\*\*(.+?)\*\*(?:\s*(?::|—|-)\s*(.*))?$/.exec(bodyWithoutUrl);
+      if (boldSplit) {
+        result.projects.push({
+          name: boldSplit[1].trim().slice(0, 140),
+          description: (boldSplit[2] || "").trim().slice(0, 500),
+          url,
+        });
+      } else {
+        const colonIdx = bodyWithoutUrl.indexOf(":");
+        result.projects.push({
+          name: (colonIdx > 0 ? bodyWithoutUrl.slice(0, colonIdx) : bodyWithoutUrl)
+            .trim()
+            .slice(0, 140),
+          description: (colonIdx > 0 ? bodyWithoutUrl.slice(colonIdx + 1) : "")
+            .trim()
+            .slice(0, 500),
+          url,
+        });
+      }
+      continue;
+    }
+
+    if (currentSection === "education") {
+      const cleanLine = line.replace(/^[-*•]\s+/, "").trim();
+      const parts = cleanLine.split(/\s+(?:—|–|\|)\s+/).map((p) => stripMdBold(p)).filter(Boolean);
+      result.education.push({
+        degree: (parts[0] || cleanLine).slice(0, 160),
+        institution: (parts[1] || "").slice(0, 160),
+        dateRange: (parts[2] || "").slice(0, 80),
+        details: (parts.slice(3).join(" · ") || "").slice(0, 400),
+      });
+      continue;
+    }
+
+    if (currentSection === "certifications") {
+      const cleanLine = line.replace(/^[-*•]\s+/, "").trim();
+      const parts = cleanLine.split(/\s+(?:—|–|\|)\s+/).map((p) => stripMdBold(p)).filter(Boolean);
+      result.certifications.push({
+        name: (parts[0] || cleanLine).slice(0, 160),
+        issuer: (parts[1] || "").slice(0, 140),
+        date: (parts[2] || "").slice(0, 60),
+      });
+      continue;
+    }
+
+    if (currentSection === "languages") {
+      const cleanLine = line.replace(/^[-*•]\s+/, "").trim();
+      const items = cleanLine.split(/\s*,\s*/).filter(Boolean);
+      for (const item of items) {
+        const profMatch = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(item);
+        if (profMatch) {
+          result.languages.push({
+            name: stripMdBold(profMatch[1]).slice(0, 60),
+            proficiency: profMatch[2].trim().slice(0, 40),
+          });
+        } else {
+          result.languages.push({
+            name: stripMdBold(item).slice(0, 60),
+            proficiency: "",
+          });
+        }
+      }
+      continue;
+    }
+
+    if (currentSection === "metrics") {
+      const cleanLine = line.replace(/^[-*•]\s+/, "").trim();
+      const isEstimate = /\[(?:user\s+)?estimate\]/i.test(cleanLine);
+      const withoutTag = cleanLine.replace(/\[(?:user\s+)?estimate\]/gi, "").trim();
+      const boldMetric = /^\*\*(.+?):\*\*\s*(.+)$/.exec(withoutTag) ?? /^(.+?):\s*(.+)$/.exec(withoutTag);
+      if (boldMetric) {
+        let rest = boldMetric[2].trim();
+        let timeframe = "";
+        const tfMatch = /\(([^)]+)\)\s*$/.exec(rest);
+        if (tfMatch) {
+          timeframe = tfMatch[1].trim();
+          rest = rest.slice(0, tfMatch.index).trim();
+        }
+        const unitMatch = /^(\S+)\s+(.+)$/.exec(rest);
+        result.verifiedMetrics.push({
+          label: stripMdBold(boldMetric[1]).slice(0, 120),
+          value: (unitMatch ? unitMatch[1] : rest).slice(0, 60),
+          unit: (unitMatch ? unitMatch[2] : "").slice(0, 40),
+          timeframe: timeframe.slice(0, 60),
+          isEstimate,
+        });
+      }
+    }
+  }
+
+  flushExperience();
+  flushSummary();
+  flushUnknownSection();
+
+  const structuralCount =
+    (result.identity.fullName ? 1 : 0) +
+    (result.summaries.length > 0 ? 1 : 0) +
+    (result.experience.length > 0 ? 1 : 0) +
+    (result.skills.length > 0 ? 1 : 0) +
+    (result.education.length > 0 ? 1 : 0) +
+    (result.projects.length > 0 ? 1 : 0);
+
+  if (structuralCount === 0 && normalized.length > 40) {
+    result.confidence = "low";
+    result.warnings.push(
+      "Could not detect standard CV headings (# Name, ## Summary, ## Experience, ## Skills). Existing structured career records were preserved.",
+    );
+  } else if (result.unparsedSections.length > 0 || structuralCount < 2) {
+    result.confidence = "medium";
+  } else {
+    result.confidence = "high";
+  }
+
+  return result;
+}
+
+export interface MergeCvMarkdownResult {
+  profile: MasterProfile;
+  warnings: string[];
+  stats: {
+    matchedCount: number;
+    addedCount: number;
+    preservedUnparsedCount: number;
+  };
+}
+
+function retainUnverifiedItems<T extends { provenance: MasterProvenance }>(items: T[]): T[] {
+  return items.filter((item) => item.provenance.verification === "ai-suggested");
+}
+
+/**
+ * Merges parsed Master CV Markdown back into `MasterProfile` structured records while
+ * preserving provenance on unchanged items, keeping `ai-suggested` items isolated from
+ * silent promotion, and retaining fields Markdown cannot represent.
+ */
+export function mergeParsedCvIntoMasterProfile(
+  profile: MasterProfile,
+  parsed: ParsedCvMarkdownResult,
+  opts?: { now?: number; forceLowConfidence?: boolean },
+): MergeCvMarkdownResult {
+  const now = opts?.now ?? Date.now();
+  const warnings = [...parsed.warnings];
+  let matchedCount = 0;
+  let addedCount = 0;
+  let preservedUnparsedCount = 0;
+
+  const hasExistingRecords =
+    profile.summaries.length > 0 ||
+    profile.experience.length > 0 ||
+    profile.skills.length > 0 ||
+    profile.education.length > 0;
+
+  if (parsed.confidence === "low" && hasExistingRecords && !opts?.forceLowConfidence) {
+    return {
+      profile,
+      warnings,
+      stats: { matchedCount: 0, addedCount: 0, preservedUnparsedCount: 1 },
+    };
+  }
+
+  const sectionSet = new Set(parsed.presentSections);
+
+  // 1. Identity (preserves workPreferences, targetCountry, targetRegions)
+  const existingLinksByUrl = new Map<string, MasterLink>(
+    profile.identity.links.map((l) => [l.url.trim().toLowerCase(), l]),
+  );
+  const nextLinks: MasterLink[] =
+    parsed.identity.links.length > 0
+      ? parsed.identity.links.map((l) => {
+          const matched = existingLinksByUrl.get(l.url.trim().toLowerCase());
+          return matched
+            ? { ...matched, label: l.label || matched.label }
+            : { id: createCareerId("lnk"), label: l.label, url: l.url };
+        })
+      : profile.identity.links;
+
+  const nextIdentity: MasterIdentity = {
+    ...profile.identity,
+    fullName: parsed.identity.fullName || profile.identity.fullName,
+    headline: parsed.identity.headline || profile.identity.headline,
+    location: parsed.identity.location || profile.identity.location,
+    links: nextLinks,
+  };
+
+  // 2. Summaries
+  let nextSummaries: MasterSummary[] = profile.summaries;
+  if (sectionSet.has("summary")) {
+    const confirmedExisting = profile.summaries.filter(
+      (s) => s.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.summaries);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const mapped: MasterSummary[] = parsed.summaries.map((ps, idx) => {
+      const existing =
+        confirmedExisting.find((e) => normKey(e.label) === normKey(ps.label)) ??
+        confirmedExisting[idx];
+      if (existing) {
+        matchedCount += 1;
+        const textChanged = normKey(existing.text) !== normKey(ps.text);
+        return {
+          ...existing,
+          label: ps.label,
+          text: ps.text,
+          provenance: textChanged
+            ? { ...existing.provenance, updatedAt: now }
+            : existing.provenance,
+        };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("sum"),
+        label: ps.label,
+        text: ps.text,
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextSummaries = [...mapped, ...unverifiedExisting];
+  } else if (profile.summaries.length > 0) {
+    preservedUnparsedCount += profile.summaries.length;
+  }
+
+  // 3. Experience
+  let nextExperience: MasterExperience[] = profile.experience;
+  if (sectionSet.has("experience")) {
+    const confirmedExisting = profile.experience.filter(
+      (e) => e.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.experience);
+    preservedUnparsedCount += unverifiedExisting.length;
+
+    const mapped: MasterExperience[] = parsed.experience.map((pe) => {
+      const targetKey = `${normKey(pe.role)}::${normKey(pe.company)}`;
+      const existing = confirmedExisting.find(
+        (e) =>
+          `${normKey(e.role)}::${normKey(e.company)}` === targetKey ||
+          (pe.company && normKey(e.company) === normKey(pe.company) && normKey(e.role) === normKey(e.role)),
+      );
+      if (existing) {
+        matchedCount += 1;
+        const existingBulletMap = new Map(
+          existing.bullets.map((b) => [normKey(b.text), b]),
+        );
+        const preservedAiBullets = existing.bullets.filter(
+          (b) => b.provenance.verification === "ai-suggested",
+        );
+        const mappedBullets = pe.bullets.map((text) => {
+          const prevB = existingBulletMap.get(normKey(text));
+          if (prevB && prevB.provenance.verification !== "ai-suggested") {
+            matchedCount += 1;
+            return prevB;
+          }
+          addedCount += 1;
+          return {
+            id: createCareerId("bul"),
+            text,
+            provenance: createMasterProvenance(
+              { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+              now,
+            ),
+          };
+        });
+        return {
+          ...existing,
+          role: pe.role || existing.role,
+          company: pe.company || existing.company,
+          startDate: pe.startDate || existing.startDate,
+          endDate: pe.current ? "" : pe.endDate || existing.endDate,
+          current: pe.current,
+          summary: pe.summary || existing.summary,
+          bullets: [...mappedBullets, ...preservedAiBullets],
+          provenance: { ...existing.provenance, updatedAt: now },
+        };
+      }
+
+      addedCount += 1;
+      const manualProv = createMasterProvenance(
+        { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+        now,
+      );
+      return {
+        id: createCareerId("exp"),
+        role: pe.role,
+        company: pe.company,
+        location: "",
+        startDate: pe.startDate,
+        endDate: pe.endDate,
+        current: pe.current,
+        summary: pe.summary,
+        responsibilities: [],
+        bullets: pe.bullets.map((text) => ({
+          id: createCareerId("bul"),
+          text,
+          provenance: manualProv,
+        })),
+        skillsUsed: [],
+        provenance: manualProv,
+      };
+    });
+    nextExperience = [...mapped, ...unverifiedExisting];
+  } else if (profile.experience.length > 0) {
+    preservedUnparsedCount += profile.experience.length;
+  }
+
+  // 4. Skills
+  let nextSkills: MasterSkill[] = profile.skills;
+  if (sectionSet.has("skills")) {
+    const confirmedExisting = profile.skills.filter(
+      (s) => s.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.skills);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byName = new Map(confirmedExisting.map((s) => [normKey(s.name), s]));
+
+    const mapped: MasterSkill[] = parsed.skills.map((ps) => {
+      const prev = byName.get(normKey(ps.name));
+      if (prev) {
+        matchedCount += 1;
+        return {
+          ...prev,
+          category: ps.category !== "Confirmed" ? ps.category : prev.category,
+          proficiency: ps.proficiency || prev.proficiency,
+          evidence: ps.evidence || prev.evidence,
+        };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("skl"),
+        name: ps.name,
+        category: ps.category || "Confirmed",
+        proficiency: ps.proficiency || "proficient",
+        evidence: ps.evidence || "",
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextSkills = [...mapped, ...unverifiedExisting];
+  } else if (profile.skills.length > 0) {
+    preservedUnparsedCount += profile.skills.length;
+  }
+
+  // 5. Projects
+  let nextProjects: MasterProject[] = profile.projects;
+  if (sectionSet.has("projects")) {
+    const confirmedExisting = profile.projects.filter(
+      (p) => p.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.projects);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byName = new Map(confirmedExisting.map((p) => [normKey(p.name), p]));
+
+    const mapped: MasterProject[] = parsed.projects.map((pp) => {
+      const prev = byName.get(normKey(pp.name));
+      if (prev) {
+        matchedCount += 1;
+        return {
+          ...prev,
+          description: pp.description || prev.description,
+          url: pp.url || prev.url,
+          provenance: { ...prev.provenance, updatedAt: now },
+        };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("prj"),
+        name: pp.name,
+        description: pp.description,
+        technologies: [],
+        url: pp.url,
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextProjects = [...mapped, ...unverifiedExisting];
+  } else if (profile.projects.length > 0) {
+    preservedUnparsedCount += profile.projects.length;
+  }
+
+  // 6. Education
+  let nextEducation: MasterEducation[] = profile.education;
+  if (sectionSet.has("education")) {
+    const confirmedExisting = profile.education.filter(
+      (e) => e.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.education);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byKey = new Map(
+      confirmedExisting.map((e) => [`${normKey(e.degree)}::${normKey(e.institution)}`, e]),
+    );
+
+    const mapped: MasterEducation[] = parsed.education.map((pe) => {
+      const prev =
+        byKey.get(`${normKey(pe.degree)}::${normKey(pe.institution)}`) ??
+        confirmedExisting.find((e) => normKey(e.degree) === normKey(pe.degree));
+      if (prev) {
+        matchedCount += 1;
+        return {
+          ...prev,
+          institution: pe.institution || prev.institution,
+          dateRange: pe.dateRange || prev.dateRange,
+          details: pe.details || prev.details,
+        };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("edu"),
+        institution: pe.institution,
+        degree: pe.degree,
+        dateRange: pe.dateRange,
+        details: pe.details,
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextEducation = [...mapped, ...unverifiedExisting];
+  } else if (profile.education.length > 0) {
+    preservedUnparsedCount += profile.education.length;
+  }
+
+  // 7. Certifications
+  let nextCertifications: MasterCertification[] = profile.certifications;
+  if (sectionSet.has("certifications")) {
+    const confirmedExisting = profile.certifications.filter(
+      (c) => c.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.certifications);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byName = new Map(confirmedExisting.map((c) => [normKey(c.name), c]));
+
+    const mapped: MasterCertification[] = parsed.certifications.map((pc) => {
+      const prev = byName.get(normKey(pc.name));
+      if (prev) {
+        matchedCount += 1;
+        return { ...prev, issuer: pc.issuer || prev.issuer, date: pc.date || prev.date };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("crt"),
+        name: pc.name,
+        issuer: pc.issuer,
+        date: pc.date,
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextCertifications = [...mapped, ...unverifiedExisting];
+  } else if (profile.certifications.length > 0) {
+    preservedUnparsedCount += profile.certifications.length;
+  }
+
+  // 8. Languages
+  let nextLanguages: MasterLanguage[] = profile.languages;
+  if (sectionSet.has("languages")) {
+    const confirmedExisting = profile.languages.filter(
+      (l) => l.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.languages);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byName = new Map(confirmedExisting.map((l) => [normKey(l.name), l]));
+
+    const mapped: MasterLanguage[] = parsed.languages.map((pl) => {
+      const prev = byName.get(normKey(pl.name));
+      if (prev) {
+        matchedCount += 1;
+        return { ...prev, proficiency: pl.proficiency || prev.proficiency };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("lng"),
+        name: pl.name,
+        proficiency: pl.proficiency,
+        provenance: createMasterProvenance(
+          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
+          now,
+        ),
+      };
+    });
+    nextLanguages = [...mapped, ...unverifiedExisting];
+  } else if (profile.languages.length > 0) {
+    preservedUnparsedCount += profile.languages.length;
+  }
+
+  // 9. Verified metrics
+  let nextMetrics: MasterMetric[] = profile.verifiedMetrics;
+  if (sectionSet.has("metrics")) {
+    const confirmedExisting = profile.verifiedMetrics.filter(
+      (m) => m.provenance.verification !== "ai-suggested",
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.verifiedMetrics);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const byLabel = new Map(confirmedExisting.map((m) => [normKey(m.label), m]));
+
+    const mapped: MasterMetric[] = parsed.verifiedMetrics.map((pm) => {
+      const prev = byLabel.get(normKey(pm.label));
+      if (prev) {
+        matchedCount += 1;
+        return {
+          ...prev,
+          value: pm.value,
+          unit: pm.unit || prev.unit,
+          timeframe: pm.timeframe || prev.timeframe,
+          isEstimate: pm.isEstimate || prev.isEstimate,
+          provenance: {
+            ...prev.provenance,
+            verification: pm.isEstimate ? "user-estimate" : prev.provenance.verification,
+            updatedAt: now,
+          },
+        };
+      }
+      addedCount += 1;
+      return {
+        id: createCareerId("met"),
+        label: pm.label,
+        value: pm.value,
+        unit: pm.unit,
+        timeframe: pm.timeframe,
+        basisNote: pm.isEstimate ? "User estimate" : "Master CV entry",
+        isEstimate: pm.isEstimate,
+        provenance: createMasterProvenance(
+          {
+            sourceType: "manual",
+            sourceLabel: "Master CV Markdown",
+            verification: pm.isEstimate ? "user-estimate" : "user-confirmed",
+          },
+          now,
+        ),
+      };
+    });
+    nextMetrics = [...mapped, ...unverifiedExisting];
+  } else if (profile.verifiedMetrics.length > 0) {
+    preservedUnparsedCount += profile.verifiedMetrics.length;
+  }
+
+  return {
+    profile: {
+      ...profile,
+      updatedAt: now,
+      identity: nextIdentity,
+      summaries: nextSummaries,
+      experience: nextExperience,
+      skills: nextSkills,
+      projects: nextProjects,
+      education: nextEducation,
+      certifications: nextCertifications,
+      languages: nextLanguages,
+      verifiedMetrics: nextMetrics,
+    },
+    warnings,
+    stats: {
+      matchedCount,
+      addedCount,
+      preservedUnparsedCount,
+    },
+  };
+}

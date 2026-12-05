@@ -21,6 +21,9 @@ export const PROFILE_TOTAL_MAX_CHARS = 12_000;
 export const SESSION_CONTEXT_LIMITS = {
   focus: 4_000,
   instructions: 2_000,
+  sourceCvVersionId: 80,
+  sourceCvName: 140,
+  sourcePrepId: 80,
 } as const;
 
 export const VALID_COMMUNICATION_STYLES: ReadonlySet<CommunicationStylePreference> = new Set([
@@ -162,12 +165,34 @@ export function normalizeSessionContext(input: unknown): SessionContext {
     typeof input.instructions === "string"
       ? input.instructions.trim().slice(0, SESSION_CONTEXT_LIMITS.instructions).trimEnd()
       : "";
-  return { focus, instructions };
+  const sourceCvVersionId =
+    typeof input.sourceCvVersionId === "string"
+      ? input.sourceCvVersionId.trim().slice(0, SESSION_CONTEXT_LIMITS.sourceCvVersionId)
+      : "";
+  const sourceCvName =
+    typeof input.sourceCvName === "string"
+      ? input.sourceCvName.trim().slice(0, SESSION_CONTEXT_LIMITS.sourceCvName)
+      : "";
+  const sourcePrepId =
+    typeof input.sourcePrepId === "string"
+      ? input.sourcePrepId.trim().slice(0, SESSION_CONTEXT_LIMITS.sourcePrepId)
+      : "";
+  return {
+    focus,
+    instructions,
+    ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
+    ...(sourceCvName ? { sourceCvName } : {}),
+    ...(sourcePrepId ? { sourcePrepId } : {}),
+  };
 }
 
 export function hasPopulatedSessionContext(ctx: SessionContext | undefined | null): boolean {
   if (!ctx) return false;
-  return ctx.focus.trim().length > 0 || ctx.instructions.trim().length > 0;
+  return (
+    ctx.focus.trim().length > 0 ||
+    ctx.instructions.trim().length > 0 ||
+    Boolean(ctx.sourceCvVersionId?.trim())
+  );
 }
 
 export function countPopulatedProfileFields(profile: UserProfile | undefined | null): number {

@@ -50,6 +50,11 @@ export function CareerMemoryPanel({
 }: Props): JSX.Element {
   const isV1 = isCareerProfile(career);
   const pendingSuggestions = career.pendingSuggestions ?? [];
+  const unverifiedExp = career.experience.filter((e) => e.provenance.verification === "ai-suggested");
+  const unverifiedSkills = career.skills.filter((s) => s.provenance.verification === "ai-suggested");
+  const unverifiedSummaries = career.summaries.filter((s) => s.provenance.verification === "ai-suggested");
+  const unverifiedStructuredCount =
+    unverifiedExp.length + unverifiedSkills.length + unverifiedSummaries.length;
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -324,6 +329,192 @@ export function CareerMemoryPanel({
         )}
       </Card>
 
+      {unverifiedStructuredCount > 0 && (
+        <Card variant="borderless" className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+                AI-Imported CV Records Awaiting Confirmation ({unverifiedStructuredCount})
+              </h3>
+              <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
+                Extracted via AI-assisted CV import and kept isolated until you confirm or discard them.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {unverifiedExp.map((exp) => (
+              <div
+                key={exp.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {exp.role}{exp.company ? ` @ ${exp.company}` : ""}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Experience · {exp.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, experience: career.experience.filter((x) => x.id !== exp.id) },
+                        "Dismissed AI-imported role",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          experience: career.experience.map((x) =>
+                            x.id === exp.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        `Confirmed "${exp.role}"`,
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedSkills.map((sk) => (
+              <div
+                key={sk.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {sk.name}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Skill · {sk.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, skills: career.skills.filter((x) => x.id !== sk.id) },
+                        "Dismissed AI-imported skill",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          skills: career.skills.map((x) =>
+                            x.id === sk.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        `Confirmed skill "${sk.name}"`,
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedSummaries.map((sum) => (
+              <div
+                key={sum.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {sum.label || "Summary"}
+                  </span>
+                  <p className={`${semanticClasses.text.secondary} line-clamp-2`}>{sum.text}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, summaries: career.summaries.filter((x) => x.id !== sum.id) },
+                        "Dismissed AI-imported summary",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          summaries: career.summaries.map((x) =>
+                            x.id === sum.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        "Confirmed imported summary",
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {/* Confirmed Career Memory & Provenance Table */}
       <Card variant="borderless" className="p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -473,7 +664,7 @@ export function CareerMemoryPanel({
               <Notice
                 tone="info"
                 compact
-                message="No confirmed memory items yet. Approve queued suggestions above or add records in Career Profile."
+                message="No confirmed memory items yet. Approve queued suggestions above or edit your Master CV in CV Studio."
               />
             ) : (
               <>

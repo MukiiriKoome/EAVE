@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
 
 const MAX_PDF_STREAM_UNCOMPRESSED = 25 * 1024 * 1024;
@@ -23,6 +26,7 @@ interface PdfExtractInternalResult {
   text: string;
   pageCount: number;
   isLikelyScanned: boolean;
+  ocrUsed?: boolean;
 }
 
 type ToUnicodeMap = Map<number, string>;
@@ -379,9 +383,98 @@ function tryPdftotextFallback(buffer: Buffer): Promise<string | null> {
   });
 }
 
+function runCommandCapture(
+  cmd: string,
+  args: string[],
+  timeoutMs: number,
+  maxBytes = MAX_PDFTOTEXT_BYTES,
+): Promise<{ ok: boolean; stdout: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean, stdout: string): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok, stdout });
+    };
+
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      finish(false, "");
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish(false, "");
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes <= maxBytes) chunks.push(chunk);
+    });
+    child.on("error", () => finish(false, ""));
+    child.on("close", (code) => {
+      finish(code === 0, Buffer.concat(chunks).toString("utf8"));
+    });
+  });
+}
+
+async function tryLocalOcrFallback(buffer: Buffer): Promise<string | null> {
+  const workDir = mkdtempSync(join(tmpdir(), "eave-pdf-ocr-"));
+  try {
+    const pdfPath = join(workDir, "input.pdf");
+    const pagePrefix = join(workDir, "page");
+    writeFileSync(pdfPath, buffer);
+
+    // Render up to first 6 pages via local poppler `pdftoppm` if installed.
+    const rendered = await runCommandCapture(
+      "pdftoppm",
+      ["-png", "-r", "160", "-f", "1", "-l", "6", pdfPath, pagePrefix],
+      8_000,
+    );
+    if (!rendered.ok) return null;
+
+    const images = readdirSync(workDir)
+      .filter((name) => /^page-\d+\.png$/i.test(name))
+      .sort();
+    if (images.length === 0) return null;
+
+    const pageTexts: string[] = [];
+    for (const img of images) {
+      const ocr = await runCommandCapture("tesseract", [join(workDir, img), "stdout", "--psm", "6"], 7_000);
+      if (!ocr.ok) {
+        if (pageTexts.length === 0) return null;
+        break;
+      }
+      const cleaned = ocr.stdout.trim();
+      if (cleaned) pageTexts.push(cleaned);
+    }
+
+    const combined = pageTexts.join("\n\n").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return combined || null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp cleanup
+    }
+  }
+}
+
 /**
  * Extracts text locally from a PDF buffer using pure-Node PDF stream/CMap parsing
- * with an optional local `pdftotext` subprocess fallback (no external network calls).
+ * with optional local `pdftotext` and local `pdftoppm`+`tesseract` OCR fallbacks (no network calls).
  */
 export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractInternalResult> {
   const headerSlice = buffer.subarray(0, Math.min(buffer.length, 1024)).toString("latin1");
@@ -443,11 +536,22 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
   }
 
   const minExpectedChars = Math.max(40, pageCount * 25);
-  const isLikelyScanned = text.replace(/\s+/g, "").length < minExpectedChars;
+  let isLikelyScanned = text.replace(/\s+/g, "").length < minExpectedChars;
+  let ocrUsed = false;
+
+  if (isLikelyScanned) {
+    const ocrText = await tryLocalOcrFallback(buffer);
+    if (ocrText && ocrText.replace(/\s+/g, "").length > text.replace(/\s+/g, "").length) {
+      text = ocrText;
+      ocrUsed = true;
+      isLikelyScanned = text.replace(/\s+/g, "").length < minExpectedChars;
+    }
+  }
 
   return {
     text,
     pageCount,
     isLikelyScanned,
+    ocrUsed,
   };
 }

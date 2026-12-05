@@ -25,7 +25,12 @@ import type {
   MasterMetric,
   MasterProfile,
 } from "@shared/career";
-import type { CareerProfileUnion } from "@shared/career";
+import {
+  createCareerId,
+  createMasterProvenance,
+  type CareerProfileUnion,
+} from "@shared/career";
+import { parseCvMarkdown } from "@shared/cvMarkdown";
 import { CvDocumentBody, getMasterProfile } from "./CVRenderer";
 import { semanticClasses, cvPaperTokens } from "../lib/tokens";
 
@@ -498,7 +503,7 @@ export function EditCVPanel({
 }: EditCVPanelProps): JSX.Element | null {
   // Get master profile data for editing
   const masterProfile = getMasterProfile(career);
-  const isEditingMaster = !cvDraft;
+  const isEditingMaster = !cvDraft || cvDraft.kind === "master";
 
   const emptyIdentity: MasterIdentity = useMemo(
     () => ({
@@ -530,18 +535,143 @@ export function EditCVPanel({
   const wasOpenRef = useRef(false);
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
-      setIdentity(masterProfile?.identity || emptyIdentity);
-      setSummaries(masterProfile?.summaries || []);
-      setExperience(masterProfile?.experience || []);
-      setSkills(masterProfile?.skills || []);
-      setEducation(masterProfile?.education || []);
-      setProjects(masterProfile?.projects || []);
-      setCertifications(masterProfile?.certifications || []);
-      setLanguages(masterProfile?.languages || []);
-      setMetrics(masterProfile?.verifiedMetrics || []);
+      if (cvDraft && cvDraft.kind !== "master") {
+        const parsed = parseCvMarkdown(cvDraft.contentMarkdown);
+        const now = Date.now();
+        const draftProv = createMasterProvenance(
+          { sourceType: "manual", sourceLabel: cvDraft.name, verification: "user-confirmed" },
+          now,
+        );
+        setIdentity({
+          fullName: parsed.identity.fullName || masterProfile?.identity.fullName || "",
+          headline: parsed.identity.headline || cvDraft.targetRole || "",
+          location: parsed.identity.location || masterProfile?.identity.location || "",
+          targetCountry: masterProfile?.identity.targetCountry || "",
+          targetRegions: masterProfile?.identity.targetRegions || [],
+          workPreferences: masterProfile?.identity.workPreferences || "",
+          links: parsed.identity.links.map((l) => ({
+            id: createCareerId("lnk"),
+            label: l.label,
+            url: l.url,
+          })),
+        });
+        setSummaries(
+          parsed.summaries.map((s) => ({
+            id: createCareerId("sum"),
+            label: s.label,
+            text: s.text,
+            provenance: draftProv,
+          })),
+        );
+        setExperience(
+          parsed.experience.map((e) => ({
+            id: createCareerId("exp"),
+            role: e.role,
+            company: e.company,
+            location: "",
+            startDate: e.startDate,
+            endDate: e.endDate,
+            current: e.current,
+            summary: e.summary,
+            responsibilities: [],
+            bullets: e.bullets.map((b) => ({
+              id: createCareerId("bul"),
+              text: b,
+              provenance: draftProv,
+            })),
+            skillsUsed: [],
+            provenance: draftProv,
+          })),
+        );
+        setSkills(
+          parsed.skills.map((s) => ({
+            id: createCareerId("skl"),
+            name: s.name,
+            category: s.category,
+            proficiency: s.proficiency,
+            evidence: s.evidence,
+            provenance: draftProv,
+          })),
+        );
+        setEducation(
+          parsed.education.map((ed) => ({
+            id: createCareerId("edu"),
+            institution: ed.institution,
+            degree: ed.degree,
+            dateRange: ed.dateRange,
+            details: ed.details,
+            provenance: draftProv,
+          })),
+        );
+        setProjects(
+          parsed.projects.map((p) => ({
+            id: createCareerId("prj"),
+            name: p.name,
+            description: p.description,
+            technologies: [],
+            url: p.url,
+            provenance: draftProv,
+          })),
+        );
+        setCertifications(
+          parsed.certifications.map((c) => ({
+            id: createCareerId("crt"),
+            name: c.name,
+            issuer: c.issuer,
+            date: c.date,
+            provenance: draftProv,
+          })),
+        );
+        setLanguages(
+          parsed.languages.map((l) => ({
+            id: createCareerId("lng"),
+            name: l.name,
+            proficiency: l.proficiency,
+            provenance: draftProv,
+          })),
+        );
+        setMetrics(
+          parsed.verifiedMetrics.map((m) => ({
+            id: createCareerId("met"),
+            label: m.label,
+            value: m.value,
+            unit: m.unit,
+            timeframe: m.timeframe,
+            basisNote: m.isEstimate ? "Estimate" : "Verified",
+            isEstimate: m.isEstimate,
+            provenance: draftProv,
+          })),
+        );
+      } else {
+        setIdentity(masterProfile?.identity || emptyIdentity);
+        setSummaries(
+          (masterProfile?.summaries || []).filter((s) => s.provenance.verification !== "ai-suggested"),
+        );
+        setExperience(
+          (masterProfile?.experience || []).filter((e) => e.provenance.verification !== "ai-suggested"),
+        );
+        setSkills(
+          (masterProfile?.skills || []).filter((s) => s.provenance.verification !== "ai-suggested"),
+        );
+        setEducation(
+          (masterProfile?.education || []).filter((e) => e.provenance.verification !== "ai-suggested"),
+        );
+        setProjects(
+          (masterProfile?.projects || []).filter((p) => p.provenance.verification !== "ai-suggested"),
+        );
+        setCertifications(
+          (masterProfile?.certifications || []).filter((c) => c.provenance.verification !== "ai-suggested"),
+        );
+        setLanguages(
+          (masterProfile?.languages || []).filter((l) => l.provenance.verification !== "ai-suggested"),
+        );
+        setMetrics(
+          (masterProfile?.verifiedMetrics || []).filter((m) => m.provenance.verification !== "ai-suggested"),
+        );
+      }
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, masterProfile, emptyIdentity]);
+  }, [isOpen, cvDraft, masterProfile, emptyIdentity]);
 
   // Sections configuration
   const sections: CVSection[] = useMemo(() => [

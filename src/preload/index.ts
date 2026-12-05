@@ -90,6 +90,9 @@ const api: KeetApi = {
       ipcRenderer.invoke(IPC.cvPickAndExtract),
     extractBuffer: (req): Promise<DocumentExtractionResult> =>
       ipcRenderer.invoke(IPC.cvExtractBuffer, req),
+    preserveOriginal: (req) => ipcRenderer.invoke(IPC.documentsPreserveOriginal, req),
+    openOriginal: (req) => ipcRenderer.invoke(IPC.documentsOpenOriginal, req),
+    deleteOriginal: (storedFileId) => ipcRenderer.invoke(IPC.documentsDeleteOriginal, storedFileId),
   },
   career: {
     get: (): Promise<CareerProfileUnion> => ipcRenderer.invoke(IPC.careerGet),

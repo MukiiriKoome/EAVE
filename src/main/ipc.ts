@@ -10,52 +10,11 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
+import {
+  escapeHtml,
+  exportResumeToAtsBodyHtml,
+} from "@shared/careerLocalAnalysis";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
-
-/** Simple markdown-to-HTML conversion for CV content (subset for PDF generation). */
-function markdownToHtml(markdown: string): string {
-  let html = markdown
-    // Escape HTML first
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    // Headings
-    .replace(/^### (.*$)/gim, "<h3>$1</h3>")
-    .replace(/^## (.*$)/gim, "<h2>$1</h2>")
-    .replace(/^# (.*$)/gim, "<h1>$1</h1>")
-    // Bold
-    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-    // Italic
-    .replace(/\*(.*?)\*/g, "<em>$1</em>")
-    // Inline code
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    // Code blocks
-    .replace(/```([\s\S]*?)```/g, "<pre><code>$1</code></pre>")
-    // Horizontal rule
-    .replace(/^---$/gm, "<hr>")
-    // Links
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
-    // Blockquotes
-    .replace(/^> (.*$)/gim, "<blockquote>$1</blockquote>")
-    // Unordered lists
-    .replace(/^- (.*$)/gim, "<li>$1</li>")
-    // Wrap consecutive <li> in <ul>
-    .replace(/(<li>.*<\/li>\n?)+/g, (match) => `<ul>${match}</ul>`)
-    // Paragraphs (double newline)
-    .replace(/\n\n/g, "</p><p>")
-    // Single newlines to <br>
-    .replace(/\n/g, "<br>");
-
-  // Wrap in paragraph tags if not already wrapped
-  if (!html.startsWith("<h1") && !html.startsWith("<h2") && !html.startsWith("<h3") && !html.startsWith("<ul") && !html.startsWith("<blockquote") && !html.startsWith("<pre") && !html.startsWith("<hr")) {
-    html = "<p>" + html + "</p>";
-  }
-
-  // Clean up empty paragraphs
-  html = html.replace(/<p><\/p>/g, "").replace(/<p><br><\/p>/g, "");
-
-  return html;
-}
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { sanitizeErrorText } from "@shared/feedback";
 import {
@@ -69,12 +28,23 @@ import {
   validateCareerWorkflowPayload,
   validateCvBufferPayload,
   validateLlmRequest,
+  validateOpenOriginalPayload,
   validateOverlaySyncPayload,
+  validatePreserveOriginalPayload,
   validateRollingSummaryRequest,
   validateSessionGeneration,
+  validateStoredOriginalId,
   validateSttRequest,
 } from "@shared/ipcValidation";
 import { extractResumeDocument } from "./documents/extractDocument";
+import {
+  commitOriginalDocument,
+  deleteOriginalDocument,
+  readOriginalDocumentPreviewText,
+  registerOriginalDocumentsUserDataDirResolver,
+  resolveSafeOriginalDocumentPath,
+  stageOriginalDocument,
+} from "./documents/originalDocuments";
 import {
   getCareerProfile,
   registerCareerControlWindowResolver,
@@ -226,6 +196,7 @@ export function registerIpc(): void {
   registerOverlayWindowResolver(getOverlayWindow);
   registerCareerControlWindowResolver(getControlWindow);
   registerCareerUserDataDirResolver(() => app.getPath("userData"));
+  registerOriginalDocumentsUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -677,6 +648,14 @@ export function registerIpc(): void {
       }
       const buffer = readFileSync(filePath);
       const result = await extractResumeDocument({ fileName, buffer });
+      if (result.ok) {
+        const staged = stageOriginalDocument({ fileName: result.fileName, format: result.format, buffer });
+        return {
+          cancelled: false,
+          fileName,
+          result: { ...result, ...staged },
+        };
+      }
       return { cancelled: false, fileName, result };
     } catch (err) {
       return {
@@ -697,11 +676,20 @@ export function registerIpc(): void {
     assertTrustedSender(e, ["control"]);
     try {
       const valid = validateCvBufferPayload(raw);
-      return await extractResumeDocument({
+      const result = await extractResumeDocument({
         fileName: valid.fileName,
         buffer: valid.data,
         mimeType: valid.mimeType,
       });
+      if (result.ok) {
+        const staged = stageOriginalDocument({
+          fileName: result.fileName,
+          format: result.format,
+          buffer: valid.data,
+        });
+        return { ...result, ...staged };
+      }
+      return result;
     } catch (err) {
       const safeName =
         typeof raw === "object" && raw !== null && typeof (raw as { fileName?: unknown }).fileName === "string"
@@ -715,6 +703,121 @@ export function registerIpc(): void {
         message: sanitizeErrorText(err) || "Could not inspect the selected document.",
       };
     }
+  });
+
+  ipcMain.handle(IPC.documentsPreserveOriginal, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    try {
+      const valid = validatePreserveOriginalPayload(raw);
+      const preserved = commitOriginalDocument(valid);
+      return {
+        ok: true,
+        storedFileId: preserved.storedFileId,
+        sha256: preserved.sha256,
+        byteSize: preserved.byteSize,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: sanitizeErrorText(err) || "Could not preserve the original CV file.",
+      };
+    }
+  });
+
+  ipcMain.handle(IPC.documentsOpenOriginal, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    try {
+      const valid = validateOpenOriginalPayload(raw);
+      const safePath = valid.storedFileId
+        ? resolveSafeOriginalDocumentPath(valid.storedFileId)
+        : null;
+
+      if (safePath && valid.openExternally) {
+        const errMsg = await shell.openPath(safePath);
+        if (errMsg) return { ok: false, error: sanitizeErrorText(errMsg) || "Could not open file externally." };
+        return { ok: true };
+      }
+
+      if (safePath && valid.format === "pdf") {
+        const viewer = new BrowserWindow({
+          title: `Original CV — ${valid.fileName}`,
+          width: 920,
+          height: 780,
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            plugins: true,
+          },
+        });
+        viewer.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        viewer.webContents.on("will-navigate", (ev) => {
+          ev.preventDefault();
+        });
+        await viewer.loadFile(safePath);
+        return { ok: true };
+      }
+
+      const textContent =
+        (valid.storedFileId ? readOriginalDocumentPreviewText(valid.storedFileId) : null) ??
+        valid.fallbackExcerpt ??
+        "";
+      if (!textContent.trim()) {
+        return {
+          ok: false,
+          error: "Original document binary is unavailable on disk. Re-import the file to store a permanent read-only copy.",
+        };
+      }
+
+      const notice = !safePath
+        ? "Original binary bytes were not saved for this earlier import. Displaying preserved read-only extracted text."
+        : `Read-only copy of original ${valid.format.toUpperCase()} document (${valid.fileName}).`;
+      const viewerHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(valid.fileName)}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1117; color: #f1f5f9; }
+  header { padding: 12px 20px; border-bottom: 1px solid #2a2f3d; background: #161a24; font-size: 13px; color: #cbd5e1; }
+  main { max-width: 860px; margin: 24px auto; padding: 0 24px 40px; }
+  pre { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; background: #181c28; padding: 20px; border-radius: 10px; border: 1px solid #2a2f3d; }
+</style>
+</head>
+<body>
+  <header><strong>${escapeHtml(valid.fileName)}</strong> &middot; ${escapeHtml(notice)}</header>
+  <main><pre>${escapeHtml(textContent)}</pre></main>
+</body>
+</html>`;
+      const viewer = new BrowserWindow({
+        title: `Original Document — ${valid.fileName}`,
+        width: 860,
+        height: 740,
+        autoHideMenuBar: true,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+        },
+      });
+      viewer.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      await viewer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(viewerHtml)}`);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: sanitizeErrorText(err) || "Could not open original document.",
+      };
+    }
+  });
+
+  ipcMain.handle(IPC.documentsDeleteOriginal, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const storedFileId = validateStoredOriginalId(raw);
+    deleteOriginalDocument(storedFileId);
+    return { ok: true };
   });
 
   // ---- career intelligence (control window ONLY — never exposed to overlay) ----
@@ -824,48 +927,39 @@ export function registerIpc(): void {
         if (isFullHtmlDoc) {
           fullHtml = valid.content;
         } else {
-          // Convert markdown to HTML for PDF rendering if needed
-          let htmlContent = valid.content;
-          if (valid.content.trim().startsWith("#") || valid.content.includes("##")) {
-            htmlContent = markdownToHtml(valid.content);
-          }
-
+          const bodyHtml = exportResumeToAtsBodyHtml(valid.content);
           fullHtml = `
           <!DOCTYPE html>
           <html>
             <head>
               <meta charset="UTF-8">
+              <title>${escapeHtml(valid.suggestedName)}</title>
               <style>
-                @page { margin: 20mm; size: A4; }
-                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11pt; line-height: 1.6; color: #1a1a2e; max-width: 100%; margin: 0 auto; padding: 0; }
-                h1 { font-size: 24pt; font-weight: 700; color: #1a1a2e; margin: 0 0 4pt 0; border-bottom: 2px solid #2563eb; padding-bottom: 4pt; }
-                h2 { font-size: 16pt; font-weight: 600; color: #1a1a2e; margin: 16pt 0 6pt 0; border-bottom: 1px solid #e2e8f0; padding-bottom: 2pt; }
-                h3 { font-size: 13pt; font-weight: 600; color: #334155; margin: 12pt 0 4pt 0; }
-                p { margin: 0 0 8pt 0; text-align: justify; }
-                ul { margin: 0 0 8pt 16pt; padding-left: 16pt; }
-                li { margin: 2pt 0; }
+                :root {
+                  --cv-pdf-bg: #ffffff;
+                  --cv-pdf-ink: #111827;
+                  --cv-pdf-muted: #4b5563;
+                  --cv-pdf-rule: #d1d5db;
+                  --cv-pdf-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
+                @page { margin: 18mm; size: A4; }
+                body { font-family: var(--cv-pdf-font); background: var(--cv-pdf-bg); color: var(--cv-pdf-ink); font-size: 11pt; line-height: 1.5; max-width: 100%; margin: 0; padding: 0; }
+                h1 { font-size: 20pt; font-weight: 700; color: var(--cv-pdf-ink); margin: 0 0 4pt 0; padding-bottom: 4pt; }
+                h2 { font-size: 12pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cv-pdf-ink); margin: 14pt 0 6pt 0; border-bottom: 1px solid var(--cv-pdf-rule); padding-bottom: 2pt; page-break-after: avoid; }
+                h3 { font-size: 11pt; font-weight: 600; color: var(--cv-pdf-ink); margin: 10pt 0 3pt 0; page-break-after: avoid; }
+                p { margin: 0 0 6pt 0; }
+                ul { margin: 0 0 8pt 16pt; padding-left: 14pt; }
+                li { margin: 2pt 0; break-inside: avoid; }
                 strong { font-weight: 600; }
-                em { font-style: italic; }
-                code { font-family: "SF Mono", "Fira Code", monospace; font-size: 0.9em; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
-                pre { background: #0f172a; color: #e2e8f0; padding: 12pt; border-radius: 6pt; overflow-x: auto; font-size: 9pt; }
-                pre code { background: none; padding: 0; font-size: inherit; }
-                blockquote { border-left: 3px solid #2563eb; padding-left: 12pt; margin: 8pt 0; color: #475569; font-style: italic; }
-                hr { border: none; border-top: 1px solid #e2e8f0; margin: 16pt 0; }
-                a { color: #2563eb; text-decoration: none; }
-                a:hover { text-decoration: underline; }
-                .contact-info { font-size: 10pt; color: #475569; margin-bottom: 12pt; }
-                .section { page-break-inside: avoid; }
               </style>
             </head>
-            <body>${htmlContent}</body>
+            <body>${bodyHtml}</body>
           </html>
         `;
         }
 
-        await pdfWindow.loadURL(`data:text/html,${encodeURIComponent(fullHtml)}`);
-
-        // Wait for content to render
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await pdfWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullHtml)}`);
+        await new Promise((resolve) => setTimeout(resolve, 120));
 
         const pdfBuffer = await pdfWindow.webContents.printToPDF({
           pageSize: "A4",

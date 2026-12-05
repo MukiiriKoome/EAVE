@@ -28,6 +28,7 @@ import {
 } from "../shared/career";
 import { IPC } from "../shared/ipc";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
+import { clearOriginalDocuments } from "./documents/originalDocuments";
 import { safeSendToWebContents } from "./safeIpc";
 
 type CareerProfileUnion = CareerProfile | MasterProfile;
@@ -288,6 +289,7 @@ export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileU
 export function resetCareerProfile(): CareerProfileUnion {
   const fresh = createDefaultMasterProfile();
   persistCareerProfile(fresh);
+  clearOriginalDocuments();
   cache = fresh;
   broadcastCareerToControl(fresh);
   return fresh;

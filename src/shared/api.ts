@@ -20,7 +20,11 @@ import type {
 } from "./types";
 import type { CareerProfileUnion } from "./career";
 import type { CareerWorkflowId, ParsedWorkflowOutput } from "./careerWorkflows";
-import type { CvPickAndExtractResponse, DocumentExtractionResult } from "./cvImport";
+import type {
+  CvDocumentFormat,
+  CvPickAndExtractResponse,
+  DocumentExtractionResult,
+} from "./cvImport";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
 
 export interface CareerWorkflowApiRequest {
@@ -116,6 +120,26 @@ export interface KeetApi {
       data: Uint8Array;
       mimeType?: string;
     }) => Promise<DocumentExtractionResult>;
+    preserveOriginal: (req: {
+      stagingId?: string;
+      fileName: string;
+      format: CvDocumentFormat;
+      data?: Uint8Array;
+    }) => Promise<{
+      ok: boolean;
+      storedFileId?: string;
+      sha256?: string;
+      byteSize?: number;
+      error?: string;
+    }>;
+    openOriginal: (req: {
+      storedFileId?: string;
+      fileName: string;
+      format: CvDocumentFormat;
+      fallbackExcerpt?: string;
+      openExternally?: boolean;
+    }) => Promise<{ ok: boolean; error?: string }>;
+    deleteOriginal: (storedFileId: string) => Promise<{ ok: boolean }>;
   };
   career: {
     get: () => Promise<CareerProfileUnion>;

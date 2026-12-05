@@ -560,7 +560,7 @@ export function compareJobOffersLocal(offers: JobOfferInput[]): OfferComparisonR
   };
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -671,14 +671,22 @@ export function exportResumeToAtsHtml(title: string, markdown: string): string {
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; max-width: 780px; margin: 32px auto; padding: 0 24px; line-height: 1.5; font-size: 11pt; }
-  h1 { font-size: 18pt; margin: 0 0 4px; }
-  h2 { font-size: 12pt; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; margin: 18px 0 8px; }
-  h3 { font-size: 11pt; margin: 12px 0 4px; }
-  p { margin: 4px 0; }
+  :root {
+    --cv-export-bg: #ffffff;
+    --cv-export-ink: #111827;
+    --cv-export-muted: #4b5563;
+    --cv-export-rule: #d1d5db;
+    --cv-export-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  @page { margin: 18mm; size: A4; }
+  body { font-family: var(--cv-export-font); background: var(--cv-export-bg); color: var(--cv-export-ink); max-width: 780px; margin: 32px auto; padding: 0 24px; line-height: 1.5; font-size: 11pt; }
+  h1 { font-size: 18pt; margin: 0 0 4px; color: var(--cv-export-ink); }
+  h2 { font-size: 12pt; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--cv-export-rule); padding-bottom: 3px; margin: 18px 0 8px; page-break-after: avoid; color: var(--cv-export-ink); }
+  h3 { font-size: 11pt; margin: 12px 0 4px; page-break-after: avoid; color: var(--cv-export-ink); }
+  p { margin: 4px 0; color: var(--cv-export-ink); }
   ul { margin: 4px 0 8px 18px; padding: 0; }
-  li { margin-bottom: 3px; }
-  @media print { body { margin: 0.5in; } }
+  li { margin-bottom: 3px; break-inside: avoid; }
+  @media print { body { margin: 0; max-width: 100%; padding: 0; } }
 </style>
 </head>
 <body>

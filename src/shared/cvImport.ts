@@ -24,11 +24,51 @@ export type CvExtractionErrorCode =
 export interface CvExtractionWarning {
   code:
     | "scanned-pdf"
+    | "ocr-applied"
     | "truncated-text"
     | "partial-extraction"
     | "secret-stripped"
-    | "profile-truncated";
+    | "profile-truncated"
+    | "quality-needs-review";
   message: string;
+}
+
+export type CvQualityStatus = "ok" | "needs-review" | "poor";
+
+export type CvQualityIssueCode =
+  | "replacement-chars"
+  | "control-chars"
+  | "binary-content"
+  | "garbled-unicode"
+  | "missing-headings"
+  | "duplicate-headings"
+  | "broken-bullets"
+  | "merged-sections"
+  | "malformed-dates"
+  | "duplicate-or-truncated-links"
+  | "content-loss-short"
+  | "scanned-pdf";
+
+export interface CvQualityIssue {
+  code: CvQualityIssueCode;
+  severity: "warning" | "error";
+  title: string;
+  detail: string;
+}
+
+export interface CvExtractionQualityReport {
+  status: CvQualityStatus;
+  issues: CvQualityIssue[];
+  metrics: {
+    charCount: number;
+    byteSize?: number;
+    pageCount?: number;
+    replacementCharCount: number;
+    controlCharCount: number;
+    puaOrMojibakeCount: number;
+    detectedHeadingCount: number;
+    duplicateHeadings: string[];
+  };
 }
 
 export interface DocumentExtractionSuccess {
@@ -39,7 +79,12 @@ export interface DocumentExtractionSuccess {
   charCount: number;
   pageCount?: number;
   isLikelyScanned: boolean;
+  ocrUsed?: boolean;
   warnings: CvExtractionWarning[];
+  qualityReport?: CvExtractionQualityReport;
+  stagingId?: string;
+  sha256?: string;
+  byteSize?: number;
 }
 
 export interface DocumentExtractionFailure {
@@ -956,4 +1001,221 @@ export function applyCvProfileProposal(
   }
 
   return normalizeUserProfile(next);
+}
+
+/**
+ * Inspects extracted CV text & structure for extraction defects, corruption,
+ * truncation, or scanned-document artifacts so poor extractions are flagged for review
+ * rather than promoted into trusted Career records.
+ */
+export function assessCvExtractionQuality(params: {
+  text: string;
+  format: CvDocumentFormat;
+  byteSize?: number;
+  pageCount?: number;
+  isLikelyScanned?: boolean;
+  parsed?: ParsedCvStructure;
+}): CvExtractionQualityReport {
+  const { text, format, byteSize, pageCount, isLikelyScanned = false } = params;
+  const issues: CvQualityIssue[] = [];
+  const raw = text ?? "";
+  const lines = raw.split(/\r?\n/);
+
+  const replacementCharCount = (raw.match(/\uFFFD/g) ?? []).length;
+  if (replacementCharCount > 0) {
+    issues.push({
+      code: "replacement-chars",
+      severity: replacementCharCount >= 5 ? "error" : "warning",
+      title: "Unrecognized characters detected",
+      detail: `Found ${replacementCharCount} replacement character${replacementCharCount === 1 ? "" : "s"} (U+FFFD) from incomplete font or encoding decoding.`,
+    });
+  }
+
+  // eslint-disable-next-line no-control-regex
+  const controlCharCount = (raw.match(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g) ?? []).length;
+  if (controlCharCount > 0) {
+    issues.push({
+      code: "control-chars",
+      severity: controlCharCount >= 5 ? "error" : "warning",
+      title: "Unexpected control characters",
+      detail: `Found ${controlCharCount} raw control character${controlCharCount === 1 ? "" : "s"} in extracted text.`,
+    });
+  }
+
+  const puaCount = (raw.match(/[\uE000-\uF8FF]/g) ?? []).length;
+  const mojibakeMatches = raw.match(/(?:Ã[\x80-\xBF]|â€™|â€“|â€”|â€œ|â€|cid:\d+)/g) ?? [];
+  const puaOrMojibakeCount = puaCount + mojibakeMatches.length;
+  if (puaOrMojibakeCount > 0) {
+    issues.push({
+      code: "garbled-unicode",
+      severity: puaOrMojibakeCount >= 8 ? "error" : "warning",
+      title: "Garbled Unicode or custom font glyphs",
+      detail: `Detected ${puaOrMojibakeCount} garbled glyph or encoding sequence${puaOrMojibakeCount === 1 ? "" : "s"}.`,
+    });
+  }
+
+  const nonWhitespace = raw.replace(/\s+/g, "");
+  const symbolHeavy = nonWhitespace.replace(/[a-zA-Z0-9À-ÿ.,;:!?@#$%&*()[\]{}<>/\\|_+="'`~-]/g, "");
+  const looksBinary =
+    /(?:\bendobj\b|\bendstream\b|\/FlateDecode|\bxref\b|\bstartxref\b|PK\u0003\u0004)/.test(raw) ||
+    (nonWhitespace.length >= 20 && symbolHeavy.length / nonWhitespace.length > 0.28);
+  if (looksBinary) {
+    issues.push({
+      code: "binary-content",
+      severity: "error",
+      title: "Binary or raw container syntax leaked into text",
+      detail: "Extracted output looks like raw binary/PDF stream syntax rather than clean resume prose.",
+    });
+  }
+
+  if (isLikelyScanned) {
+    issues.push({
+      code: "scanned-pdf",
+      severity: "error",
+      title: "PDF appears scanned or image-only",
+      detail: "Very little selectable text was recovered from the PDF pages.",
+    });
+  }
+
+  const compactLen = nonWhitespace.length;
+  const expectedMinPerPage = pageCount && pageCount > 1 ? pageCount * 100 : 80;
+  const implausiblyShortForBytes =
+    format === "pdf" && byteSize !== undefined && byteSize >= 30_000 && compactLen < 220;
+  if (
+    !isLikelyScanned &&
+    (compactLen < 60 || (pageCount && pageCount >= 2 && compactLen < expectedMinPerPage) || implausiblyShortForBytes)
+  ) {
+    issues.push({
+      code: "content-loss-short",
+      severity: compactLen < 60 || implausiblyShortForBytes ? "error" : "warning",
+      title: "Extraction looks incomplete relative to file size",
+      detail: `Recovered ${compactLen.toLocaleString()} non-space characters${pageCount ? ` across ${pageCount} page${pageCount === 1 ? "" : "s"}` : ""}${byteSize ? ` (${Math.max(1, Math.round(byteSize / 1024))} KB file)` : ""}.`,
+    });
+  }
+
+  // Heading counts & duplicate headings
+  const headingCounts = new Map<string, number>();
+  let detectedHeadingCount = 0;
+  for (const line of lines) {
+    const section = classifyHeading(line);
+    if (section) {
+      detectedHeadingCount += 1;
+      headingCounts.set(section, (headingCounts.get(section) ?? 0) + 1);
+    }
+  }
+  const duplicateHeadings = Array.from(headingCounts.entries())
+    .filter(([, count]) => count > 1)
+    .map(([name]) => name);
+
+  if (compactLen > 140 && detectedHeadingCount === 0) {
+    issues.push({
+      code: "missing-headings",
+      severity: "warning",
+      title: "No standard resume headings recognized",
+      detail: "Sections such as Summary, Experience, Skills, or Education were not clearly detected.",
+    });
+  }
+  if (duplicateHeadings.length > 0) {
+    issues.push({
+      code: "duplicate-headings",
+      severity: "warning",
+      title: "Duplicate section headings detected",
+      detail: `Repeated section heading${duplicateHeadings.length === 1 ? "" : "s"}: ${duplicateHeadings.join(", ")}. Check for multi-column interleaved extraction.`,
+    });
+  }
+
+  // Broken bullets (empty bullet lines, PUA bullet chars like \uF0B7, inline crushed bullets)
+  const brokenBulletLines = lines.filter((line) => {
+    const trimmed = line.trim();
+    if (/^(?:[-*•▪◦‣–—]|\uF0B7)$/.test(trimmed)) return true;
+    const inlineBullets = trimmed.match(/(?:•|▪|\uF0B7)/g) ?? [];
+    return inlineBullets.length >= 4 && trimmed.length > 120;
+  });
+  if (brokenBulletLines.length > 0) {
+    issues.push({
+      code: "broken-bullets",
+      severity: "warning",
+      title: "Broken or collapsed bullet formatting",
+      detail: `Detected ${brokenBulletLines.length} line${brokenBulletLines.length === 1 ? "" : "s"} with empty or fused bullet markers.`,
+    });
+  }
+
+  // Suspiciously merged multi-column / multi-section lines
+  const mergedSectionLines = lines.filter((line) => {
+    const trimmed = line.trim();
+    if (trimmed.length < 180) return false;
+    const dateMatches = trimmed.match(new RegExp(DATE_RANGE_REGEX.source, "gi")) ?? [];
+    const embeddedHeadings =
+      trimmed.match(/\b(?:WORK EXPERIENCE|PROFESSIONAL SUMMARY|TECHNICAL SKILLS|EDUCATION|CERTIFICATIONS)\b/gi) ??
+      [];
+    return dateMatches.length >= 2 || embeddedHeadings.length >= 2;
+  });
+  if (mergedSectionLines.length > 0) {
+    issues.push({
+      code: "merged-sections",
+      severity: "warning",
+      title: "Multiple columns or sections merged onto one line",
+      detail: `Found ${mergedSectionLines.length} dense line${mergedSectionLines.length === 1 ? "" : "s"} where separate sections or dates may have collapsed together.`,
+    });
+  }
+
+  // Malformed dates
+  const malformedDateMatches = raw.match(
+    /(?:\b(?:19|20)\d{2}\s*[-–—]\s*(?=$|\n|\r)|\b(?:19|20)\s+\d{2}\b|\b\d{3}\s*[-–—]\s*(?:19|20)\d{2}\b)/gm,
+  );
+  if (malformedDateMatches && malformedDateMatches.length > 0) {
+    issues.push({
+      code: "malformed-dates",
+      severity: "warning",
+      title: "Potentially truncated or malformed dates",
+      detail: `Detected ${malformedDateMatches.length} incomplete or split date expression${malformedDateMatches.length === 1 ? "" : "s"}.`,
+    });
+  }
+
+  // Duplicate or truncated contact links
+  const rawUrls = raw.match(/https?:\/\/[^\s<>()]+|(?:linkedin\.com\/in|github\.com)\/[^\s<>()]*/gi) ?? [];
+  const truncatedLinks = rawUrls.filter(
+    (u) =>
+      /^(?:https?:\/\/|linkedin\.com\/in\/|github\.com\/)$/i.test(u) ||
+      /(?:\.\.\.|…|-)$/.test(u),
+  );
+  const urlFreq = new Map<string, number>();
+  for (const u of rawUrls) {
+    const key = u.toLowerCase().replace(/[.,;:]+$/, "");
+    urlFreq.set(key, (urlFreq.get(key) ?? 0) + 1);
+  }
+  const hasDuplicateLinks = Array.from(urlFreq.values()).some((count) => count > 1);
+  if (truncatedLinks.length > 0 || hasDuplicateLinks) {
+    issues.push({
+      code: "duplicate-or-truncated-links",
+      severity: truncatedLinks.length > 0 ? "warning" : "warning",
+      title: truncatedLinks.length > 0 ? "Truncated contact links detected" : "Duplicate contact links detected",
+      detail:
+        truncatedLinks.length > 0
+          ? `Found link${truncatedLinks.length === 1 ? "" : "s"} that may have wrapped or cut off (${truncatedLinks[0]}).`
+          : "One or more contact URLs appear multiple times (common in repeated page headers/footers).",
+    });
+  }
+
+  const hasError = issues.some((i) => i.severity === "error");
+  const status: CvQualityStatus = hasError
+    ? "poor"
+    : issues.length > 0
+      ? "needs-review"
+      : "ok";
+
+  return {
+    status,
+    issues,
+    metrics: {
+      charCount: raw.length,
+      ...(byteSize !== undefined ? { byteSize } : {}),
+      ...(pageCount !== undefined ? { pageCount } : {}),
+      replacementCharCount,
+      controlCharCount,
+      puaOrMojibakeCount,
+      detectedHeadingCount,
+      duplicateHeadings,
+    },
+  };
 }

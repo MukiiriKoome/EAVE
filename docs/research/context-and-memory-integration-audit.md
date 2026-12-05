@@ -647,5 +647,16 @@ Phase 7 systematically audited and hardened Phases 1–6 across the renderer, pr
 - **UI/UX integration fixes:** Restored missing accent/shadow CSS tokens (`--accent-hover`, `--accent-fg`, `--accent-tint`, `--accent-text`, `--shadow-{popover,dialog,toast,overlay}`) in `src/renderer/src/index.css` + `tailwind.config.cjs`, stabilized `Dialog` input focus on re-renders, fixed `Switch` `<button role="switch">` label duplication & disabled behavior, restored `Toast` `pointer-events-auto`, and fixed `Combobox`/`Disclosure` interaction edge cases.
 - **Verification:** `npm run typecheck`, `npm run lint`, `npm test` (**59 / 59 passed**, adding 4 multi-layer Phase 7 integration suites), `npm run build`, and `git diff --check` all exited `0`, plus an isolated Ubuntu GNOME Wayland Electron boot and live UI interaction check against `out/renderer/{control,overlay}.html`. Interactive multi-turn live-provider and audio-hardware testing remains manual per Section 6 of the Phase 7 report.
 
+---
+
+## 21. CV Studio & T3 Live Career Context Lineage Summary
+
+Following the approved Career Workspace & CV Studio implementation (see [career-workspace-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/career-workspace-implementation-report.md)):
+
+- **SessionContext CV Lineage (`src/shared/types.ts`, `src/shared/profile.ts`, `src/shared/ipcValidation.ts`):** Extended ephemeral `SessionContext` additively with bounded optional `sourceCvVersionId`, `sourceCvName`, and `sourcePrepId` fields. These fields are validated in `validateLlmRequest` (`ipcValidation.ts`), displayed as a subtle active `CV:` badge inside Control's `LivePanel.tsx`, and cleared automatically with session resets (`useStore.syncSession`).
+- **CV-Version-Aware Live Injection (`src/shared/careerContext.ts`, `src/main/llm/prompt.ts`, `src/main/llm/index.ts`, `src/shared/diagnostics.ts`):** When Career Memory injection is enabled and permitted for the active conversation mode (`lecture` remains excluded by default), `selectCareerContextBlocks` resolves `sessionContext.sourceCvVersionId` against active non-archived CV drafts in `MasterProfile.cvDrafts` (or v1 `resumeVersions`), uses that draft's target role/company for relevance ranking, injects a bounded excerpt of the selected approved CV version under anti-override system rules, and records content-free `sourceCvVersionId` on `RequestMetricRecord` diagnostics while preserving all Tier 1 `budgetConversation` protections for rolling summaries and reserved output tokens.
+- **Interview Prep Snapshot Stability (`src/renderer/src/career/InterviewPrepWorkspace.tsx`, `src/shared/career.ts`):** Interview preparation sessions capture an immutable `sourceCvSnapshot` + `sourceCvVersionId` on generation and in saved `interview-prep` materials so subsequent edits to the Master CV or tailored versions do not silently mutate active or archived prep sessions.
+- **Overlay & Privacy Invariant Preserved:** `OverlaySyncPayload` (`src/shared/ipc.ts`) and `stripProfileForOverlay` (`src/shared/profile.ts`) continue to strip/exclude all `careerProfile`, `cvDrafts`, and `SessionContext` CV text from the separate transparent overlay renderer.
+
 
 

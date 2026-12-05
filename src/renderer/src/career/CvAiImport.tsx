@@ -423,10 +423,53 @@ export function CvAiImport({
       hasChanges = true;
     }
 
-    if (hasChanges) {
+    if (hasChanges || extraction) {
+      if (extraction) {
+        let preservedMeta: {
+          storedFileId?: string;
+          sha256?: string;
+          byteSize?: number;
+          binaryPreserved?: boolean;
+        } = {};
+        if (extraction.stagingId) {
+          try {
+            const preserved = await window.keet.documents.preserveOriginal({
+              stagingId: extraction.stagingId,
+              fileName: extraction.fileName,
+              format: extraction.format,
+            });
+            if (preserved.ok && preserved.storedFileId) {
+              preservedMeta = {
+                storedFileId: preserved.storedFileId,
+                sha256: preserved.sha256,
+                byteSize: preserved.byteSize,
+                binaryPreserved: true,
+              };
+            }
+          } catch {
+            // Preserve extracted text even if binary original could not be copied.
+          }
+        }
+        const docRecord = {
+          id: createCareerId("doc"),
+          fileName: extraction.fileName,
+          format: extraction.format,
+          importedAt: now,
+          charCount: extraction.charCount,
+          excerpt: extraction.text.slice(0, 24_000),
+          ...preservedMeta,
+        };
+        updatedCareer.sourceDocuments = [
+          docRecord,
+          ...updatedCareer.sourceDocuments.filter(
+            (d) =>
+              !(d.fileName === docRecord.fileName && d.sha256 && d.sha256 === docRecord.sha256),
+          ),
+        ].slice(0, 15);
+      }
       updatedCareer.updatedAt = now;
       await onSaveCareer(updatedCareer, `Imported CV data from ${extraction?.fileName || "file"}`);
-      feedback.toast("CV data imported successfully. Review AI-suggested entries in Career Profile.", { tone: "success" });
+      feedback.toast("CV data imported as AI-suggested entries. Review and approve them in Career Memory.", { tone: "success" });
       onClose();
     } else {
       feedback.toast("No changes to apply.", { tone: "info" });
@@ -645,8 +688,14 @@ export function CvAiImport({
       )}
 
       {!aiLoading && !parsedData && aiResult && (
-        <Card variant="borderless" className="p-4">
-          <Notice tone="warning" compact message="The AI returned a response that couldn't be parsed as structured data. Raw output shown below." />
+        <Card variant="borderless" className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Notice tone="warning" compact message="The AI returned a response that couldn't be parsed as structured JSON. Retry AI extraction or review the raw output below." />
+            <Button variant="secondary" size="sm" onClick={() => void runAiExtraction(false)} loading={aiLoading}>
+              <RefreshCw size={13} strokeWidth={ICON_STROKE} />
+              <span>Retry AI Extraction</span>
+            </Button>
+          </div>
           <Textarea
             label="Raw AI Output"
             rows={15}

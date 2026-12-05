@@ -31,7 +31,7 @@ export const PROFILE_FIELD_LABELS: Record<ProfileFieldKey, string> = {
   skills: "Skills & expertise",
   ongoingContext: "Ongoing context",
   communicationStyle: "Communication style",
-  notes: "Profile notes",
+  notes: "Personal non-career notes",
 };
 
 /**
@@ -39,12 +39,12 @@ export const PROFILE_FIELD_LABELS: Record<ProfileFieldKey, string> = {
  * fields permitted to be sent to the AI model and advertised in Settings.
  */
 export const MODE_ALLOWED_CONTEXT_FIELDS: Record<PersonaId, readonly ContextFieldKey[]> = {
-  interview: ["role", "resume", "jobDescription", "extraContext"],
-  meeting: ["role", "extraContext"],
-  sales: ["role", "extraContext"],
-  coding: ["role", "resume", "jobDescription"],
+  interview: ["jobDescription", "extraContext"],
+  meeting: ["extraContext"],
+  sales: ["extraContext"],
+  coding: ["jobDescription"],
   lecture: ["extraContext"],
-  custom: ["role", "resume", "jobDescription", "extraContext"],
+  custom: ["jobDescription", "extraContext"],
 };
 
 /** Returns the ordered list of context fields allowed for a conversation mode. */
@@ -80,16 +80,17 @@ export function selectContextForMode(
 }
 
 /**
- * Maps each conversation mode to the persistent profile fields relevant to that mode.
- * Lecture mode excludes career/work history while keeping style & general learning notes.
+ * Maps each conversation mode to non-career Settings profile preferences
+ * (`communicationStyle`, `notes`). Professional identity, skills, and work history
+ * are governed exclusively by Career Memory (`careerProfile.contextSettings.allowedModes`).
  */
 export const MODE_ALLOWED_PROFILE_FIELDS: Record<PersonaId, readonly ProfileFieldKey[]> = {
-  interview: ["role", "background", "skills", "ongoingContext", "communicationStyle", "notes"],
-  meeting: ["role", "ongoingContext", "communicationStyle", "notes"],
-  sales: ["role", "ongoingContext", "communicationStyle", "notes"],
-  coding: ["role", "background", "skills", "communicationStyle", "notes"],
+  interview: ["communicationStyle", "notes"],
+  meeting: ["communicationStyle", "notes"],
+  sales: ["communicationStyle", "notes"],
+  coding: ["communicationStyle", "notes"],
   lecture: ["communicationStyle", "notes"],
-  custom: ["role", "background", "skills", "ongoingContext", "communicationStyle", "notes"],
+  custom: ["communicationStyle", "notes"],
 };
 
 /** Returns the ordered list of persistent profile fields permitted for a conversation mode. */

@@ -70,6 +70,7 @@ export function CreateVersionPanel({
   if (!isOpen) return null;
 
   const cvDrafts = isMasterProfile(career) ? career.cvDrafts : undefined;
+  const masterDraft = cvDrafts?.find((v) => v.kind === "master" && v.status !== "archived");
 
   const handleCreateTailored = async () => {
     if (!jdText.trim() || !masterMd.trim()) return;
@@ -82,18 +83,27 @@ export function CreateVersionPanel({
     });
     if (result?.ok) {
       const versionName = targetCompany.trim()
-        ? `${targetRole} — ${targetCompany.trim()}`
-        : `Tailored: ${targetRole}`;
-      const nextVersion = createResumeVersion({
-        name: versionName,
-        kind: "tailored",
-        targetRole,
-        company: targetCompany.trim(),
-        jobAnalysisId: career.jobAnalyses[0]?.id,
-        status: "draft",
-        contentMarkdown: result.output.markdown,
-        note: `Tailored from verified Career records for ${targetRole}`,
-      });
+        ? `${targetRole || "Tailored"} — ${targetCompany.trim()}`
+        : `Tailored: ${targetRole || "Role"}`;
+      const now = Date.now();
+      const nextVersion = createResumeVersion(
+        {
+          name: versionName,
+          kind: "tailored",
+          targetRole,
+          company: targetCompany.trim(),
+          jobAnalysisId: career.jobAnalyses[0]?.id,
+          sourceVersionId: masterDraft?.id ?? "master",
+          sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
+          jobDescription: jdText.trim(),
+          targetCountryOrMarket: targetCountry.trim(),
+          status: "draft",
+          contentMarkdown: result.output.markdown,
+          note: `Tailored from verified Career records for ${targetRole || "target role"}`,
+        },
+        now,
+      );
+      nextVersion.lastSyncedFromMasterAt = now;
       await onSaveCareer(
         { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
         `Created tailored version "${nextVersion.name}"`,
@@ -118,16 +128,24 @@ export function CreateVersionPanel({
         creative: "Creative",
         "career-changer": "Career Pivot",
       };
-      const nextVersion = createResumeVersion({
-        name: `${specialtyLabels[specialty]}: ${targetRole || "General"}`,
-        kind: "specialized",
-        specialty,
-        targetRole,
-        company: targetCompany.trim(),
-        status: "draft",
-        contentMarkdown: result.output.markdown,
-        note: `${specialtyLabels[specialty]} track version from Master CV`,
-      });
+      const now = Date.now();
+      const nextVersion = createResumeVersion(
+        {
+          name: `${specialtyLabels[specialty]}: ${targetRole || "General"}`,
+          kind: "specialized",
+          specialty,
+          targetRole,
+          company: targetCompany.trim(),
+          sourceVersionId: masterDraft?.id ?? "master",
+          sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
+          targetCountryOrMarket: targetCountry.trim(),
+          status: "draft",
+          contentMarkdown: result.output.markdown,
+          note: `${specialtyLabels[specialty]} track version from Master CV`,
+        },
+        now,
+      );
+      nextVersion.lastSyncedFromMasterAt = now;
       await onSaveCareer(
         { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
         `Created ${specialtyLabels[specialty]} version`,

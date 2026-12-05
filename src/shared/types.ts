@@ -63,6 +63,12 @@ export interface UserProfile {
 export interface SessionContext {
   focus: string;
   instructions: string;
+  /** Optional approved source CV draft ID (`"master"` or draft ID) informing the live session. */
+  sourceCvVersionId?: string;
+  /** Display title of the source CV version (never exported to the floating overlay). */
+  sourceCvName?: string;
+  /** Optional Interview Prep pack ID linked to this live session. */
+  sourcePrepId?: string;
 }
 
 export type ThemeMode = "dark" | "light" | "system";
@@ -367,6 +373,7 @@ export interface RequestMetricRecord {
   careerIncluded?: boolean;
   estimatedCareerTokens?: number | null;
   careerReducedOrOmitted?: boolean;
+  sourceCvVersionId?: string;
   summaryPresent?: boolean;
   summaryIncluded?: boolean;
   summaryCoveredTurns?: number;

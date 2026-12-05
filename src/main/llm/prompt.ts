@@ -152,6 +152,7 @@ export interface BuiltConversationSegments {
   };
   preserveTrailingRefinementTurns: boolean;
   preserveOpeningTurn: boolean;
+  resolvedSourceCvVersionId?: string;
 }
 
 /**
@@ -294,7 +295,11 @@ export function buildConversationWithSegments(
       .join(" "),
     sessionContext: sessionCtx,
   });
+  let resolvedSourceCvVersionId: string | undefined;
   for (const cb of careerBlocks) {
+    if (cb.sourceCvVersionId && !resolvedSourceCvVersionId) {
+      resolvedSourceCvVersionId = cb.sourceCvVersionId;
+    }
     if (!seenNormalized.has(normalizeDedupKey(cb.content))) {
       seenNormalized.add(normalizeDedupKey(cb.content));
       contextBlocks.push({
@@ -415,6 +420,7 @@ export function buildConversationWithSegments(
     },
     preserveTrailingRefinementTurns: isRefinement && Boolean(prevAnswer),
     preserveOpeningTurn: selectedHistory.preservedOpeningAnchor,
+    ...(resolvedSourceCvVersionId ? { resolvedSourceCvVersionId } : {}),
   };
 }
 

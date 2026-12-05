@@ -574,11 +574,22 @@ export function ControlApp(): JSX.Element {
     [openSettings, triggerAnswer],
   );
 
-  const loadIntoSessionContext = useCallback((focus: string, instructions: string): void => {
+  const loadIntoSessionContext = useCallback((
+    focus: string,
+    instructions: string,
+    lineage?: { sourceCvVersionId?: string; sourceCvName?: string; sourcePrepId?: string },
+  ): void => {
+    const patch = {
+      focus,
+      instructions,
+      sourceCvVersionId: lineage?.sourceCvVersionId ?? "",
+      sourceCvName: lineage?.sourceCvName ?? "",
+      sourcePrepId: lineage?.sourcePrepId ?? "",
+    };
     if (pipelineRef.current) {
-      pipelineRef.current.setSessionContext({ focus, instructions });
+      pipelineRef.current.setSessionContext(patch);
     } else {
-      useStore.getState().setSessionContext({ focus, instructions });
+      useStore.getState().setSessionContext(patch);
     }
   }, []);
 

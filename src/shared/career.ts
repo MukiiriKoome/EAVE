@@ -142,6 +142,12 @@ export interface CareerSourceDocument {
   importedAt: number;
   charCount: number;
   excerpt: string;
+  storedFileId?: string;
+  byteSize?: number;
+  sha256?: string;
+  binaryPreserved?: boolean;
+  extractionStatus?: "ok" | "needs-review" | "poor";
+  qualityIssues?: string[];
 }
 
 export type ResumeVersionKind = "master" | "tailored" | "specialized";
@@ -174,6 +180,11 @@ export interface ResumeVersion {
   targetRole: string;
   company: string;
   jobAnalysisId?: string;
+  sourceVersionId?: string;
+  sourceVersionUpdatedAt?: number;
+  jobDescription?: string;
+  targetCountryOrMarket?: string;
+  lastSyncedFromMasterAt?: number;
   status: ResumeVersionStatus;
   contentMarkdown: string;
   createdAt: number;
@@ -220,6 +231,12 @@ export interface ApplicationMaterialRecord {
   countryOrMarket: string;
   contentMarkdown: string;
   workflowId: string;
+  sourceCvVersionId?: string;
+  sourceCvName?: string;
+  sourceCvKind?: ResumeVersionKind;
+  sourceCvUpdatedAt?: number;
+  sourceCvSnapshot?: string;
+  jobDescriptionSnapshot?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -373,6 +390,11 @@ export interface MasterCVDraft {
   targetRole: string;
   company: string;
   jobAnalysisId?: string;
+  sourceVersionId?: string;
+  sourceVersionUpdatedAt?: number;
+  jobDescription?: string;
+  targetCountryOrMarket?: string;
+  lastSyncedFromMasterAt?: number;
   status: "draft" | "ready" | "applied" | "interviewing" | "archived";
   contentMarkdown: string;
   createdAt: number;
@@ -415,6 +437,12 @@ export interface MasterApplicationMaterial {
   countryOrMarket: string;
   contentMarkdown: string;
   workflowId: string;
+  sourceCvVersionId?: string;
+  sourceCvName?: string;
+  sourceCvKind?: ResumeVersionKind;
+  sourceCvUpdatedAt?: number;
+  sourceCvSnapshot?: string;
+  jobDescriptionSnapshot?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -426,6 +454,24 @@ export interface MasterSourceDocument {
   importedAt: number;
   charCount: number;
   excerpt: string;
+  storedFileId?: string;
+  byteSize?: number;
+  sha256?: string;
+  binaryPreserved?: boolean;
+  extractionStatus?: "ok" | "needs-review" | "poor";
+  qualityIssues?: string[];
+}
+
+export interface LegacySettingsMigrationRecord {
+  lastRunAt: number;
+  sourceDigest: string;
+  migratedCount: number;
+  reviewCount: number;
+  skippedCount: number;
+  warnings: string[];
+  migratedFields: string[];
+  skippedFields: string[];
+  reviewFields: string[];
 }
 
 export interface MasterProfile {
@@ -446,6 +492,7 @@ export interface MasterProfile {
   materials: MasterApplicationMaterial[];
   sourceDocuments: MasterSourceDocument[];
   pendingSuggestions?: CareerMemorySuggestion[];
+  legacySettingsMigration?: LegacySettingsMigrationRecord;
   contextSettings: CareerContextSettings;
 }
 
@@ -874,6 +921,11 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     targetRole: v.targetRole,
     company: v.company,
     jobAnalysisId: v.jobAnalysisId,
+    sourceVersionId: v.sourceVersionId,
+    sourceVersionUpdatedAt: v.sourceVersionUpdatedAt,
+    jobDescription: v.jobDescription,
+    targetCountryOrMarket: v.targetCountryOrMarket,
+    lastSyncedFromMasterAt: v.lastSyncedFromMasterAt,
     status: v.status,
     contentMarkdown: v.contentMarkdown,
     createdAt: v.createdAt,
@@ -918,6 +970,12 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     countryOrMarket: m.countryOrMarket,
     contentMarkdown: m.contentMarkdown,
     workflowId: m.workflowId,
+    sourceCvVersionId: m.sourceCvVersionId,
+    sourceCvName: m.sourceCvName,
+    sourceCvKind: m.sourceCvKind,
+    sourceCvUpdatedAt: m.sourceCvUpdatedAt,
+    sourceCvSnapshot: m.sourceCvSnapshot,
+    jobDescriptionSnapshot: m.jobDescriptionSnapshot,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
   }));
@@ -930,6 +988,10 @@ export function migrateCareerProfileToMaster(legacy: CareerProfile): MasterProfi
     importedAt: d.importedAt,
     charCount: d.charCount,
     excerpt: d.excerpt,
+    storedFileId: d.storedFileId,
+    byteSize: d.byteSize,
+    sha256: d.sha256,
+    binaryPreserved: d.binaryPreserved,
   }));
 
   // Build MasterProfile
@@ -977,6 +1039,7 @@ export const MASTER_ALLOWED_TOP_KEYS = new Set<string>([
   "identity",
   "contextSettings",
   "pendingSuggestions",
+  "legacySettingsMigration",
   ...MASTER_ARRAY_KEYS,
 ]);
 
@@ -1018,6 +1081,12 @@ export function validateMasterProfile(profile: unknown): profile is MasterProfil
     return false;
   }
   if (profile.pendingSuggestions !== undefined && !Array.isArray(profile.pendingSuggestions)) {
+    return false;
+  }
+  if (
+    profile.legacySettingsMigration !== undefined &&
+    !isPlainRecord(profile.legacySettingsMigration)
+  ) {
     return false;
   }
 
@@ -1621,6 +1690,18 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
       importedAt: num(d.importedAt, now),
       charCount: num(d.charCount, 0),
       excerpt: str(d.excerpt, 24_000),
+      ...(str(d.storedFileId, 160) ? { storedFileId: str(d.storedFileId, 160) } : {}),
+      ...(typeof d.byteSize === "number" && Number.isFinite(d.byteSize) && d.byteSize >= 0
+        ? { byteSize: Math.trunc(d.byteSize) }
+        : {}),
+      ...(str(d.sha256, 128) ? { sha256: str(d.sha256, 128) } : {}),
+      ...(typeof d.binaryPreserved === "boolean" ? { binaryPreserved: d.binaryPreserved } : {}),
+      ...(d.extractionStatus === "ok" || d.extractionStatus === "needs-review" || d.extractionStatus === "poor"
+        ? { extractionStatus: d.extractionStatus }
+        : {}),
+      ...(Array.isArray(d.qualityIssues)
+        ? { qualityIssues: strList(d.qualityIssues, 12, 240) }
+        : {}),
     }));
 
   const resumeVersions: ResumeVersion[] = (
@@ -1645,6 +1726,17 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
       targetRole: str(v.targetRole, 180),
       company: str(v.company, 160),
       jobAnalysisId: str(v.jobAnalysisId, 64) || undefined,
+      sourceVersionId: str(v.sourceVersionId, 64) || undefined,
+      sourceVersionUpdatedAt:
+        typeof v.sourceVersionUpdatedAt === "number" && Number.isFinite(v.sourceVersionUpdatedAt)
+          ? v.sourceVersionUpdatedAt
+          : undefined,
+      jobDescription: str(v.jobDescription, 30_000) || undefined,
+      targetCountryOrMarket: str(v.targetCountryOrMarket, 120) || undefined,
+      lastSyncedFromMasterAt:
+        typeof v.lastSyncedFromMasterAt === "number" && Number.isFinite(v.lastSyncedFromMasterAt)
+          ? v.lastSyncedFromMasterAt
+          : undefined,
       status: (v.status === "ready" ||
       v.status === "applied" ||
       v.status === "interviewing" ||
@@ -1714,6 +1806,20 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
       countryOrMarket: str(m.countryOrMarket, 120),
       contentMarkdown: str(m.contentMarkdown, 40_000),
       workflowId: str(m.workflowId, 80),
+      ...(str(m.sourceCvVersionId, 80) ? { sourceCvVersionId: str(m.sourceCvVersionId, 80) } : {}),
+      ...(str(m.sourceCvName, 140) ? { sourceCvName: str(m.sourceCvName, 140) } : {}),
+      ...(m.sourceCvKind === "master" || m.sourceCvKind === "tailored" || m.sourceCvKind === "specialized"
+        ? { sourceCvKind: m.sourceCvKind }
+        : {}),
+      ...(typeof m.sourceCvUpdatedAt === "number" && Number.isFinite(m.sourceCvUpdatedAt)
+        ? { sourceCvUpdatedAt: m.sourceCvUpdatedAt }
+        : {}),
+      ...(str(m.sourceCvSnapshot, 60_000)
+        ? { sourceCvSnapshot: str(m.sourceCvSnapshot, 60_000) }
+        : {}),
+      ...(str(m.jobDescriptionSnapshot, 30_000)
+        ? { jobDescriptionSnapshot: str(m.jobDescriptionSnapshot, 30_000) }
+        : {}),
       createdAt: num(m.createdAt, now),
       updatedAt: num(m.updatedAt, now),
     }));
@@ -1962,6 +2068,17 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       targetRole: str(v.targetRole, 180),
       company: str(v.company, 160),
       jobAnalysisId: str(v.jobAnalysisId, 64) || undefined,
+      ...(str(v.sourceVersionId, 64) ? { sourceVersionId: str(v.sourceVersionId, 64) } : {}),
+      ...(typeof v.sourceVersionUpdatedAt === "number" && Number.isFinite(v.sourceVersionUpdatedAt)
+        ? { sourceVersionUpdatedAt: v.sourceVersionUpdatedAt }
+        : {}),
+      ...(str(v.jobDescription, 30_000) ? { jobDescription: str(v.jobDescription, 30_000) } : {}),
+      ...(str(v.targetCountryOrMarket, 120)
+        ? { targetCountryOrMarket: str(v.targetCountryOrMarket, 120) }
+        : {}),
+      ...(typeof v.lastSyncedFromMasterAt === "number" && Number.isFinite(v.lastSyncedFromMasterAt)
+        ? { lastSyncedFromMasterAt: v.lastSyncedFromMasterAt }
+        : {}),
       status: (v.status === "ready" ||
       v.status === "applied" ||
       v.status === "interviewing" ||
@@ -2031,6 +2148,20 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       countryOrMarket: str(m.countryOrMarket, 120),
       contentMarkdown: str(m.contentMarkdown, 40_000),
       workflowId: str(m.workflowId, 80),
+      ...(str(m.sourceCvVersionId, 80) ? { sourceCvVersionId: str(m.sourceCvVersionId, 80) } : {}),
+      ...(str(m.sourceCvName, 140) ? { sourceCvName: str(m.sourceCvName, 140) } : {}),
+      ...(m.sourceCvKind === "master" || m.sourceCvKind === "tailored" || m.sourceCvKind === "specialized"
+        ? { sourceCvKind: m.sourceCvKind }
+        : {}),
+      ...(typeof m.sourceCvUpdatedAt === "number" && Number.isFinite(m.sourceCvUpdatedAt)
+        ? { sourceCvUpdatedAt: m.sourceCvUpdatedAt }
+        : {}),
+      ...(str(m.sourceCvSnapshot, 60_000)
+        ? { sourceCvSnapshot: str(m.sourceCvSnapshot, 60_000) }
+        : {}),
+      ...(str(m.jobDescriptionSnapshot, 30_000)
+        ? { jobDescriptionSnapshot: str(m.jobDescriptionSnapshot, 30_000) }
+        : {}),
       createdAt: num(m.createdAt, now),
       updatedAt: num(m.updatedAt, now),
     }));
@@ -2047,6 +2178,18 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       importedAt: num(d.importedAt, now),
       charCount: num(d.charCount, 0),
       excerpt: str(d.excerpt, 24_000),
+      ...(str(d.storedFileId, 160) ? { storedFileId: str(d.storedFileId, 160) } : {}),
+      ...(typeof d.byteSize === "number" && Number.isFinite(d.byteSize) && d.byteSize >= 0
+        ? { byteSize: Math.trunc(d.byteSize) }
+        : {}),
+      ...(str(d.sha256, 128) ? { sha256: str(d.sha256, 128) } : {}),
+      ...(typeof d.binaryPreserved === "boolean" ? { binaryPreserved: d.binaryPreserved } : {}),
+      ...(d.extractionStatus === "ok" || d.extractionStatus === "needs-review" || d.extractionStatus === "poor"
+        ? { extractionStatus: d.extractionStatus }
+        : {}),
+      ...(Array.isArray(d.qualityIssues)
+        ? { qualityIssues: strList(d.qualityIssues, 12, 240) }
+        : {}),
     }));
 
   const csRaw = isPlainRecord(input.contextSettings) ? input.contextSettings : {};
@@ -2075,6 +2218,21 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
         : defaults.allowExternalAiProcessing,
   };
 
+  const rawMig = isPlainRecord(input.legacySettingsMigration) ? input.legacySettingsMigration : null;
+  const legacySettingsMigration: LegacySettingsMigrationRecord | undefined = rawMig
+    ? {
+        lastRunAt: num(rawMig.lastRunAt, now),
+        sourceDigest: str(rawMig.sourceDigest, 120),
+        migratedCount: Math.max(0, Math.round(num(rawMig.migratedCount, 0))),
+        reviewCount: Math.max(0, Math.round(num(rawMig.reviewCount, 0))),
+        skippedCount: Math.max(0, Math.round(num(rawMig.skippedCount, 0))),
+        warnings: strList(rawMig.warnings, 20, 300),
+        migratedFields: strList(rawMig.migratedFields, 20, 160),
+        skippedFields: strList(rawMig.skippedFields, 20, 160),
+        reviewFields: strList(rawMig.reviewFields, 20, 160),
+      }
+    : undefined;
+
   return {
     schemaVersion: CAREER_SCHEMA_VERSION,
     updatedAt: now,
@@ -2093,6 +2251,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     materials,
     sourceDocuments,
     pendingSuggestions: normalizeSuggestionList(input.pendingSuggestions, now),
+    ...(legacySettingsMigration ? { legacySettingsMigration } : {}),
     contextSettings,
   };
 }
@@ -2144,7 +2303,10 @@ function splitDateRangeParts(dateRange: string): {
 } {
   const clean = dateRange.trim();
   if (!clean) return { startDate: "", endDate: "", current: false };
-  const parts = clean.split(/\s*(?:-|–|—|to)\s*/i).filter(Boolean);
+  const parts = clean
+    .split(/(?:\s*(?:–|—)\s*|\s+-\s+|\s+\bto\b\s+)/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
   const startDate = parts[0] ?? clean;
   const endDate = parts[1] ?? "";
   const current = /\b(?:present|current|now)\b/i.test(clean);
@@ -2931,7 +3093,10 @@ export function reviewCareerMemorySuggestion(
   });
 }
 
-/** Projects verified `CareerProfile` or `MasterProfile` records into a concise Persistent `UserProfile` draft. */
+/**
+ * @deprecated Persistent career data lives in MasterProfile / Career Memory.
+ * Retained only for test/backward-compatibility; preserves non-career personal notes without overwriting them.
+ */
 export function careerProfileToUserProfileDraft(
   career: CareerProfileUnion,
   existingProfile: UserProfile,
@@ -2976,19 +3141,6 @@ export function careerProfileToUserProfileDraft(
     .join(" · ")
     .slice(0, PROFILE_FIELD_LIMITS.ongoingContext);
 
-  const eduNotes = career.education
-    .slice(0, 3)
-    .map((e) => [e.degree, e.institution, e.dateRange].filter(Boolean).join(" — "))
-    .join("; ");
-  const certNotes = career.certifications
-    .slice(0, 5)
-    .map((c) => c.name)
-    .join("; ");
-  const notes = [eduNotes ? `Education: ${eduNotes}` : "", certNotes ? `Certifications: ${certNotes}` : ""]
-    .filter(Boolean)
-    .join("\n")
-    .slice(0, PROFILE_FIELD_LIMITS.notes);
-
   return normalizeUserProfile({
     ...existingProfile,
     role: (career.identity.headline || career.targetRoles[0] || existingProfile.role).slice(
@@ -2998,7 +3150,7 @@ export function careerProfileToUserProfileDraft(
     background: background || existingProfile.background,
     skills: skills || existingProfile.skills,
     ongoingContext: ongoingContext || existingProfile.ongoingContext,
-    notes: notes || existingProfile.notes,
+    notes: existingProfile.notes,
   });
 }
 
@@ -3115,6 +3267,10 @@ export function createResumeVersion(
     targetRole: string;
     company?: string;
     jobAnalysisId?: string;
+    sourceVersionId?: string;
+    sourceVersionUpdatedAt?: number;
+    jobDescription?: string;
+    targetCountryOrMarket?: string;
     status?: ResumeVersionStatus;
     contentMarkdown: string;
     note?: string;
@@ -3130,6 +3286,14 @@ export function createResumeVersion(
     targetRole: input.targetRole.trim().slice(0, 180),
     company: (input.company ?? "").trim().slice(0, 160),
     jobAnalysisId: input.jobAnalysisId,
+    ...(input.sourceVersionId ? { sourceVersionId: input.sourceVersionId } : {}),
+    ...(input.sourceVersionUpdatedAt !== undefined
+      ? { sourceVersionUpdatedAt: input.sourceVersionUpdatedAt }
+      : {}),
+    ...(input.jobDescription ? { jobDescription: input.jobDescription.slice(0, 30_000) } : {}),
+    ...(input.targetCountryOrMarket
+      ? { targetCountryOrMarket: input.targetCountryOrMarket.slice(0, 120) }
+      : {}),
     status: input.status ?? "draft",
     contentMarkdown: input.contentMarkdown.slice(0, 60_000),
     createdAt: now,
