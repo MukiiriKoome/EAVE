@@ -157,11 +157,85 @@ function decodeXmlEntities(text: string): string {
     .replace(/&apos;/g, "'");
 }
 
+function extractParagraphText(pXml: string): { prefix: string; text: string } {
+  const pPrMatch = /<w:pPr(?:\s+[^>]*)?>([\s\S]*?)<\/w:pPr>/i.exec(pXml);
+  const pPr = pPrMatch ? pPrMatch[1] : "";
+  const styleMatch = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i.exec(pPr);
+  const styleVal = (styleMatch?.[1] ?? "").toLowerCase();
+  const hasNumPr = /<w:numPr\b/i.test(pPr) || styleVal.includes("list");
+
+  let prefix = "";
+  if (styleVal === "heading1" || styleVal === "title") {
+    prefix = "# ";
+  } else if (styleVal === "heading2" || styleVal === "subtitle") {
+    prefix = "## ";
+  } else if (styleVal === "heading3" || styleVal === "heading4") {
+    prefix = "### ";
+  } else if (hasNumPr) {
+    prefix = "- ";
+  }
+
+  const body = pXml
+    .replace(/<w:(?:pPr|rPr)[\s\S]*?<\/w:(?:pPr|rPr)>/g, "")
+    .replace(/<w:tab\s*\/>/g, " ")
+    .replace(/<w:(?:br|cr)(?:\s+[^>]*)?\/>/g, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  const decoded = decodeXmlEntities(body)
+    .normalize("NFC")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .trim();
+
+  return { prefix, text: decoded };
+}
+
 function extractWordXmlText(xmlRaw: string): string {
   // Defend against XML entity expansion / DOCTYPE tricks
   const xml = xmlRaw.replace(/<!(?:DOCTYPE|ENTITY)[\s\S]*?>/gi, "");
 
-  // Normalize structural WordprocessingML boundaries before stripping tags
+  // Convert tables row-by-row so multi-paragraph cells stay cleanly on a single row (`col1 | col2`)
+  const withTablesNormalized = xml.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, (tableXml) => {
+    const rows = Array.from(tableXml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)).map((trMatch) => {
+      const cells = Array.from(trMatch[0].matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/g)).map((tcMatch) => {
+        const paras = Array.from(tcMatch[0].matchAll(/<w:p(?:\s+[^>]*)?>([\s\S]*?)<\/w:p>/g))
+          .map((p) => extractParagraphText(p[0]).text.replace(/\s*\n\s*/g, " "))
+          .filter(Boolean);
+        return paras.join(" ");
+      });
+      return cells.filter(Boolean).join(" | ");
+    });
+    const renderedRows = rows.filter(Boolean);
+    return renderedRows.length > 0 ? `<w:p><w:r><w:t>${renderedRows.join("\n")}</w:t></w:r></w:p>` : "";
+  });
+
+  const paragraphs: string[] = [];
+  const pRegex = /<w:p(?:\s+[^>]*)?>([\s\S]*?)<\/w:p>/g;
+  let match: RegExpExecArray | null;
+  while ((match = pRegex.exec(withTablesNormalized)) !== null) {
+    const { prefix, text } = extractParagraphText(match[0]);
+    if (!text) continue;
+    // Avoid doubling `# ` or `- ` if already present
+    if (prefix && (text.startsWith("#") || /^[-*•]\s+/.test(text))) {
+      paragraphs.push(text);
+    } else if (prefix === "- " && text.includes("\n")) {
+      paragraphs.push(
+        text
+          .split("\n")
+          .map((l, idx) => (idx === 0 && l.trim() ? `- ${l.trim()}` : l.trim()))
+          .join("\n"),
+      );
+    } else {
+      paragraphs.push(`${prefix}${text}`);
+    }
+  }
+
+  if (paragraphs.length > 0) {
+    return paragraphs.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // Fallback for minimal XML without <w:p> wrappers
   const structured = xml
     .replace(/<w:(?:pPr|rPr|sectPr|tblGrid|tcPr)[\s\S]*?<\/w:(?:pPr|rPr|sectPr|tblGrid|tcPr)>/g, "")
     .replace(/<w:tab\s*\/>/g, "\t")
@@ -172,6 +246,7 @@ function extractWordXmlText(xmlRaw: string): string {
     .replace(/<[^>]+>/g, "");
 
   return decodeXmlEntities(structured)
+    .normalize("NFC")
     .replace(/\u00a0/g, " ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n[ \t]+/g, "\n")

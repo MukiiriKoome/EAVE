@@ -1,9 +1,14 @@
-import { budgetConversation, ContextBudgetError } from "./budget";
+import { budgetConversation, ContextBudgetError, resolveModelContextWindow } from "./budget";
+import { loadCareerWorkflowSkill } from "./resumeSkillsLoader";
 import {
   buildCareerWorkflowConversation,
+  isCvRewriteWorkflow,
   parseCareerWorkflowOutput,
+  validateRefinedCvOutput,
   type CareerWorkflowId,
   type ParsedWorkflowOutput,
+  type RefinementScope,
+  type RefinementValidationAudit,
   type UnifiedCareerProfile,
 } from "../../shared/careerWorkflows";
 import {
@@ -28,7 +33,7 @@ function extractKnownSecrets(settings: Settings): string[] {
 }
 
 export const CAREER_WORKFLOW_TIMEOUT_MS = 60_000;
-export const CAREER_WORKFLOW_MAX_OUTPUT_TOKENS = 2_048;
+export const CAREER_WORKFLOW_MAX_OUTPUT_TOKENS = 4_096;
 
 export interface CareerWorkflowRunRequest {
   requestId: string;
@@ -40,6 +45,9 @@ export interface CareerWorkflowRunRequest {
   targetCountryOrMarket?: string;
   userInstructions?: string;
   extraInput?: string;
+  targetVersionId?: string;
+  targetVersionName?: string;
+  refinementScope?: RefinementScope;
   userConfirmedExternalSend?: boolean;
 }
 
@@ -49,7 +57,14 @@ export type CareerWorkflowErrorCode =
   | "cancelled"
   | "timeout"
   | "context-length"
-  | "provider-error";
+  | "provider-error"
+  | "skill-unavailable";
+
+export interface CareerWorkflowSkillMeta {
+  skillId: string;
+  source: "local-skill-file" | "bundled-skill-spec";
+  resolvedFrom: string;
+}
 
 export interface CareerWorkflowRunSuccess {
   ok: true;
@@ -58,6 +73,8 @@ export interface CareerWorkflowRunSuccess {
   provider: LlmProviderId;
   model: string;
   output: ParsedWorkflowOutput;
+  skillUsed?: CareerWorkflowSkillMeta;
+  validationAudit?: RefinementValidationAudit;
   estimatedInputTokens: number;
   budgetWarnings: string[];
   durationMs: number;
@@ -133,6 +150,25 @@ export async function runCareerWorkflowWithTransport(opts: {
     };
   }
 
+  let loadedSkill;
+  try {
+    loadedSkill = loadCareerWorkflowSkill(request.workflowId);
+  } catch (err) {
+    return {
+      ok: false,
+      requestId: request.requestId,
+      workflowId: request.workflowId,
+      provider,
+      model,
+      errorCode: "skill-unavailable",
+      message:
+        err instanceof Error && err.message
+          ? err.message
+          : `Required ResumeSkill for "${request.workflowId}" could not be loaded.`,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
   const rawConversation = buildCareerWorkflowConversation({
     workflowId: request.workflowId,
     careerProfile,
@@ -143,15 +179,28 @@ export async function runCareerWorkflowWithTransport(opts: {
     targetCountryOrMarket: request.targetCountryOrMarket,
     userInstructions: request.userInstructions,
     extraInput: request.extraInput,
+    skillId: loadedSkill.skillId,
+    skillInstructions: loadedSkill.instructions,
+    targetVersionId: request.targetVersionId,
+    targetVersionName: request.targetVersionName,
+    refinementScope: request.refinementScope,
   });
 
   const cachedModelInfo = getModelInfo?.(provider, model) ?? null;
+  const ctxSpec = resolveModelContextWindow(provider, cachedModelInfo, undefined, model);
+  const adaptiveOutputTokens =
+    ctxSpec.tokens >= 32_768
+      ? CAREER_WORKFLOW_MAX_OUTPUT_TOKENS
+      : ctxSpec.tokens >= 12_000
+        ? 2_048
+        : Math.max(768, Math.floor(ctxSpec.tokens * 0.3));
+
   const budget = budgetConversation({
     provider,
     model,
     modelInfo: cachedModelInfo,
     conversation: rawConversation,
-    desiredOutputTokens: CAREER_WORKFLOW_MAX_OUTPUT_TOKENS,
+    desiredOutputTokens: adaptiveOutputTokens,
   });
 
   if (!budget.ok) {
@@ -262,6 +311,15 @@ export async function runCareerWorkflowWithTransport(opts: {
       };
     }
 
+    const validationAudit = isCvRewriteWorkflow(request.workflowId)
+      ? validateRefinedCvOutput({
+          originalMarkdown: request.activeResumeMarkdown ?? "",
+          refinedMarkdown: parsed.markdown,
+          careerProfile,
+          jobDescriptionText: request.jobDescriptionText,
+        })
+      : undefined;
+
     return {
       ok: true,
       requestId: request.requestId,
@@ -269,6 +327,12 @@ export async function runCareerWorkflowWithTransport(opts: {
       provider,
       model,
       output: parsed,
+      skillUsed: {
+        skillId: loadedSkill.skillId,
+        source: loadedSkill.source,
+        resolvedFrom: loadedSkill.resolvedFrom,
+      },
+      ...(validationAudit ? { validationAudit } : {}),
       estimatedInputTokens: budget.estimatedInputTokens,
       budgetWarnings: budget.warnings,
       durationMs: Date.now() - startedAt,

@@ -18,7 +18,6 @@ import {
   getProviderSelectedModel,
   PROVIDER_CATALOG,
 } from "@shared/providers";
-import { countPopulatedProfileFields } from "@shared/profile";
 import type {
   BenchmarkProviderResult,
   BenchmarkRequest,
@@ -581,7 +580,9 @@ export async function streamAnswer(
     careerProfile: readCareerProfileSafely(),
   });
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
-  const profileFieldCount = countPopulatedProfileFields(settings.profile);
+  const profileFieldCount = built.systemSegments.contextBlocks.filter(
+    (b) => b.category === "profile",
+  ).length;
   const profilePresent = profileFieldCount > 0;
   const careerPresent = built.systemSegments.contextBlocks.some((b) => b.category === "career");
   const sourceCvVersionId =

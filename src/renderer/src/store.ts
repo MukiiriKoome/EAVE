@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { InterviewSession } from "@shared/interview";
 import type {
   AnswerDraft,
   InputSource,
@@ -125,6 +126,11 @@ interface KeetState {
   answerDurationMs: number | null;
   /** Earlier completed answers from this session, newest first. */
   previousAnswers: AnswerEntry[];
+  /** Unified Practice Interview session state (owned inside Conversations when active). */
+  activeInterviewSession: InterviewSession | null;
+  interviewBusy: boolean;
+  interviewError: string | null;
+  interviewConsentRequired: boolean;
 
   setSettings: (s: RendererSettings) => void;
   syncSession: (snap: SessionSnapshot) => void;
@@ -148,6 +154,10 @@ interface KeetState {
   endAnswer: (sessionGeneration?: number) => void;
   cancelAnswer: (sessionGeneration?: number) => void;
   setAnswer: (text: string) => void;
+  setActiveInterviewSession: (session: InterviewSession | null) => void;
+  setInterviewBusy: (busy: boolean) => void;
+  setInterviewError: (err: string | null) => void;
+  setInterviewConsentRequired: (required: boolean) => void;
 }
 
 export const useStore = create<KeetState>()((set) => ({
@@ -182,6 +192,10 @@ export const useStore = create<KeetState>()((set) => ({
   answerStartedAt: null,
   answerDurationMs: null,
   previousAnswers: [],
+  activeInterviewSession: null,
+  interviewBusy: false,
+  interviewError: null,
+  interviewConsentRequired: false,
 
   setSettings: (s) => set({ settings: s }),
   syncSession: (snap) =>
@@ -401,4 +415,13 @@ export const useStore = create<KeetState>()((set) => ({
       };
     }),
   setAnswer: (text) => set({ answer: text }),
+  setActiveInterviewSession: (session) =>
+    set({
+      activeInterviewSession: session,
+      interviewError: null,
+      interviewConsentRequired: false,
+    }),
+  setInterviewBusy: (busy) => set({ interviewBusy: busy }),
+  setInterviewError: (err) => set({ interviewError: err }),
+  setInterviewConsentRequired: (required) => set({ interviewConsentRequired: required }),
 }));

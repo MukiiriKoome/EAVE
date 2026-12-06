@@ -109,6 +109,14 @@ export function selectCareerContextBlocks(params: {
       relevance: 12,
       line: `Active CV version (${activeDraft.name}${activeDraft.targetRole ? ` — ${activeDraft.targetRole}` : ""}): ${cleanExcerpt}`,
     });
+    if (activeDraft.jobDescription?.trim()) {
+      const jdExcerpt = activeDraft.jobDescription.replace(/\s+/g, " ").trim().slice(0, 280);
+      candidates.push({
+        priority: 102,
+        relevance: 9,
+        line: `Target role brief (${activeDraft.name}): ${jdExcerpt}`,
+      });
+    }
   }
 
   if (careerProfile.identity.headline) {

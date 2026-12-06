@@ -311,3 +311,30 @@ export function resetSettings(): RendererSettings {
   broadcast(fresh);
   return toRendererSettings(fresh);
 }
+
+/**
+ * Clears ONLY deprecated legacy career fields stored in Settings (`profile.{role,background,skills,ongoingContext}`
+ * and `context.{role,resume}`) after explicit user action, leaving `communicationStyle`, non-career `notes`,
+ * `extraContext`, API keys, and all app configuration intact.
+ */
+export function clearLegacyCareerFieldsFromSettings(): RendererSettings {
+  const current = getSettings();
+  const next: Settings = {
+    ...current,
+    profile: normalizeUserProfile({
+      ...createEmptyProfile(),
+      communicationStyle: current.profile?.communicationStyle ?? "default",
+      notes: current.profile?.notes ?? "",
+    }),
+    profileSchemaVersion: PROFILE_SCHEMA_VERSION,
+    context: {
+      ...current.context,
+      role: "",
+      resume: "",
+    },
+  };
+  persist(next);
+  cache = next;
+  broadcast(next);
+  return toRendererSettings(next);
+}

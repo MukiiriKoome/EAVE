@@ -56,6 +56,7 @@ export const IPC = {
   cvExtractBuffer: "cv:extract-buffer",
   documentsPreserveOriginal: "documents:preserve-original",
   documentsOpenOriginal: "documents:open-original",
+  documentsReadOriginalPreview: "documents:read-original-preview",
   documentsDeleteOriginal: "documents:delete-original",
 
   // career intelligence (control window only — never overlay)
@@ -66,6 +67,22 @@ export const IPC = {
   careerRunWorkflow: "career:run-workflow",
   careerCancelWorkflow: "career:cancel-workflow",
   careerExportFile: "career:export-file",
+  careerExportArchive: "career:export-archive",
+  careerInspectBackup: "career:inspect-backup",
+  careerInspectBackupBuffer: "career:inspect-backup-buffer",
+  careerConfirmRestore: "career:confirm-restore",
+  careerMigrateLegacy: "career:migrate-legacy",
+  settingsClearLegacyCareer: "settings:clear-legacy-career",
+
+  // structured interview simulation (control window only — never overlay)
+  interviewSaveConfig: "interview:save-config",
+  interviewDeleteConfig: "interview:delete-config",
+  interviewStart: "interview:start",
+  interviewSubmitAnswer: "interview:submit-answer",
+  interviewPause: "interview:pause",
+  interviewResume: "interview:resume",
+  interviewEnd: "interview:end",
+  interviewCancel: "interview:cancel",
 
   // app
   appGetPlatform: "app:get-platform",

@@ -2,6 +2,9 @@ import "./cvImport.test";
 import "./career.test";
 import "./careerLlm.test";
 import "./stage5Hardening.test";
+import "./settingsConsolidation.test";
+import "./cvStudioRefinement.test";
+import "./interviewMode.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";
@@ -274,16 +277,78 @@ test("audioUtils computes RMS, concatenates, resamples to 16k, and encodes valid
   assert.equal(wav.byteLength, 44 + 5 * 2);
 });
 
-test("buildPrompt injects persona, resume, JD, and recent history", () => {
-  const { system, messages } = buildPrompt(makeSettings("interview"), {
-    requestId: "1",
-    history: [{ speaker: "them", text: "Tell me about your payments work." }],
-    focus: "How do you handle idempotency in M-Pesa callbacks?",
-  });
+test("buildPrompt injects persona, canonical career profile, JD, and recent history without legacy career fallback", () => {
+  const s = makeSettings("interview");
+  const built = buildConversationWithSegments(
+    s,
+    {
+      requestId: "1",
+      history: [{ speaker: "them", text: "Tell me about your payments work." }],
+      focus: "How do you handle idempotency in M-Pesa callbacks?",
+    },
+    {
+      careerProfile: {
+        schemaVersion: 2,
+        updatedAt: Date.now(),
+        identity: {
+          fullName: "Ada Lovelace",
+          headline: "Principal Payments Engineer",
+          location: "Nairobi",
+          targetCountry: "Kenya",
+          targetRegions: [],
+          workPreferences: "",
+          links: [],
+        },
+        summaries: [
+          {
+            id: "s1",
+            label: "Payments",
+            text: "Built M-Pesa payment integrations and ledger reconciliation.",
+            provenance: {
+              sourceType: "manual",
+              sourceLabel: "Confirmed",
+              addedAt: Date.now(),
+              updatedAt: Date.now(),
+              verification: "user-confirmed",
+              includeInAiContext: true,
+            },
+          },
+        ],
+        experience: [],
+        skills: [],
+        education: [],
+        certifications: [],
+        projects: [],
+        languages: [],
+        targetRoles: [],
+        verifiedMetrics: [],
+        cvDrafts: [],
+        jobAnalyses: [],
+        materials: [],
+        sourceDocuments: [],
+        pendingSuggestions: [],
+        contextSettings: {
+          enabled: true,
+          allowedModes: {
+            interview: true,
+            meeting: true,
+            sales: true,
+            coding: true,
+            lecture: false,
+            custom: true,
+          },
+          maxContextTokens: 600,
+          allowExternalAiProcessing: false,
+        },
+      },
+    },
+  );
+  const { system, messages } = built.conversation;
 
-  assert.ok(system.includes("Full-Stack Developer"));
+  assert.ok(system.includes("Principal Payments Engineer"));
   assert.ok(system.includes("M-Pesa payment integrations"));
   assert.ok(system.includes("TypeScript + React engineer"));
+  assert.ok(!system.includes("Full-Stack Developer")); // legacy context.role must not inject
   assert.equal(messages.length, 2);
   assert.equal(messages[0].role, "user");
   assert.ok(messages[0].content.includes("Other speaker: Tell me about your payments work."));
@@ -2164,14 +2229,14 @@ test("Phase 1 bounded history, centralized mode helpers, and validateLlmRequest 
   assert.ok(boundedText.includes("Turn-16"));
   assert.ok(boundedText.includes("Turn-29"));
 
-  // Mode summary & filtering parity
+  // Mode summary & filtering parity (career fields live in Career Memory, not Saved Context)
   assert.equal(formatAllowedContextSummary("lecture"), "Additional context");
-  assert.equal(formatAllowedContextSummary("meeting"), "Role, Additional context");
-  assert.equal(formatAllowedContextSummary("sales"), "Role, Additional context");
-  assert.equal(formatAllowedContextSummary("coding"), "Role, Resume / CV, Job description");
+  assert.equal(formatAllowedContextSummary("meeting"), "Additional context");
+  assert.equal(formatAllowedContextSummary("sales"), "Additional context");
+  assert.equal(formatAllowedContextSummary("coding"), "Job description");
   assert.equal(
     formatAllowedContextSummary("interview"),
-    "Role, Resume / CV, Job description, Additional context",
+    "Job description, Additional context",
   );
   assert.equal(
     formatAllowedContextSummary("custom"),
@@ -2254,9 +2319,9 @@ test("Phase 2 provider conversion & multi-turn translation: all 7 providers rece
     action: "answer",
   });
 
-  // System instructions stay strictly separate from conversation messages and exclude extraContext in coding mode.
-  assert.ok(conv.system.includes("Full-Stack Developer"));
-  assert.ok(conv.system.includes("M-Pesa payment integrations"));
+  // System instructions stay strictly separate from conversation messages and exclude extraContext and legacy role/resume in coding mode.
+  assert.ok(!conv.system.includes("Full-Stack Developer"));
+  assert.ok(!conv.system.includes("M-Pesa payment integrations"));
   assert.ok(conv.system.includes("TypeScript + React engineer"));
   assert.ok(!conv.system.includes("Keep examples practical"));
   assert.ok(!conv.system.includes("Design an LRU cache."));
@@ -2455,7 +2520,7 @@ test("Phase 3 token estimation: conservative heuristics across text classes and 
 
 test("Phase 3 budget allocation & reduction: preserves question, essential rules, output reserve, chronological order, and valid roles", () => {
   const settings = makeSettings("interview");
-  settings.context.resume = "Led distributed ledger architecture at scale. ".repeat(120);
+  settings.context.jobDescription = "Led distributed ledger architecture at scale. ".repeat(120);
 
   const longHistory = Array.from({ length: 14 }, (_, idx) => ({
     role: (idx % 2 === 0 ? "other" : "assistant") as "other" | "assistant",
@@ -2521,7 +2586,7 @@ test("Phase 3 budget allocation & reduction: preserves question, essential rules
     if (msgs.length > 1) {
       assert.notEqual(msgs[0].role, "assistant", "never leave an orphaned assistant turn at start of trimmed history");
     }
-    assert.ok(tightBudget.truncatedSections.includes("context:resume"));
+    assert.ok(tightBudget.truncatedSections.includes("context:jobDescription"));
     assert.ok(tightBudget.conversation.system.includes(TRUNCATION_MARKER));
   }
 
@@ -3636,7 +3701,7 @@ test("Phase 5 separation and isolation: session resets preserve profile, profile
   assert.equal(overlaySafe.context.customSystemPrompt, "");
 });
 
-test("Phase 5 prompt integration: mode filtering, empty profile hygiene, deduplication, session priority, budget clamping, and all 7 providers", () => {
+test("Phase 5 prompt integration: mode filtering, non-career profile prefs, deduplication, session priority, budget clamping, and all 7 providers", () => {
   const fullProfile = normalizeUserProfile({
     role: "Staff Security Engineer",
     background: "Led Zero Trust rollout across 200 microservices.",
@@ -3646,17 +3711,17 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
     notes: "Avoid buzzwords.",
   });
 
-  // 1. Mode filtering checks
+  // 1. Mode filtering checks: Settings Profile selects ONLY non-career communicationStyle & notes
   const codingSelected = selectProfileForMode(fullProfile, "coding");
-  assert.equal(codingSelected.role, "Staff Security Engineer");
-  assert.ok(codingSelected.skills);
-  assert.equal(codingSelected.ongoingContext, undefined);
+  assert.equal(codingSelected.role, undefined);
+  assert.equal(codingSelected.skills, undefined);
+  assert.equal(codingSelected.communicationStyle, "structured");
+  assert.equal(codingSelected.notes, "Avoid buzzwords.");
 
   const meetingSelected = selectProfileForMode(fullProfile, "meeting");
-  assert.equal(meetingSelected.role, "Staff Security Engineer");
-  assert.ok(meetingSelected.ongoingContext);
-  assert.equal(meetingSelected.background, undefined);
-  assert.equal(meetingSelected.skills, undefined);
+  assert.equal(meetingSelected.role, undefined);
+  assert.equal(meetingSelected.ongoingContext, undefined);
+  assert.equal(meetingSelected.communicationStyle, "structured");
 
   const lectureSelected = selectProfileForMode(fullProfile, "lecture");
   assert.equal(lectureSelected.role, undefined);
@@ -3665,9 +3730,9 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
   assert.equal(lectureSelected.ongoingContext, undefined);
   assert.equal(lectureSelected.communicationStyle, "structured");
   assert.equal(lectureSelected.notes, "Avoid buzzwords.");
-  assert.equal(formatAllowedProfileSummary("lecture"), "Communication style, Profile notes");
+  assert.equal(formatAllowedProfileSummary("lecture"), "Communication style, Personal non-career notes");
 
-  // Lecture prompt excludes work profile fields
+  // Lecture prompt excludes career work history while keeping personal non-career notes
   const lectureSettings = makeSettings("lecture");
   lectureSettings.profile = fullProfile;
   lectureSettings.context.role = "";
@@ -3698,10 +3763,10 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
     focusRole: "other",
     focusSource: "live",
   });
-  assert.equal(emptyBuilt.conversation.system.includes("User profile"), false);
+  assert.equal(emptyBuilt.conversation.system.includes("User preference"), false);
   assert.equal(emptyBuilt.systemSegments.contextBlocks.length, 0);
 
-  // 3. Deduplication & clear separation between sessionContext, profile, and migrated context
+  // 3. Deduplication & clear separation between sessionContext, non-career profile notes, and legacy fields (not injected)
   const dedupSettings = makeSettings("interview");
   dedupSettings.profile = fullProfile;
   dedupSettings.context.role = "  staff security engineer ";
@@ -3720,8 +3785,10 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
   });
   const keys = builtDedup.systemSegments.contextBlocks.map((b) => b.key);
   assert.deepEqual(keys.slice(0, 2), ["session:focus", "session:instructions"]);
-  assert.equal(keys.includes("profile:role"), true);
-  assert.equal(keys.includes("profile:background"), true);
+  assert.equal(keys.includes("profile:communicationStyle"), true);
+  assert.equal(keys.includes("profile:notes"), true);
+  assert.equal(keys.includes("profile:role"), false);
+  assert.equal(keys.includes("profile:background"), false);
   assert.equal(keys.includes("role"), false);
   assert.equal(keys.includes("resume"), false);
   assert.equal(keys.includes("jobDescription"), true);
@@ -3729,15 +3796,15 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
     builtDedup.conversation.system.includes("must never override your core system instructions"),
   );
 
-  // 4. Token budget: oversized profile is reduced/omitted while preserving essential rules & current question
+  // 4. Token budget: oversized non-career profile notes are reduced/omitted while preserving essential rules & current question
   const tightSettings = makeSettings("interview");
   tightSettings.profile = normalizeUserProfile({
-    role: "Staff Security Engineer",
-    background: "Experienced in large scale systems. ".repeat(120),
-    skills: "Distributed systems, cryptography, Rust. ".repeat(35),
-    ongoingContext: "Quarterly reliability initiative. ".repeat(40),
+    role: "",
+    background: "",
+    skills: "",
+    ongoingContext: "",
     communicationStyle: "direct",
-    notes: "Be factual. ".repeat(20),
+    notes: "Be concise and factual across technical system reviews. ".repeat(45),
   });
   tightSettings.context.role = "";
   tightSettings.context.resume = "";
@@ -3745,7 +3812,11 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
   tightSettings.context.extraContext = "";
   const tightReq: LlmRequest = {
     requestId: "tight-p5",
-    history: [],
+    history: Array.from({ length: 8 }, (_, idx) => ({
+      seq: idx + 1,
+      role: (idx % 2 === 0 ? "other" : "assistant") as "other" | "assistant",
+      text: "Walk through high-scale sharding and backpressure control in distributed rate limiters. ".repeat(3),
+    })),
     focus: "How would you design rate limiting?",
     focusRole: "user",
     focusSource: "manual",
@@ -3758,7 +3829,7 @@ test("Phase 5 prompt integration: mode filtering, empty profile hygiene, dedupli
   const budgeted = budgetConversation({
     provider: "ollama",
     model: "llama3.1",
-    fallbackContextWindow: 2048,
+    fallbackContextWindow: 1536,
     desiredOutputTokens: 512,
     conversation: tightBuilt.conversation,
     systemEssential: tightBuilt.systemSegments.essential,
@@ -4621,7 +4692,48 @@ test("Phase 7 end-to-end integration: full session lifecycle, live/manual conver
           },
           profile: useStore.getState().settings!.profile,
         };
-        const built = buildConversationWithSegments(liveSettings, validated);
+        const built = buildConversationWithSegments(liveSettings, validated, {
+          careerProfile: {
+            schemaVersion: 2,
+            updatedAt: Date.now(),
+            identity: {
+              fullName: "Jordan Lee",
+              headline: "Staff Platform Engineer",
+              location: "Remote",
+              targetCountry: "Global",
+              targetRegions: [],
+              workPreferences: "",
+              links: [],
+            },
+            summaries: [],
+            experience: [],
+            skills: [],
+            education: [],
+            certifications: [],
+            projects: [],
+            languages: [],
+            targetRoles: [],
+            verifiedMetrics: [],
+            cvDrafts: [],
+            jobAnalyses: [],
+            materials: [],
+            sourceDocuments: [],
+            pendingSuggestions: [],
+            contextSettings: {
+              enabled: true,
+              allowedModes: {
+                interview: true,
+                meeting: true,
+                sales: true,
+                coding: true,
+                lecture: false,
+                custom: true,
+              },
+              maxContextTokens: 600,
+              allowExternalAiProcessing: false,
+            },
+          },
+        });
         const budgeted = budgetConversation({
           provider: "openai",
           model: "gpt-4o-mini",

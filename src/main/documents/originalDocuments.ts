@@ -213,6 +213,77 @@ export function readOriginalDocumentPreviewText(storedFileId: string): string | 
   return null;
 }
 
+/** Reads a preserved original document safely for inline in-workspace preview (never re-parsing PDFs repeatedly). */
+export function readOriginalDocumentPreviewPayload(input: {
+  storedFileId?: string;
+  fileName: string;
+  format: CvDocumentFormat;
+  fallbackExcerpt?: string;
+}): {
+  ok: boolean;
+  format: CvDocumentFormat;
+  fileName: string;
+  binaryAvailable: boolean;
+  pdfBytes?: Uint8Array;
+  textContent?: string;
+  byteSize?: number;
+  error?: string;
+} {
+  const safePath = input.storedFileId
+    ? resolveSafeOriginalDocumentPath(input.storedFileId)
+    : null;
+
+  if (safePath && input.format === "pdf") {
+    const buf = readFileSync(safePath);
+    return {
+      ok: true,
+      format: "pdf",
+      fileName: input.fileName,
+      binaryAvailable: true,
+      pdfBytes: new Uint8Array(buf),
+      textContent: input.fallbackExcerpt ?? "",
+      byteSize: buf.byteLength,
+    };
+  }
+
+  if (safePath) {
+    const buf = readFileSync(safePath);
+    const extracted =
+      input.format === "txt"
+        ? extractTxtBuffer(buf).text
+        : input.format === "docx"
+          ? extractDocxBuffer(buf).text
+          : input.fallbackExcerpt ?? "";
+    return {
+      ok: true,
+      format: input.format,
+      fileName: input.fileName,
+      binaryAvailable: true,
+      textContent: extracted || input.fallbackExcerpt || "",
+      byteSize: buf.byteLength,
+    };
+  }
+
+  const excerpt = input.fallbackExcerpt?.trim() ?? "";
+  if (excerpt) {
+    return {
+      ok: true,
+      format: input.format,
+      fileName: input.fileName,
+      binaryAvailable: false,
+      textContent: excerpt,
+    };
+  }
+
+  return {
+    ok: false,
+    format: input.format,
+    fileName: input.fileName,
+    binaryAvailable: false,
+    error: "Original document binary is unavailable on disk. Re-import the file to store a permanent read-only copy.",
+  };
+}
+
 export function deleteOriginalDocument(storedFileId: string): void {
   const filePath = resolveSafeOriginalDocumentPath(storedFileId);
   if (!filePath) return;

@@ -1,10 +1,8 @@
 import {
   applyCareerImportPreview,
   buildCareerImportPreview,
-  composeMasterResumeMarkdown,
   createCareerId,
   createMasterProvenance,
-  createResumeVersion,
   isCareerProfile,
   migrateCareerProfileToMaster,
   normalizeMasterProfile,
@@ -12,6 +10,7 @@ import {
   type CareerProfileUnion,
   type LegacySettingsMigrationRecord,
   type MasterProfile,
+  type MasterProvenance,
   type MasterSkill,
 } from "./career";
 import { parseResumeText } from "./cvImport";
@@ -207,22 +206,27 @@ export function migrateLegacySettingsCareerData(
   let skippedCount = 0;
   let contentMutated = false;
 
-  const prov = createMasterProvenance(
-    {
-      sourceType: "manual",
-      sourceLabel: "Migrated from legacy Settings",
-      verification: "user-confirmed",
-      includeInAiContext: true,
-    },
-    now,
-  );
+  const buildMigratedReviewProv = (fieldSource: string): MasterProvenance =>
+    createMasterProvenance(
+      {
+        sourceType: "manual",
+        sourceLabel: `Migrated from legacy Settings (${fieldSource})`,
+        verification: "ai-suggested",
+        lastConfirmedAt: undefined,
+        includeInAiContext: false,
+      },
+      now,
+    );
 
   // 1. Roles (`settings.profile.role` & `settings.context.role`)
+  // Unverified legacy Settings roles never overwrite `identity.headline` or bypass review;
+  // matching existing headline/targetRoles is skipped, new/conflicting values queue for review.
   const roleCandidates = [
     { source: "settings.profile.role", value: extracted.profileRole },
     { source: "settings.context.role", value: extracted.contextRole },
   ].filter((r) => r.value.length > 0);
 
+  const seenRoleValues = new Set<string>();
   for (const rc of roleCandidates) {
     if (!isReadableProseOrCvText(rc.value)) {
       warnings.push(`Skipped "${rc.source}" because it does not appear to contain readable text.`);
@@ -235,31 +239,36 @@ export function migrateLegacySettingsCareerData(
     const normExisting = normalizeCmp(existingHeadline);
     const normTargetRoles = new Set(working.targetRoles.map((t) => normalizeCmp(t)));
 
-    if (!existingHeadline) {
-      working = {
-        ...working,
-        identity: { ...working.identity, headline: rc.value.slice(0, 240) },
-        targetRoles: normTargetRoles.has(normIncoming)
-          ? working.targetRoles
-          : [rc.value.slice(0, 120), ...working.targetRoles].slice(0, 20),
-      };
-      migratedFields.push(`${rc.source} -> identity.headline`);
-      migratedCount += 1;
-      contentMutated = true;
-    } else if (normExisting === normIncoming || normTargetRoles.has(normIncoming)) {
+    if (!normIncoming || seenRoleValues.has(normIncoming)) {
+      skippedFields.push(`${rc.source} (duplicate of migrated field)`);
+      skippedCount += 1;
+      continue;
+    }
+    seenRoleValues.add(normIncoming);
+
+    if (existingHeadline && (normExisting === normIncoming || normTargetRoles.has(normIncoming))) {
       skippedFields.push(`${rc.source} (already present in Career Profile)`);
+      skippedCount += 1;
+    } else if (normTargetRoles.has(normIncoming)) {
+      skippedFields.push(`${rc.source} (already present in target roles)`);
       skippedCount += 1;
     } else {
       const queued = proposeCareerMemorySuggestion(working, {
         category: "fact",
-        title: "Legacy Settings role (review)",
+        title: existingHeadline
+          ? "Legacy Settings role conflict (review)"
+          : "Legacy Settings role (review)",
         content: `Legacy role from ${rc.source}: ${rc.value}`,
         sourceType: "manual",
         sourceLabel: rc.source,
       });
       if (queued.suggestion) {
         working = queued.profile;
-        reviewFields.push(`${rc.source} -> Pending Review Queue (conflicts with existing headline)`);
+        reviewFields.push(
+          existingHeadline
+            ? `${rc.source} -> Pending Review Queue (conflicts with existing headline)`
+            : `${rc.source} -> Pending Review Queue (awaiting confirmation)`,
+        );
         reviewCount += 1;
         contentMutated = true;
       } else {
@@ -270,6 +279,8 @@ export function migrateLegacySettingsCareerData(
   }
 
   // 2. Skills (`settings.profile.skills`)
+  // Existing skills are never downgraded or overwritten; newly extracted tokens stay
+  // `verification: "ai-suggested"` + `includeInAiContext: false` until user confirmation.
   if (extracted.profileSkills) {
     if (!isReadableProseOrCvText(extracted.profileSkills)) {
       warnings.push(`Skipped "settings.profile.skills" because it does not appear to contain readable text.`);
@@ -285,6 +296,7 @@ export function migrateLegacySettingsCareerData(
       const existingSkillKeys = new Set(working.skills.map((s) => normalizeCmp(s.name)));
       const newSkills: MasterSkill[] = [];
       const ambiguousSkillLines: string[] = [];
+      let existingMatchedCount = 0;
 
       for (const token of rawTokens) {
         if (token.length < 2) continue;
@@ -294,15 +306,19 @@ export function migrateLegacySettingsCareerData(
           continue;
         }
         const key = normalizeCmp(token);
-        if (!key || existingSkillKeys.has(key)) continue;
+        if (!key) continue;
+        if (existingSkillKeys.has(key)) {
+          existingMatchedCount += 1;
+          continue;
+        }
         existingSkillKeys.add(key);
         newSkills.push({
           id: createCareerId("skl"),
           name: token,
           category: "Migrated",
           proficiency: "proficient",
-          evidence: "Migrated from legacy Settings Profile",
-          provenance: prov,
+          evidence: "Migrated from legacy Settings Profile (awaiting confirmation)",
+          provenance: buildMigratedReviewProv("settings.profile.skills"),
         });
       }
 
@@ -311,10 +327,12 @@ export function migrateLegacySettingsCareerData(
           ...working,
           skills: [...working.skills, ...newSkills].slice(0, 150),
         };
-        migratedFields.push(`settings.profile.skills -> ${newSkills.length} skill${newSkills.length === 1 ? "" : "s"}`);
+        migratedFields.push(
+          `settings.profile.skills -> ${newSkills.length} skill${newSkills.length === 1 ? "" : "s"} (awaiting confirmation)`,
+        );
         migratedCount += newSkills.length;
         contentMutated = true;
-      } else if (ambiguousSkillLines.length === 0) {
+      } else if (ambiguousSkillLines.length === 0 && existingMatchedCount > 0) {
         skippedFields.push("settings.profile.skills (already present in Career skills)");
         skippedCount += 1;
       }
@@ -360,9 +378,9 @@ export function migrateLegacySettingsCareerData(
       continue;
     }
 
-    const careerHasConfirmedNarrative =
-      working.summaries.some((s) => s.provenance.verification !== "ai-suggested") ||
-      working.experience.some((e) => e.provenance.verification !== "ai-suggested") ||
+    const careerHasExistingNarrative =
+      working.summaries.length > 0 ||
+      working.experience.length > 0 ||
       working.cvDrafts.some((d) => d.kind === "master" && d.contentMarkdown.trim().length > 0);
 
     const parsed = parseResumeText(nc.value);
@@ -372,7 +390,7 @@ export function migrateLegacySettingsCareerData(
       (parsed.summary.length > 0 && parsed.skills.length > 0) ||
       parsed.detectedSections.length >= 2;
 
-    if (!careerHasConfirmedNarrative && hasStructuredCvSignals) {
+    if (!careerHasExistingNarrative && hasStructuredCvSignals) {
       const preview = buildCareerImportPreview(
         parsed,
         {
@@ -384,68 +402,80 @@ export function migrateLegacySettingsCareerData(
         },
         working,
       );
-      const overrideToManualProv = (p: typeof prov) => ({
-        ...p,
-        sourceType: "manual" as const,
-        sourceLabel: `Migrated from ${nc.source}`,
-      });
-      const migratedDraft = applyCareerImportPreview(working, preview, {
+      const reviewProv = buildMigratedReviewProv(nc.source);
+      const safePreview = {
+        ...preview,
+        identityChanges: {},
+        targetRoleCandidate: "",
+      };
+      const preMerge = working;
+      const migratedDraft = applyCareerImportPreview(preMerge, safePreview, {
+        applyIdentity: false,
         summaryResolution: "add",
         createMasterVersion: false,
       }) as MasterProfile;
 
-      // Retag imported items cleanly as manual migration provenance and drop synthetic sourceDocuments
-      // unless user explicitly uploaded a file (legacy settings strings are text state, not binary CV uploads).
+      // Retag ALL newly created records across every collection as unverified (`ai-suggested`,
+      // `includeInAiContext: false`) with migration provenance, preserving existing records
+      // intact and leaving identity/targetRoles/cvDrafts untouched until confirmed by the user.
+      const prevSummaryIds = new Set(preMerge.summaries.map((b) => b.id));
+      const prevExpIds = new Set(preMerge.experience.map((b) => b.id));
+      const prevSkillIds = new Set(preMerge.skills.map((b) => b.id));
+      const prevEduIds = new Set(preMerge.education.map((b) => b.id));
+      const prevCertIds = new Set(preMerge.certifications.map((b) => b.id));
+      const prevProjIds = new Set(preMerge.projects.map((b) => b.id));
+      const prevLangIds = new Set(preMerge.languages.map((b) => b.id));
+
       working = normalizeMasterProfile({
         ...migratedDraft,
+        identity: preMerge.identity,
+        targetRoles: preMerge.targetRoles,
         summaries: migratedDraft.summaries.map((s) =>
-          s.provenance.sourceLabel.includes(nc.source) || !baseMaster.summaries.some((b) => b.id === s.id)
-            ? { ...s, provenance: overrideToManualProv(s.provenance) }
-            : s,
+          !prevSummaryIds.has(s.id) ? { ...s, provenance: reviewProv } : s,
         ),
         experience: migratedDraft.experience.map((e) =>
-          !baseMaster.experience.some((b) => b.id === e.id)
+          !prevExpIds.has(e.id)
             ? {
                 ...e,
-                provenance: overrideToManualProv(e.provenance),
-                bullets: e.bullets.map((b) => ({ ...b, provenance: overrideToManualProv(b.provenance) })),
+                provenance: reviewProv,
+                bullets: e.bullets.map((b) => ({ ...b, provenance: reviewProv })),
               }
             : e,
         ),
         skills: migratedDraft.skills.map((s) =>
-          !baseMaster.skills.some((b) => b.id === s.id)
-            ? { ...s, provenance: overrideToManualProv(s.provenance) }
-            : s,
+          !prevSkillIds.has(s.id) ? { ...s, provenance: reviewProv } : s,
         ),
         education: migratedDraft.education.map((ed) =>
-          !baseMaster.education.some((b) => b.id === ed.id)
-            ? { ...ed, provenance: overrideToManualProv(ed.provenance) }
-            : ed,
+          !prevEduIds.has(ed.id) ? { ...ed, provenance: reviewProv } : ed,
         ),
-        sourceDocuments: baseMaster.sourceDocuments,
+        certifications: migratedDraft.certifications.map((c) =>
+          !prevCertIds.has(c.id) ? { ...c, provenance: reviewProv } : c,
+        ),
+        projects: migratedDraft.projects.map((p) =>
+          !prevProjIds.has(p.id) ? { ...p, provenance: reviewProv } : p,
+        ),
+        languages: migratedDraft.languages.map((l) =>
+          !prevLangIds.has(l.id) ? { ...l, provenance: reviewProv } : l,
+        ),
+        sourceDocuments: preMerge.sourceDocuments,
       });
 
-      if (!working.cvDrafts.some((d) => d.kind === "master" && d.status !== "archived")) {
-        const md = composeMasterResumeMarkdown(working);
-        if (md.trim()) {
-          working.cvDrafts = [
-            createResumeVersion(
-              {
-                name: "Master CV",
-                kind: "master",
-                targetRole: working.identity.headline || working.targetRoles[0] || "General",
-                status: "ready",
-                contentMarkdown: md,
-                note: `Migrated from ${nc.source}`,
-              },
-              now,
-            ),
-            ...working.cvDrafts,
-          ];
+      for (const conflict of preview.conflictingExperience) {
+        const queuedConflict = proposeCareerMemorySuggestion(working, {
+          category: "fact",
+          title: `Legacy Settings role conflict: ${conflict.existingLabel} (review)`,
+          content: `${conflict.incoming.role}${conflict.incoming.company ? ` @ ${conflict.incoming.company}` : ""}: ${conflict.incoming.bullets.map((b) => b.text).join("; ")}`,
+          sourceType: "manual",
+          sourceLabel: nc.source,
+        });
+        if (queuedConflict.suggestion) {
+          working = queuedConflict.profile;
+          reviewFields.push(`${nc.source} (${conflict.existingLabel}) -> Pending Review Queue`);
+          reviewCount += 1;
         }
       }
 
-      migratedFields.push(`${nc.source} -> structured Career records & Master CV`);
+      migratedFields.push(`${nc.source} -> structured Career records (awaiting confirmation)`);
       migratedCount += 1;
       contentMutated = true;
     } else {

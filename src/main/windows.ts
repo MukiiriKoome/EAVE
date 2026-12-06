@@ -292,6 +292,7 @@ export function createControlWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: false,
+      plugins: true,
       // Keep audio capture, VAD, and local Whisper running smoothly when the user
       // chooses to hide or minimize the main window during a live call.
       backgroundThrottling: false,

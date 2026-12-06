@@ -35,7 +35,7 @@ import {
   type CareerProfileUnion,
   type MasterProfile,
 } from "./career";
-import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId } from "./careerWorkflows";
+import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId, type RefinementScope } from "./careerWorkflows";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -1111,6 +1111,7 @@ export function buildContentSecurityPolicy(isDev: boolean, devOrigin?: string): 
     "font-src 'self' data:",
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
+    "frame-src 'self' blob:",
     `connect-src ${connectSrc}`,
     "object-src 'none'",
     "base-uri 'self'",
@@ -1284,6 +1285,9 @@ export interface ValidatedCareerWorkflowPayload {
   targetCountryOrMarket?: string;
   userInstructions?: string;
   extraInput?: string;
+  targetVersionId?: string;
+  targetVersionName?: string;
+  refinementScope?: RefinementScope;
   userConfirmedExternalSend?: boolean;
 }
 
@@ -1311,16 +1315,29 @@ export function validateCareerWorkflowPayload(input: unknown): ValidatedCareerWo
     return val;
   };
 
+  const rawScope = checkOptionalText("refinementScope", 32);
+  const refinementScope: RefinementScope | undefined =
+    rawScope === "full" ||
+    rawScope === "summary" ||
+    rawScope === "experience" ||
+    rawScope === "skills" ||
+    rawScope === "section"
+      ? rawScope
+      : undefined;
+
   return {
     requestId,
     workflowId,
-    activeResumeMarkdown: checkOptionalText("activeResumeMarkdown", 60_000),
+    activeResumeMarkdown: checkOptionalText("activeResumeMarkdown", 80_000),
     jobDescriptionText: checkOptionalText("jobDescriptionText", 30_000),
     targetRole: checkOptionalText("targetRole", 180),
     targetCompany: checkOptionalText("targetCompany", 160),
     targetCountryOrMarket: checkOptionalText("targetCountryOrMarket", 120),
     userInstructions: checkOptionalText("userInstructions", 4_000),
-    extraInput: checkOptionalText("extraInput", 30_000),
+    extraInput: checkOptionalText("extraInput", 40_000),
+    targetVersionId: checkOptionalText("targetVersionId", 140),
+    targetVersionName: checkOptionalText("targetVersionName", 160),
+    refinementScope,
     userConfirmedExternalSend: asBoolean(clean.userConfirmedExternalSend),
   };
 }
@@ -1372,4 +1389,91 @@ export function validateCareerProfileSavePayload(input: unknown): CareerProfileU
     }
     throw new Error("Invalid career profile payload structure (neither v1 nor v2).");
   }
+}
+
+export function validateInterviewConfigPayload(input: unknown): Record<string, unknown> {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid interview configuration payload.");
+  }
+  assertRawCareerPayloadWithinLimit(input, 512_000);
+  const stripped = stripDangerousKeys(input);
+  assertCareerProfileNoSecrets(stripped);
+  return stripped;
+}
+
+export function validateInterviewStartPayload(input: unknown): {
+  requestId: string;
+  configId?: string;
+  inlineConfig?: Record<string, unknown>;
+  conversationId: string;
+  userConfirmedExternalSend?: boolean;
+} {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid interview start request.");
+  }
+  const clean = stripDangerousKeys(input);
+  const requestId = (asBoundedString(clean.requestId, 120) ?? "").trim();
+  const conversationId = (asBoundedString(clean.conversationId, 120) ?? "").trim();
+  if (!requestId || !conversationId) {
+    throw new Error("Interview start requires requestId and conversationId.");
+  }
+  const configId = (asBoundedString(clean.configId, 80) ?? "").trim();
+  const inlineConfig = isPlainObject(clean.inlineConfig)
+    ? validateInterviewConfigPayload(clean.inlineConfig)
+    : undefined;
+  return {
+    requestId,
+    ...(configId ? { configId } : {}),
+    ...(inlineConfig ? { inlineConfig } : {}),
+    conversationId,
+    ...(clean.userConfirmedExternalSend === true ? { userConfirmedExternalSend: true } : {}),
+  };
+}
+
+export function validateInterviewSubmitPayload(input: unknown): {
+  requestId: string;
+  sessionId: string;
+  answerText: string;
+  submissionKey: string;
+  inputSource: "manual" | "voice";
+  userConfirmedExternalSend?: boolean;
+} {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid interview answer submission.");
+  }
+  const clean = stripDangerousKeys(input);
+  const requestId = (asBoundedString(clean.requestId, 120) ?? "").trim();
+  const sessionId = (asBoundedString(clean.sessionId, 80) ?? "").trim();
+  const submissionKey = (asBoundedString(clean.submissionKey, 160) ?? "").trim();
+  const answerText = (asBoundedString(clean.answerText, 8_000) ?? "").trim();
+  if (!requestId || !sessionId || !submissionKey || !answerText) {
+    throw new Error("Missing required interview submission fields.");
+  }
+  if (looksLikeSecretValue(answerText)) {
+    throw new Error("Secrets or API keys cannot be submitted inside interview answers.");
+  }
+  return {
+    requestId,
+    sessionId,
+    answerText,
+    submissionKey,
+    inputSource: clean.inputSource === "voice" ? "voice" : "manual",
+    ...(clean.userConfirmedExternalSend === true ? { userConfirmedExternalSend: true } : {}),
+  };
+}
+
+export function validateInterviewEndPayload(input: unknown): {
+  requestId: string;
+  sessionId: string;
+} {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid interview end payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const requestId = (asBoundedString(clean.requestId, 120) ?? "").trim();
+  const sessionId = (asBoundedString(clean.sessionId, 80) ?? "").trim();
+  if (!requestId || !sessionId) {
+    throw new Error("Interview end requires requestId and sessionId.");
+  }
+  return { requestId, sessionId };
 }

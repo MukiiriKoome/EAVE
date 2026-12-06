@@ -52,9 +52,19 @@ function InlineRuns({ text }: { text: string }): JSX.Element {
   const runs = parseAtsInlineRuns(text);
   return (
     <>
-      {runs.map((run, idx) =>
-        run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>,
-      )}
+      {runs.map((run, idx) => {
+        if (run.href) {
+          return (
+            <a key={idx} href={run.href} target="_blank" rel="noreferrer noopener">
+              {run.text}
+            </a>
+          );
+        }
+        if (run.code) return <code key={idx}>{run.text}</code>;
+        if (run.bold) return <strong key={idx}>{run.text}</strong>;
+        if (run.italic) return <em key={idx}>{run.text}</em>;
+        return <span key={idx}>{run.text}</span>;
+      })}
     </>
   );
 }
@@ -74,15 +84,55 @@ export function CvDocumentBody({
   return (
     <div className={`eave-cv-sheet ${className}`.trim()}>
       {blocks.map((block, idx) => {
-        if (block.type === "ul") {
+        if (block.type === "hr") {
+          return <hr key={idx} />;
+        }
+        if (block.type === "ul" || block.type === "ol") {
+          const ListTag = block.type;
           return (
-            <ul key={idx}>
+            <ListTag key={idx}>
               {block.items.map((item, j) => (
                 <li key={j}>
                   <InlineRuns text={item} />
                 </li>
               ))}
-            </ul>
+            </ListTag>
+          );
+        }
+        if (block.type === "table") {
+          return (
+            <table key={idx}>
+              <thead>
+                <tr>
+                  {block.headers.map((h, hIdx) => (
+                    <th key={hIdx}>
+                      <InlineRuns text={h} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {row.map((cell, cIdx) => (
+                      <td key={cIdx}>
+                        <InlineRuns text={cell} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          );
+        }
+        if (block.type === "h3") {
+          return (
+            <h3 key={idx} className={block.dateSuffix ? "eave-cv-role-row" : undefined}>
+              <span>
+                <InlineRuns text={block.text} />
+              </span>
+              {block.dateSuffix && <span className="eave-cv-role-date">{block.dateSuffix}</span>}
+            </h3>
           );
         }
         const Tag = block.type;

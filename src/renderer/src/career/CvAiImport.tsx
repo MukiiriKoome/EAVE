@@ -304,76 +304,118 @@ export function CvAiImport({
       }
     }
 
-    // Apply experience (add new entries)
+    // Apply experience (deduplicated against existing records)
     if (parsedData.experience.length > 0) {
-      const newExpEntries = parsedData.experience.map(exp => {
-        const dateParts = exp.dateRange.split(/[-–—]/);
-        const startDate = dateParts[0]?.trim() || "";
-        const endDatePart = dateParts[1]?.trim() || "";
-        const current = /present|current|now/i.test(exp.dateRange);
+      const existingExpKeys = new Set(
+        updatedCareer.experience.map(
+          (e) => `${e.role.trim().toLowerCase()}|${e.company.trim().toLowerCase()}`,
+        ),
+      );
+      const newExpEntries = parsedData.experience
+        .filter(
+          (exp) =>
+            !existingExpKeys.has(
+              `${exp.title.trim().toLowerCase()}|${exp.company.trim().toLowerCase()}`,
+            ),
+        )
+        .map((exp) => {
+          const dateParts = exp.dateRange.split(/[-–—]/);
+          const startDate = dateParts[0]?.trim() || "";
+          const endDatePart = dateParts[1]?.trim() || "";
+          const current = /present|current|now/i.test(exp.dateRange);
 
-        return {
-          id: createCareerId("exp"),
-          role: exp.title,
-          company: exp.company,
-          location: exp.location,
-          startDate,
-          endDate: current ? "" : endDatePart,
-          current,
-          summary: "",
-          responsibilities: [],
-          bullets: exp.bullets.map(b => ({
-            id: createCareerId("bul"),
-            text: b,
+          return {
+            id: createCareerId("exp"),
+            role: exp.title,
+            company: exp.company,
+            location: exp.location,
+            startDate,
+            endDate: current ? "" : endDatePart,
+            current,
+            summary: "",
+            responsibilities: [],
+            bullets: exp.bullets.map((b) => ({
+              id: createCareerId("bul"),
+              text: b,
+              provenance: prov,
+            })),
+            skillsUsed: [],
             provenance: prov,
-          })),
-          skillsUsed: [],
-          provenance: prov,
-        };
-      });
-      updatedCareer.experience = [...newExpEntries, ...updatedCareer.experience];
-      hasChanges = true;
+          };
+        });
+      if (newExpEntries.length > 0) {
+        updatedCareer.experience = [...newExpEntries, ...updatedCareer.experience];
+        hasChanges = true;
+      }
     }
 
-    // Apply education
+    // Apply education (deduplicated against existing records)
     if (parsedData.education.length > 0) {
-      const newEduEntries = parsedData.education.map(edu => ({
-        id: createCareerId("edu"),
-        institution: edu.institution,
-        degree: edu.degree,
-        dateRange: edu.dateRange,
-        details: edu.details,
-        provenance: prov,
-      }));
-      updatedCareer.education = [...newEduEntries, ...updatedCareer.education];
-      hasChanges = true;
+      const existingEduKeys = new Set(
+        updatedCareer.education.map(
+          (e) => `${e.institution.trim().toLowerCase()}|${e.degree.trim().toLowerCase()}`,
+        ),
+      );
+      const newEduEntries = parsedData.education
+        .filter(
+          (edu) =>
+            !existingEduKeys.has(
+              `${edu.institution.trim().toLowerCase()}|${edu.degree.trim().toLowerCase()}`,
+            ),
+        )
+        .map((edu) => ({
+          id: createCareerId("edu"),
+          institution: edu.institution,
+          degree: edu.degree,
+          dateRange: edu.dateRange,
+          details: edu.details,
+          provenance: prov,
+        }));
+      if (newEduEntries.length > 0) {
+        updatedCareer.education = [...newEduEntries, ...updatedCareer.education];
+        hasChanges = true;
+      }
     }
 
-    // Apply certifications
+    // Apply certifications (deduplicated)
     if (parsedData.certifications.length > 0) {
-      const newCertEntries = parsedData.certifications.map(cert => ({
-        id: createCareerId("cert"),
-        name: cert,
-        issuer: "",
-        date: "",
-        provenance: prov,
-      }));
-      updatedCareer.certifications = [...newCertEntries, ...updatedCareer.certifications];
-      hasChanges = true;
+      const existingCertKeys = new Set(
+        updatedCareer.certifications.map((c) => c.name.trim().toLowerCase()),
+      );
+      const newCertEntries = parsedData.certifications
+        .filter((cert) => !existingCertKeys.has(cert.trim().toLowerCase()))
+        .map((cert) => ({
+          id: createCareerId("cert"),
+          name: cert,
+          issuer: "",
+          date: "",
+          provenance: prov,
+        }));
+      if (newCertEntries.length > 0) {
+        updatedCareer.certifications = [...newCertEntries, ...updatedCareer.certifications];
+        hasChanges = true;
+      }
     }
 
-    // Apply projects
+    // Apply projects (deduplicated)
     if (parsedData.projects.length > 0) {
-      const newProjEntries = parsedData.projects.map(proj => ({
-        id: createCareerId("prj"),
-        name: proj.name,
-        description: proj.description,
-        technologies: proj.technologies,
-        url: proj.url || "",
-        provenance: prov,
-      }));
-      updatedCareer.projects = [...newProjEntries, ...updatedCareer.projects];
-      hasChanges = true;
+      const existingProjKeys = new Set(
+        updatedCareer.projects.map((p) => p.name.trim().toLowerCase()),
+      );
+      const newProjEntries = parsedData.projects
+        .filter((proj) => !existingProjKeys.has(proj.name.trim().toLowerCase()))
+        .map((proj) => ({
+          id: createCareerId("prj"),
+          name: proj.name,
+          description: proj.description,
+          technologies: proj.technologies,
+          url: proj.url || "",
+          provenance: prov,
+        }));
+      if (newProjEntries.length > 0) {
+        updatedCareer.projects = [...newProjEntries, ...updatedCareer.projects];
+        hasChanges = true;
+      }
     }
 
     // Apply languages
@@ -457,6 +499,14 @@ export function CvAiImport({
           importedAt: now,
           charCount: extraction.charCount,
           excerpt: extraction.text.slice(0, 24_000),
+          ...(extraction.qualityReport
+            ? {
+                extractionStatus: extraction.qualityReport.status,
+                qualityIssues: extraction.qualityReport.issues
+                  .map((i) => `${i.title}: ${i.detail}`)
+                  .slice(0, 12),
+              }
+            : {}),
           ...preservedMeta,
         };
         updatedCareer.sourceDocuments = [
@@ -653,6 +703,19 @@ export function CvAiImport({
           </Button>
         </div>
       </div>
+
+      {extraction?.qualityReport && extraction.qualityReport.status !== "ok" && (
+        <Notice
+          tone={extraction.qualityReport.status === "poor" ? "error" : "warning"}
+          compact
+          title={
+            extraction.qualityReport.status === "poor"
+              ? "Poor text extraction detected"
+              : "Extraction warnings detected"
+          }
+          message={`${extraction.qualityReport.issues.map((i) => i.title).join(" · ")}. Review all extracted fields carefully — AI suggestions remain excluded from live prompts until you confirm them in Career Memory.`}
+        />
+      )}
 
       {pendingConsent && (
         <Notice

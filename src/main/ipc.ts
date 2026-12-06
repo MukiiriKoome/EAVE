@@ -14,6 +14,8 @@ import {
   escapeHtml,
   exportResumeToAtsBodyHtml,
 } from "@shared/careerLocalAnalysis";
+import { isMasterProfile, normalizeMasterProfile } from "@shared/career";
+import { createInterviewConfig, type InterviewConfig } from "@shared/interview";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { sanitizeErrorText } from "@shared/feedback";
@@ -27,6 +29,10 @@ import {
   validateCareerProfileSavePayload,
   validateCareerWorkflowPayload,
   validateCvBufferPayload,
+  validateInterviewConfigPayload,
+  validateInterviewEndPayload,
+  validateInterviewStartPayload,
+  validateInterviewSubmitPayload,
   validateLlmRequest,
   validateOpenOriginalPayload,
   validateOverlaySyncPayload,
@@ -38,8 +44,23 @@ import {
 } from "@shared/ipcValidation";
 import { extractResumeDocument } from "./documents/extractDocument";
 import {
+  finishInterviewSessionWithTransport,
+  pauseInterviewSessionInCareer,
+  recoverInterruptedInterviewSessions,
+  resumeInterviewSessionInCareer,
+  startInterviewSessionWithTransport,
+  submitInterviewAnswerWithTransport,
+} from "./interviewEngine";
+import {
+  buildCompleteCareerArchive,
+  commitStagedBackupRestore,
+  inspectAndStageCareerBackup,
+  MAX_CAREER_ARCHIVE_BYTES,
+} from "./documents/careerArchive";
+import {
   commitOriginalDocument,
   deleteOriginalDocument,
+  readOriginalDocumentPreviewPayload,
   readOriginalDocumentPreviewText,
   registerOriginalDocumentsUserDataDirResolver,
   resolveSafeOriginalDocumentPath,
@@ -47,6 +68,7 @@ import {
 } from "./documents/originalDocuments";
 import {
   getCareerProfile,
+  migrateLegacySettingsIntoCareerStore,
   registerCareerControlWindowResolver,
   registerCareerUserDataDirResolver,
   resetCareerProfile,
@@ -56,6 +78,7 @@ import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
 import { safeSendToWebContents } from "./safeIpc";
 import type { ApiKeyProvider } from "@shared/types";
 import {
+  clearLegacyCareerFieldsFromSettings,
   getOverlayRendererSettings,
   getRendererSettings,
   getSettings,
@@ -146,6 +169,7 @@ const activeLlm = new Map<
 >();
 const activeSummaries = new Map<number, AbortController>();
 const activeCareerWorkflows = new Map<string, AbortController>();
+const activeInterviewRequests = new Map<string, AbortController>();
 let latestCareerRequestId = "";
 const senderSessionGeneration = new Map<number, number>();
 const trackedSenders = new Set<number>();
@@ -186,6 +210,10 @@ export function abortAllActiveLlmStreams(): void {
     controller.abort();
   }
   activeCareerWorkflows.clear();
+  for (const [, controller] of activeInterviewRequests.entries()) {
+    controller.abort();
+  }
+  activeInterviewRequests.clear();
   benchmarkController?.abort();
   benchmarkController = null;
 }
@@ -273,6 +301,10 @@ export function registerIpc(): void {
     applyOverlayWorkspaceVisibility();
     clearDiagnosticsHistory(getSettings());
     return next;
+  });
+  ipcMain.handle(IPC.settingsClearLegacyCareer, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return clearLegacyCareerFieldsFromSettings();
   });
 
   // ---- cloud STT (single utterance) ----
@@ -813,6 +845,22 @@ export function registerIpc(): void {
     }
   });
 
+  ipcMain.handle(IPC.documentsReadOriginalPreview, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    try {
+      const valid = validateOpenOriginalPayload(raw);
+      return readOriginalDocumentPreviewPayload(valid);
+    } catch (err) {
+      return {
+        ok: false,
+        format: "pdf" as const,
+        fileName: "document",
+        binaryAvailable: false,
+        error: sanitizeErrorText(err) || "Could not load original document preview.",
+      };
+    }
+  });
+
   ipcMain.handle(IPC.documentsDeleteOriginal, (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
     const storedFileId = validateStoredOriginalId(raw);
@@ -821,9 +869,29 @@ export function registerIpc(): void {
   });
 
   // ---- career intelligence (control window ONLY — never exposed to overlay) ----
+  // Run safe, idempotent additive migration once on startup so live interviews immediately see legacy profile records.
+  try {
+    migrateLegacySettingsIntoCareerStore(getSettings());
+    const recovered = recoverInterruptedInterviewSessions(getCareerProfile());
+    if (recovered.changed) {
+      saveCareerProfile(recovered.career);
+    }
+  } catch (err) {
+    console.warn(
+      "[career] Startup legacy settings migration skipped:",
+      sanitizeErrorText(err) || "unknown error",
+    );
+  }
+
   ipcMain.handle(IPC.careerGet, (e) => {
     assertTrustedSender(e, ["control"]);
-    return getCareerProfile();
+    const migrated = migrateLegacySettingsIntoCareerStore(getSettings());
+    return migrated.career;
+  });
+
+  ipcMain.handle(IPC.careerMigrateLegacy, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return migrateLegacySettingsIntoCareerStore(getSettings());
   });
 
   ipcMain.handle(IPC.careerSave, (e, next: unknown) => {
@@ -835,6 +903,165 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.careerReset, (e) => {
     assertTrustedSender(e, ["control"]);
     return resetCareerProfile();
+  });
+
+  ipcMain.handle(IPC.careerExportArchive, async (e) => {
+    assertTrustedSender(e, ["control"]);
+    const control = getControlWindow();
+    const saveOpts = {
+      title: "Export Complete Career Archive",
+      defaultPath: "eave-career-archive.zip",
+      filters: [{ name: "Eave Career Archive (.zip)", extensions: ["zip"] }],
+    };
+    const chosen = control
+      ? await dialog.showSaveDialog(control, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (chosen.canceled || !chosen.filePath) {
+      return { cancelled: true };
+    }
+    try {
+      const built = buildCompleteCareerArchive(getCareerProfile());
+      writeFileSync(chosen.filePath, built.archiveBuffer);
+      return {
+        cancelled: false,
+        fileName: basename(chosen.filePath),
+        bundledOriginalsCount: built.bundledOriginalsCount,
+        missingOriginals: built.missingOriginals,
+      };
+    } catch (err) {
+      return {
+        cancelled: false,
+        error: sanitizeErrorText(err) || "Could not create Career Archive.",
+      };
+    }
+  });
+
+  ipcMain.handle(IPC.careerInspectBackup, async (e) => {
+    assertTrustedSender(e, ["control"]);
+    const control = getControlWindow();
+    const openOpts = {
+      title: "Select Career Backup (.zip or .json)",
+      properties: ["openFile" as const],
+      filters: [
+        { name: "Career Backups (.zip, .json)", extensions: ["zip", "json"] },
+        { name: "Complete Career Archive (.zip)", extensions: ["zip"] },
+        { name: "Portable Career JSON (.json)", extensions: ["json"] },
+      ],
+    };
+    const picked = control
+      ? await dialog.showOpenDialog(control, openOpts)
+      : await dialog.showOpenDialog(openOpts);
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { cancelled: true };
+    }
+    const filePath = picked.filePaths[0];
+    const fileName = basename(filePath);
+    try {
+      const stats = statSync(filePath);
+      if (stats.size > MAX_CAREER_ARCHIVE_BYTES) {
+        return {
+          cancelled: false,
+          inspection: {
+            ok: false,
+            kind: fileName.toLowerCase().endsWith(".zip") ? "archive" : "json",
+            fileName,
+            error: "Backup file exceeds the 64 MB safety limit.",
+            warnings: [],
+            hashMismatches: [],
+            missingOriginals: [],
+            isOlderThanCurrent: false,
+            currentUpdatedAt: getCareerProfile().updatedAt,
+            hasExistingCareerData: true,
+          },
+        };
+      }
+      const buffer = readFileSync(filePath);
+      const res = inspectAndStageCareerBackup({
+        fileName,
+        buffer,
+        currentCareer: getCareerProfile(),
+      });
+      return { cancelled: false, ...res };
+    } catch (err) {
+      return {
+        cancelled: false,
+        inspection: {
+          ok: false,
+          kind: fileName.toLowerCase().endsWith(".zip") ? "archive" : "json",
+          fileName,
+          error: sanitizeErrorText(err) || "Could not read selected backup file.",
+          warnings: [],
+          hashMismatches: [],
+          missingOriginals: [],
+          isOlderThanCurrent: false,
+          currentUpdatedAt: getCareerProfile().updatedAt,
+          hasExistingCareerData: true,
+        },
+      };
+    }
+  });
+
+  ipcMain.handle(IPC.careerInspectBackupBuffer, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const currentCareer = getCareerProfile();
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof (raw as { fileName?: unknown }).fileName !== "string"
+    ) {
+      return {
+        inspection: {
+          ok: false,
+          kind: "json" as const,
+          error: "Invalid backup upload payload.",
+          warnings: [],
+          hashMismatches: [],
+          missingOriginals: [],
+          isOlderThanCurrent: false,
+          currentUpdatedAt: currentCareer.updatedAt,
+          hasExistingCareerData: true,
+        },
+      };
+    }
+    const fileName = basename((raw as { fileName: string }).fileName.trim()) || "backup";
+    const dataRaw = (raw as { data?: unknown }).data;
+    const buffer =
+      dataRaw instanceof Uint8Array
+        ? Buffer.from(dataRaw)
+        : dataRaw instanceof ArrayBuffer
+          ? Buffer.from(dataRaw)
+          : ArrayBuffer.isView(dataRaw)
+            ? Buffer.from(dataRaw.buffer, dataRaw.byteOffset, dataRaw.byteLength)
+            : null;
+    if (!buffer || buffer.byteLength === 0 || buffer.byteLength > MAX_CAREER_ARCHIVE_BYTES) {
+      return {
+        inspection: {
+          ok: false,
+          kind: fileName.toLowerCase().endsWith(".zip") ? ("archive" as const) : ("json" as const),
+          fileName,
+          error: "Backup file is empty or exceeds the 64 MB safety limit.",
+          warnings: [],
+          hashMismatches: [],
+          missingOriginals: [],
+          isOlderThanCurrent: false,
+          currentUpdatedAt: currentCareer.updatedAt,
+          hasExistingCareerData: true,
+        },
+      };
+    }
+    return inspectAndStageCareerBackup({
+      fileName,
+      buffer,
+      currentCareer,
+    });
+  });
+
+  ipcMain.handle(IPC.careerConfirmRestore, (e, inspectionId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof inspectionId !== "string" || !inspectionId.trim()) {
+      throw new Error("Missing backup review handle.");
+    }
+    return commitStagedBackupRestore(inspectionId.trim(), (next) => saveCareerProfile(next));
   });
 
   ipcMain.handle(IPC.careerRunWorkflow, async (e, raw: unknown) => {
@@ -892,6 +1119,203 @@ export function registerIpc(): void {
     }
   });
 
+  // ---- structured interview simulator (control window ONLY — never overlay) ----
+  ipcMain.handle(IPC.interviewSaveConfig, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateInterviewConfigPayload(raw) as Partial<InterviewConfig>;
+    const current = getCareerProfile();
+    if (!isMasterProfile(current)) {
+      throw new Error("Interview configurations require Career v2 storage.");
+    }
+    const now = Date.now();
+    const existing = valid.id
+      ? (current.interviewConfigs ?? []).find((c) => c.id === valid.id)
+      : undefined;
+    const savedCfg = createInterviewConfig(
+      {
+        ...(existing ?? {}),
+        ...valid,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      },
+      now,
+    );
+    const next = normalizeMasterProfile({
+      ...current,
+      updatedAt: now,
+      interviewConfigs: [
+        savedCfg,
+        ...(current.interviewConfigs ?? []).filter((c) => c.id !== savedCfg.id),
+      ].slice(0, 30),
+    });
+    return saveCareerProfile(next);
+  });
+
+  ipcMain.handle(IPC.interviewDeleteConfig, (e, rawId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof rawId !== "string" || !rawId.trim()) {
+      throw new Error("Invalid interview configuration ID.");
+    }
+    const current = getCareerProfile();
+    if (!isMasterProfile(current)) return current;
+    const next = normalizeMasterProfile({
+      ...current,
+      updatedAt: Date.now(),
+      interviewConfigs: (current.interviewConfigs ?? []).filter((c) => c.id !== rawId.trim()),
+    });
+    return saveCareerProfile(next);
+  });
+
+  ipcMain.handle(IPC.interviewStart, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateInterviewStartPayload(raw);
+    const prev = activeInterviewRequests.get(valid.requestId);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    activeInterviewRequests.set(valid.requestId, controller);
+    const onDestroyed = (): void => controller.abort();
+    e.sender.once("destroyed", onDestroyed);
+    try {
+      const res = await startInterviewSessionWithTransport({
+        career: getCareerProfile(),
+        settings: getSettings(),
+        configId: valid.configId,
+        inlineConfig: valid.inlineConfig as Partial<InterviewConfig> | undefined,
+        conversationId: valid.conversationId,
+        userConfirmedExternalSend: valid.userConfirmedExternalSend,
+        callerSignal: controller.signal,
+        getModelInfo: getCachedModelInfo,
+        transport: (s, conv, maxTok, sig) =>
+          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
+            requestId: valid.requestId,
+            kind: "career",
+            idleTimeoutMs: 35_000,
+            totalTimeoutMs: 62_000,
+          }),
+      });
+      if (res.ok && res.career) {
+        const saved = saveCareerProfile(res.career);
+        return { ok: true, session: res.session, career: saved };
+      }
+      return res;
+    } finally {
+      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
+      if (activeInterviewRequests.get(valid.requestId) === controller) {
+        activeInterviewRequests.delete(valid.requestId);
+      }
+    }
+  });
+
+  ipcMain.handle(IPC.interviewSubmitAnswer, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateInterviewSubmitPayload(raw);
+    const prev = activeInterviewRequests.get(valid.requestId);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    activeInterviewRequests.set(valid.requestId, controller);
+    const onDestroyed = (): void => controller.abort();
+    e.sender.once("destroyed", onDestroyed);
+    try {
+      const res = await submitInterviewAnswerWithTransport({
+        career: getCareerProfile(),
+        settings: getSettings(),
+        sessionId: valid.sessionId,
+        answerText: valid.answerText,
+        submissionKey: valid.submissionKey,
+        inputSource: valid.inputSource,
+        userConfirmedExternalSend: valid.userConfirmedExternalSend,
+        callerSignal: controller.signal,
+        getModelInfo: getCachedModelInfo,
+        transport: (s, conv, maxTok, sig) =>
+          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
+            requestId: valid.requestId,
+            kind: "career",
+            idleTimeoutMs: 35_000,
+            totalTimeoutMs: 62_000,
+          }),
+      });
+      if (res.career) {
+        const saved = saveCareerProfile(res.career);
+        return { ...res, career: saved };
+      }
+      return res;
+    } finally {
+      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
+      if (activeInterviewRequests.get(valid.requestId) === controller) {
+        activeInterviewRequests.delete(valid.requestId);
+      }
+    }
+  });
+
+  ipcMain.handle(IPC.interviewPause, (e, rawSessionId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof rawSessionId !== "string" || !rawSessionId.trim()) {
+      throw new Error("Invalid interview session ID.");
+    }
+    const paused = pauseInterviewSessionInCareer(getCareerProfile(), rawSessionId.trim(), "paused");
+    if (!paused) return { ok: false };
+    const saved = saveCareerProfile(paused.career);
+    return { ok: true, session: paused.session, career: saved };
+  });
+
+  ipcMain.handle(IPC.interviewResume, (e, rawSessionId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof rawSessionId !== "string" || !rawSessionId.trim()) {
+      throw new Error("Invalid interview session ID.");
+    }
+    const resumed = resumeInterviewSessionInCareer(getCareerProfile(), rawSessionId.trim());
+    if (!resumed) return { ok: false };
+    const saved = saveCareerProfile(resumed.career);
+    return { ok: true, session: resumed.session, career: saved };
+  });
+
+  ipcMain.handle(IPC.interviewEnd, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateInterviewEndPayload(raw);
+    const prev = activeInterviewRequests.get(valid.requestId);
+    if (prev) prev.abort();
+    const controller = new AbortController();
+    activeInterviewRequests.set(valid.requestId, controller);
+    const onDestroyed = (): void => controller.abort();
+    e.sender.once("destroyed", onDestroyed);
+    try {
+      const res = await finishInterviewSessionWithTransport({
+        career: getCareerProfile(),
+        settings: getSettings(),
+        sessionId: valid.sessionId,
+        callerSignal: controller.signal,
+        getModelInfo: getCachedModelInfo,
+        transport: (s, conv, maxTok, sig) =>
+          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
+            requestId: valid.requestId,
+            kind: "career",
+            idleTimeoutMs: 35_000,
+            totalTimeoutMs: 35_000,
+          }),
+      });
+      if (res.ok && res.career) {
+        const saved = saveCareerProfile(res.career);
+        return { ok: true, session: res.session, career: saved };
+      }
+      return res;
+    } finally {
+      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
+      if (activeInterviewRequests.get(valid.requestId) === controller) {
+        activeInterviewRequests.delete(valid.requestId);
+      }
+    }
+  });
+
+  ipcMain.on(IPC.interviewCancel, (e, rawRequestId: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    if (typeof rawRequestId !== "string" || !rawRequestId.trim()) return;
+    const ctrl = activeInterviewRequests.get(rawRequestId.trim());
+    if (ctrl) {
+      ctrl.abort();
+      activeInterviewRequests.delete(rawRequestId.trim());
+    }
+  });
+
   ipcMain.handle(IPC.careerExportFile, async (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
     const valid = validateCareerExportPayload(raw);
@@ -940,17 +1364,27 @@ export function registerIpc(): void {
                   --cv-pdf-ink: #111827;
                   --cv-pdf-muted: #4b5563;
                   --cv-pdf-rule: #d1d5db;
-                  --cv-pdf-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                  --cv-pdf-accent: #1d4ed8;
+                  --cv-pdf-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
                 }
                 @page { margin: 18mm; size: A4; }
-                body { font-family: var(--cv-pdf-font); background: var(--cv-pdf-bg); color: var(--cv-pdf-ink); font-size: 11pt; line-height: 1.5; max-width: 100%; margin: 0; padding: 0; }
-                h1 { font-size: 20pt; font-weight: 700; color: var(--cv-pdf-ink); margin: 0 0 4pt 0; padding-bottom: 4pt; }
-                h2 { font-size: 12pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cv-pdf-ink); margin: 14pt 0 6pt 0; border-bottom: 1px solid var(--cv-pdf-rule); padding-bottom: 2pt; page-break-after: avoid; }
-                h3 { font-size: 11pt; font-weight: 600; color: var(--cv-pdf-ink); margin: 10pt 0 3pt 0; page-break-after: avoid; }
+                body { font-family: var(--cv-pdf-font); background: var(--cv-pdf-bg); color: var(--cv-pdf-ink); font-size: 10.5pt; line-height: 1.5; max-width: 100%; margin: 0; padding: 0; overflow-wrap: anywhere; }
+                h1 { font-size: 18pt; font-weight: 700; color: var(--cv-pdf-ink); margin: 0 0 4pt 0; padding-bottom: 4pt; }
+                h2 { font-size: 11.5pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--cv-pdf-ink); margin: 14pt 0 6pt 0; border-bottom: 1px solid var(--cv-pdf-rule); padding-bottom: 2pt; page-break-after: avoid; break-after: avoid; }
+                h3 { font-size: 10.5pt; font-weight: 600; color: var(--cv-pdf-ink); margin: 10pt 0 3pt 0; page-break-after: avoid; break-after: avoid; }
+                h3.eave-cv-role-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10pt; flex-wrap: wrap; }
+                .eave-cv-role-date { font-size: 9.5pt; font-weight: 500; color: var(--cv-pdf-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
                 p { margin: 0 0 6pt 0; }
-                ul { margin: 0 0 8pt 16pt; padding-left: 14pt; }
+                ul, ol { margin: 0 0 8pt 16pt; padding-left: 14pt; }
                 li { margin: 2pt 0; break-inside: avoid; }
                 strong { font-weight: 600; }
+                a { color: var(--cv-pdf-accent); text-decoration: none; }
+                code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: #f3f4f6; padding: 1pt 3pt; border-radius: 2pt; }
+                hr { border: none; border-top: 1px solid var(--cv-pdf-rule); margin: 10pt 0; }
+                table { width: 100%; border-collapse: collapse; margin: 6pt 0 10pt; font-size: 9.5pt; }
+                th, td { border: 1px solid var(--cv-pdf-rule); padding: 4pt 6pt; text-align: left; vertical-align: top; }
+                th { background: #f9fafb; font-weight: 600; }
+                tr { break-inside: avoid; }
               </style>
             </head>
             <body>${bodyHtml}</body>

@@ -44,6 +44,7 @@ import {
   ToastViewport,
   Tooltip,
 } from "../components/ui";
+import type { CareerNavigationTarget } from "../career/CareerWorkspace";
 import { LivePanel } from "./LivePanel";
 import type { SettingsSection } from "./SettingsPanel";
 
@@ -115,6 +116,8 @@ export function ControlApp(): JSX.Element {
   const [view, setView] = useState<View>("session");
   const [returnView, setReturnView] = useState<"session" | "career">("session");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("ai");
+  const [careerNav, setCareerNav] = useState<CareerNavigationTarget | undefined>(undefined);
+  const careerImportSeqRef = useRef(0);
   const [starting, setStarting] = useState(false);
   const [lastFocus, setLastFocus] = useState<string>("");
   const lastFocusRef = useRef<string>("");
@@ -155,6 +158,21 @@ export function ControlApp(): JSX.Element {
       setView("settings");
     },
     [view],
+  );
+
+  const openCareer = useCallback(
+    (opts?: { section?: CareerNavigationTarget["section"]; openImport?: boolean }): void => {
+      setReadinessOpen(false);
+      setModeMenuOpen(false);
+      setOverflowOpen(false);
+      const nextImportSeq = opts?.openImport ? ++careerImportSeqRef.current : undefined;
+      setCareerNav({
+        section: opts?.section ?? "cv",
+        ...(nextImportSeq ? { openImportSeq: nextImportSeq } : {}),
+      });
+      setView("career");
+    },
+    [],
   );
 
   useApplyTheme(settings?.appearance?.theme);
@@ -298,6 +316,24 @@ export function ControlApp(): JSX.Element {
     const buildAndPush = (): void => {
       const st = useStore.getState();
       const s = st.settings;
+      if (st.activeInterviewSession) {
+        window.keet.overlay.push({
+          listening: false,
+          transcribing: false,
+          status: "Practice interview in main window",
+          error: null,
+          lastQuestion: "",
+          answer: "",
+          answering: false,
+          provider: s ? `${s.llm.provider} · ${s.stt.provider}` : "",
+          persona: "Interview Practice",
+          previousAnswers: [],
+          sessionId: st.sessionId,
+          sessionGeneration: st.sessionGeneration,
+          sessionState: st.sessionState,
+        });
+        return;
+      }
       let lastThem = "";
       for (let i = st.transcript.length - 1; i >= 0; i--) {
         if (st.transcript[i].speaker === "them") {
@@ -342,7 +378,8 @@ export function ControlApp(): JSX.Element {
         state.settings !== prev.settings ||
         state.sessionId !== prev.sessionId ||
         state.sessionGeneration !== prev.sessionGeneration ||
-        state.sessionState !== prev.sessionState;
+        state.sessionState !== prev.sessionState ||
+        state.activeInterviewSession !== prev.activeInterviewSession;
 
       if (structuralChanged) {
         if (flushTimer) {
@@ -596,14 +633,18 @@ export function ControlApp(): JSX.Element {
   const resetCareer = useCallback(async (): Promise<void> => {
     try {
       await window.keet.career.reset();
-      feedback.info("Career data cleared", "career:reset");
+      const curCtx = useStore.getState().sessionContext;
+      if (curCtx.sourceCvVersionId || curCtx.sourceCvName || curCtx.sourcePrepId) {
+        loadIntoSessionContext(curCtx.focus, curCtx.instructions, {});
+      }
+      feedback.info("Career data and original documents cleared", "career:reset");
     } catch (err) {
       feedback.error(
         sanitizeErrorText(err) || "Couldn't reset Career records.",
         "career:reset-failed",
       );
     }
-  }, []);
+  }, [loadIntoSessionContext]);
 
   const aiReadiness = useMemo(
     () => (settings ? isAiReady(settings) : { ready: false, reason: "" }),
@@ -1064,6 +1105,7 @@ export function ControlApp(): JSX.Element {
             focusQuestion={lastFocus}
             onOpenSettings={openSettings}
             onOpenCareer={() => setView("career")}
+            onOpenInterviewPrep={() => openCareer({ section: "interview-prep" })}
             onBannerAction={handleBannerAction}
             onAnswerNow={() => triggerAnswer()}
             onStopGenerating={stopGenerating}
@@ -1089,6 +1131,7 @@ export function ControlApp(): JSX.Element {
             }
           >
             <CareerWorkspace
+              initialNavigation={careerNav}
               onOpenAiSettings={() => openSettings("ai")}
               onBackToSession={() => setView("session")}
               onLoadIntoSessionContext={loadIntoSessionContext}
@@ -1107,6 +1150,8 @@ export function ControlApp(): JSX.Element {
               initialSection={settingsSection}
               onBannerAction={handleBannerAction}
               onOpenOnboarding={() => setOnboardingOpen(true)}
+              onOpenCareer={openCareer}
+              onResetCareer={resetCareer}
             />
           </Suspense>
         )}

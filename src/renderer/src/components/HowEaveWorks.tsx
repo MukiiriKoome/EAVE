@@ -34,7 +34,7 @@ const FLOW_STEPS = [
     title: "Context & prompt",
     subtitle: "Pipeline + Main",
     detail:
-      "Appends recent conversation turns, role/resume notes, and conversation mode instructions.",
+      "Combines recent conversation turns, approved Career Memory (from CV Studio), temporary session focus, communication style, and active conversation mode instructions.",
     icon: UserRound,
   },
   {

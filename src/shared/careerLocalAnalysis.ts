@@ -582,58 +582,165 @@ export function exportResumeToPlainText(markdown: string): string {
 }
 
 export type AtsMarkdownBlock =
-  | { type: "h1" | "h2" | "h3" | "p"; text: string }
-  | { type: "ul"; items: string[] };
+  | { type: "h1"; text: string }
+  | { type: "h2"; text: string }
+  | { type: "p"; text: string }
+  | { type: "h3"; text: string; dateSuffix?: string }
+  | { type: "ul"; items: string[] }
+  | { type: "ol"; items: string[] }
+  | { type: "hr" }
+  | { type: "table"; headers: string[]; rows: string[][] };
 
-export function parseAtsInlineRuns(text: string): Array<{ text: string; bold: boolean }> {
-  const runs: Array<{ text: string; bold: boolean }> = [];
-  const regex = /\*\*(.+?)\*\*/g;
+export interface AtsInlineRun {
+  text: string;
+  bold: boolean;
+  italic?: boolean;
+  code?: boolean;
+  href?: string;
+}
+
+function isSafeLinkHref(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (/^https?:\/\/\S+$/i.test(trimmed) || /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export function splitRoleHeadingDate(rawHeading: string): { title: string; dateSuffix?: string } {
+  const trimmed = rawHeading.trim();
+  // Match trailing date span `(Jan 2023 – Present)` or `| Jan 2023 – Present` or `| 2024`
+  const parenMatch = /\(([^()]*(?:19|20)\d{2}[^()]*)\)\s*$/i.exec(trimmed);
+  if (parenMatch) {
+    const title = trimmed.slice(0, parenMatch.index).trim();
+    if (title) return { title, dateSuffix: parenMatch[1].trim() };
+  }
+  const pipeMatch = /\|\s*((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2}[^|]*)$/i.exec(
+    trimmed,
+  );
+  if (pipeMatch) {
+    const title = trimmed.slice(0, pipeMatch.index).trim();
+    if (title) return { title, dateSuffix: pipeMatch[1].trim() };
+  }
+  return { title: trimmed };
+}
+
+export function parseAtsInlineRuns(text: string): AtsInlineRun[] {
+  const runs: AtsInlineRun[] = [];
+  const tokenRegex =
+    /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+\]\([^)\s]+\)|\*[^*\n]+?\*|https?:\/\/[^\s<>()]+[^\s<>().,;:])/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
+
+  while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
       runs.push({ text: text.slice(lastIndex, match.index), bold: false });
     }
-    if (match[1]) {
-      runs.push({ text: match[1], bold: true });
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      runs.push({ text: token.slice(2, -2), bold: true });
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      runs.push({ text: token.slice(1, -1), bold: false, code: true });
+    } else if (token.startsWith("[")) {
+      const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
+      if (linkMatch) {
+        const href = isSafeLinkHref(linkMatch[2]);
+        runs.push(
+          href
+            ? { text: linkMatch[1], bold: false, href }
+            : { text: linkMatch[1], bold: false },
+        );
+      } else {
+        runs.push({ text: token, bold: false });
+      }
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      runs.push({ text: token.slice(1, -1), bold: false, italic: true });
+    } else if (/^https?:\/\//i.test(token)) {
+      const href = isSafeLinkHref(token);
+      runs.push({ text: token, bold: false, ...(href ? { href } : {}) });
+    } else {
+      runs.push({ text: token, bold: false });
     }
-    lastIndex = match.index + match[0].length;
+    lastIndex = match.index + token.length;
   }
+
   if (lastIndex < text.length) {
     runs.push({ text: text.slice(lastIndex), bold: false });
   }
   return runs.length > 0 ? runs : [{ text, bold: false }];
 }
 
+function splitMarkdownTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line.trim());
+}
+
 export function parseAtsMarkdownBlocks(markdown: string): AtsMarkdownBlock[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const blocks: AtsMarkdownBlock[] = [];
   let listItems: string[] = [];
+  let listType: "ul" | "ol" | null = null;
 
   const flushList = (): void => {
-    if (listItems.length > 0) {
-      blocks.push({ type: "ul", items: listItems });
+    if (listItems.length > 0 && listType) {
+      blocks.push({ type: listType, items: listItems });
       listItems = [];
+      listType = null;
     }
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
     if (!line) {
       flushList();
       continue;
     }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      flushList();
+      blocks.push({ type: "hr" });
+      continue;
+    }
     if (line.startsWith("# ")) {
       flushList();
-      blocks.push({ type: "h1", text: line.slice(2) });
+      blocks.push({ type: "h1", text: line.slice(2).trim() });
     } else if (line.startsWith("## ")) {
       flushList();
-      blocks.push({ type: "h2", text: line.slice(3) });
+      blocks.push({ type: "h2", text: line.slice(3).trim() });
     } else if (line.startsWith("### ")) {
       flushList();
-      blocks.push({ type: "h3", text: line.slice(4) });
-    } else if (/^[-*•]\s+/.test(line)) {
-      listItems.push(line.replace(/^[-*•]\s+/, ""));
+      const split = splitRoleHeadingDate(line.slice(4));
+      blocks.push({ type: "h3", text: split.title, dateSuffix: split.dateSuffix });
+    } else if (/^[-*•▪◦]\s+/.test(line)) {
+      if (listType === "ol") flushList();
+      listType = "ul";
+      listItems.push(line.replace(/^[-*•▪◦]\s+/, "").trim());
+    } else if (/^\d+[.)]\s+/.test(line)) {
+      if (listType === "ul") flushList();
+      listType = "ol";
+      listItems.push(line.replace(/^\d+[.)]\s+/, "").trim());
+    } else if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      flushList();
+      const headers = splitMarkdownTableRow(line);
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim().includes("|")) {
+        rows.push(splitMarkdownTableRow(lines[j]));
+        j += 1;
+      }
+      blocks.push({ type: "table", headers, rows });
+      i = j - 1;
     } else {
       flushList();
       blocks.push({ type: "p", text: line });
@@ -645,7 +752,16 @@ export function parseAtsMarkdownBlocks(markdown: string): AtsMarkdownBlock[] {
 
 function renderInlineEscapedHtml(text: string): string {
   return parseAtsInlineRuns(text)
-    .map((run) => (run.bold ? `<strong>${escapeHtml(run.text)}</strong>` : escapeHtml(run.text)))
+    .map((run) => {
+      const escaped = escapeHtml(run.text);
+      if (run.href) {
+        return `<a href="${escapeHtml(run.href)}" target="_blank" rel="noreferrer noopener">${escaped}</a>`;
+      }
+      if (run.code) return `<code>${escaped}</code>`;
+      if (run.bold) return `<strong>${escaped}</strong>`;
+      if (run.italic) return `<em>${escaped}</em>`;
+      return escaped;
+    })
     .join("");
 }
 
@@ -654,8 +770,25 @@ export function exportResumeToAtsBodyHtml(markdown: string): string {
   const blocks = parseAtsMarkdownBlocks(markdown);
   return blocks
     .map((block) => {
+      if (block.type === "hr") return "<hr />";
       if (block.type === "ul") {
         return `<ul>\n${block.items.map((item) => `<li>${renderInlineEscapedHtml(item)}</li>`).join("\n")}\n</ul>`;
+      }
+      if (block.type === "ol") {
+        return `<ol>\n${block.items.map((item) => `<li>${renderInlineEscapedHtml(item)}</li>`).join("\n")}\n</ol>`;
+      }
+      if (block.type === "table") {
+        const thead = `<thead><tr>${block.headers.map((h) => `<th>${renderInlineEscapedHtml(h)}</th>`).join("")}</tr></thead>`;
+        const tbody = `<tbody>${block.rows
+          .map((row) => `<tr>${row.map((cell) => `<td>${renderInlineEscapedHtml(cell)}</td>`).join("")}</tr>`)
+          .join("\n")}</tbody>`;
+        return `<table>\n${thead}\n${tbody}\n</table>`;
+      }
+      if (block.type === "h3") {
+        if (block.dateSuffix) {
+          return `<h3 class="eave-cv-role-row"><span>${renderInlineEscapedHtml(block.text)}</span><span class="eave-cv-role-date">${escapeHtml(block.dateSuffix)}</span></h3>`;
+        }
+        return `<h3>${renderInlineEscapedHtml(block.text)}</h3>`;
       }
       return `<${block.type}>${renderInlineEscapedHtml(block.text)}</${block.type}>`;
     })
@@ -676,16 +809,27 @@ export function exportResumeToAtsHtml(title: string, markdown: string): string {
     --cv-export-ink: #111827;
     --cv-export-muted: #4b5563;
     --cv-export-rule: #d1d5db;
-    --cv-export-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --cv-export-accent: #1d4ed8;
+    --cv-export-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   }
   @page { margin: 18mm; size: A4; }
-  body { font-family: var(--cv-export-font); background: var(--cv-export-bg); color: var(--cv-export-ink); max-width: 780px; margin: 32px auto; padding: 0 24px; line-height: 1.5; font-size: 11pt; }
+  body { font-family: var(--cv-export-font); background: var(--cv-export-bg); color: var(--cv-export-ink); max-width: 780px; margin: 32px auto; padding: 0 24px; line-height: 1.5; font-size: 10.5pt; overflow-wrap: anywhere; }
   h1 { font-size: 18pt; margin: 0 0 4px; color: var(--cv-export-ink); }
-  h2 { font-size: 12pt; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--cv-export-rule); padding-bottom: 3px; margin: 18px 0 8px; page-break-after: avoid; color: var(--cv-export-ink); }
-  h3 { font-size: 11pt; margin: 12px 0 4px; page-break-after: avoid; color: var(--cv-export-ink); }
+  h2 { font-size: 11.5pt; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--cv-export-rule); padding-bottom: 3px; margin: 18px 0 8px; page-break-after: avoid; break-after: avoid; color: var(--cv-export-ink); }
+  h3 { font-size: 10.5pt; margin: 12px 0 4px; page-break-after: avoid; break-after: avoid; color: var(--cv-export-ink); }
+  h3.eave-cv-role-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .eave-cv-role-date { font-weight: 500; font-size: 9.5pt; color: var(--cv-export-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   p { margin: 4px 0; color: var(--cv-export-ink); }
-  ul { margin: 4px 0 8px 18px; padding: 0; }
+  ul, ol { margin: 4px 0 8px 18px; padding: 0; }
   li { margin-bottom: 3px; break-inside: avoid; }
+  a { color: var(--cv-export-accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: #f3f4f6; padding: 1px 4px; border-radius: 3px; }
+  hr { border: none; border-top: 1px solid var(--cv-export-rule); margin: 12px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 9.5pt; }
+  th, td { border: 1px solid var(--cv-export-rule); padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; font-weight: 600; }
+  tr { break-inside: avoid; }
   @media print { body { margin: 0; max-width: 100%; padding: 0; } }
 </style>
 </head>

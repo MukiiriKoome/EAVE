@@ -1,5 +1,11 @@
 import type { ParsedCvStructure, CvDocumentFormat } from "./cvImport";
 import {
+  normalizeInterviewConfigs,
+  normalizeInterviewSessions,
+  type InterviewConfig,
+  type InterviewSession,
+} from "./interview";
+import {
   looksLikeSecretValue,
   normalizeUserProfile,
   PROFILE_FIELD_LIMITS,
@@ -493,6 +499,8 @@ export interface MasterProfile {
   sourceDocuments: MasterSourceDocument[];
   pendingSuggestions?: CareerMemorySuggestion[];
   legacySettingsMigration?: LegacySettingsMigrationRecord;
+  interviewConfigs?: InterviewConfig[];
+  interviewSessions?: InterviewSession[];
   contextSettings: CareerContextSettings;
 }
 
@@ -554,6 +562,7 @@ export interface CareerImportPreview {
   newProjects: CareerProjectItem[];
   newPublications: string[];
   newLanguages: string[];
+  additionalSections?: Array<{ heading: string; content: string }>;
   targetRoleCandidate: string;
   warnings: string[];
 }
@@ -589,12 +598,19 @@ export function createProvenance(
   partial?: Partial<CareerProvenance>,
   now = Date.now(),
 ): CareerProvenance {
-  const verification: CareerVerificationState =
-    partial?.verification === "user-estimate" || partial?.verification === "ai-suggested"
-      ? partial.verification
+  const sourceType = partial?.sourceType ?? "manual";
+  const defaultVerification: CareerVerificationState =
+    sourceType === "ai-draft" || sourceType === "conversation"
+      ? "ai-suggested"
       : "user-confirmed";
+  const verification: CareerVerificationState =
+    partial?.verification === "user-estimate" ||
+    partial?.verification === "ai-suggested" ||
+    partial?.verification === "user-confirmed"
+      ? partial.verification
+      : defaultVerification;
   return {
-    sourceType: partial?.sourceType ?? "manual",
+    sourceType,
     sourceLabel: (partial?.sourceLabel ?? "Manual entry").slice(0, 140),
     addedAt: typeof partial?.addedAt === "number" ? partial.addedAt : now,
     updatedAt: typeof partial?.updatedAt === "number" ? partial.updatedAt : now,
@@ -618,12 +634,19 @@ export function createMasterProvenance(
   partial?: Partial<MasterProvenance>,
   now = Date.now(),
 ): MasterProvenance {
-  const verification: MasterVerificationState =
-    partial?.verification === "user-estimate" || partial?.verification === "ai-suggested"
-      ? partial.verification
+  const sourceType = partial?.sourceType ?? "manual";
+  const defaultVerification: MasterVerificationState =
+    sourceType === "ai-draft" || sourceType === "conversation"
+      ? "ai-suggested"
       : "user-confirmed";
+  const verification: MasterVerificationState =
+    partial?.verification === "user-estimate" ||
+    partial?.verification === "ai-suggested" ||
+    partial?.verification === "user-confirmed"
+      ? partial.verification
+      : defaultVerification;
   return {
-    sourceType: partial?.sourceType ?? "manual",
+    sourceType,
     sourceLabel: (partial?.sourceLabel ?? "Manual entry").slice(0, 140),
     addedAt: typeof partial?.addedAt === "number" ? partial.addedAt : now,
     updatedAt: typeof partial?.updatedAt === "number" ? partial.updatedAt : now,
@@ -1040,6 +1063,8 @@ export const MASTER_ALLOWED_TOP_KEYS = new Set<string>([
   "contextSettings",
   "pendingSuggestions",
   "legacySettingsMigration",
+  "interviewConfigs",
+  "interviewSessions",
   ...MASTER_ARRAY_KEYS,
 ]);
 
@@ -1087,6 +1112,12 @@ export function validateMasterProfile(profile: unknown): profile is MasterProfil
     profile.legacySettingsMigration !== undefined &&
     !isPlainRecord(profile.legacySettingsMigration)
   ) {
+    return false;
+  }
+  if (profile.interviewConfigs !== undefined && !Array.isArray(profile.interviewConfigs)) {
+    return false;
+  }
+  if (profile.interviewSessions !== undefined && !Array.isArray(profile.interviewSessions)) {
     return false;
   }
 
@@ -1195,7 +1226,9 @@ function normalizeProvenance(raw: unknown, now: number): CareerProvenance {
     raw.verification === "ai-suggested" ||
     raw.verification === "user-confirmed"
       ? raw.verification
-      : "user-confirmed";
+      : sourceType === "ai-draft" || sourceType === "conversation"
+        ? "ai-suggested"
+        : "user-confirmed";
   return {
     sourceType,
     sourceLabel: str(raw.sourceLabel, 140) || "Manual entry",
@@ -2233,6 +2266,9 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       }
     : undefined;
 
+  const interviewConfigs = normalizeInterviewConfigs(input.interviewConfigs, now);
+  const interviewSessions = normalizeInterviewSessions(input.interviewSessions, now);
+
   return {
     schemaVersion: CAREER_SCHEMA_VERSION,
     updatedAt: now,
@@ -2252,6 +2288,8 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     sourceDocuments,
     pendingSuggestions: normalizeSuggestionList(input.pendingSuggestions, now),
     ...(legacySettingsMigration ? { legacySettingsMigration } : {}),
+    ...(interviewConfigs.length > 0 ? { interviewConfigs } : {}),
+    ...(interviewSessions.length > 0 ? { interviewSessions } : {}),
     contextSettings,
   };
 }
@@ -2270,7 +2308,9 @@ function normalizeMasterProvenance(raw: unknown, now: number): MasterProvenance 
     raw.verification === "ai-suggested" ||
     raw.verification === "user-confirmed"
       ? raw.verification
-      : "user-confirmed";
+      : sourceType === "ai-draft" || sourceType === "conversation"
+        ? "ai-suggested"
+        : "user-confirmed";
   return {
     sourceType,
     sourceLabel: str(raw.sourceLabel, 140) || "Manual entry",
@@ -2503,6 +2543,7 @@ export function buildCareerImportPreview(
     newProjects,
     newPublications,
     newLanguages,
+    additionalSections: parsed.additionalSections ?? [],
     targetRoleCandidate,
     warnings,
   };
@@ -2676,11 +2717,20 @@ export function applyCareerImportPreview(
       sourceDocuments: nextDocs,
     });
 
+    const extraMarkdownSections =
+      includeOther && preview.additionalSections && preview.additionalSections.length > 0
+        ? preview.additionalSections
+            .filter((s) => s.heading.trim() && s.content.trim())
+            .map((s) => `## ${s.heading.trim()}\n\n${s.content.trim()}`)
+            .join("\n\n")
+        : "";
+
     if (
       options?.createMasterVersion !== false &&
       !assembled.cvDrafts.some((v) => v.kind === "master" && v.status !== "archived")
     ) {
-      const masterMd = composeMasterResumeMarkdown(assembled);
+      const baseMasterMd = composeMasterResumeMarkdown(assembled);
+      const masterMd = [baseMasterMd, extraMarkdownSections].filter(Boolean).join("\n\n").trim();
       if (masterMd.trim()) {
         assembled.cvDrafts = [
           createResumeVersion(
@@ -3030,9 +3080,32 @@ export function reviewCareerMemorySuggestion(
       }
     }
 
+    let nextIdentity = profile.identity;
+    let nextTargetRoles = [...profile.targetRoles];
+    if (
+      suggestion.sourceLabel === "settings.profile.role" ||
+      suggestion.sourceLabel === "settings.context.role"
+    ) {
+      const cleanedRole = content
+        .replace(/^Legacy role from [^:]+:\s*/i, "")
+        .trim()
+        .slice(0, 240);
+      if (cleanedRole) {
+        if (!nextIdentity.headline.trim()) {
+          nextIdentity = { ...nextIdentity, headline: cleanedRole };
+        }
+        const roleKey = normalizeCmp(cleanedRole);
+        if (roleKey && !nextTargetRoles.some((r) => normalizeCmp(r) === roleKey)) {
+          nextTargetRoles = [cleanedRole.slice(0, 120), ...nextTargetRoles].slice(0, 20);
+        }
+      }
+    }
+
     return normalizeMasterProfile({
       ...profile,
       updatedAt: now,
+      identity: nextIdentity,
+      targetRoles: nextTargetRoles,
       skills: nextSkills,
       summaries: nextSummaries,
       pendingSuggestions: remaining,
@@ -3218,40 +3291,57 @@ export function composeMasterResumeMarkdown(career: CareerProfileUnion): string 
     }
   }
 
-  if (career.projects.length > 0) {
+  const confirmedProjects = career.projects.filter(
+    (p) => p.provenance.verification !== "ai-suggested",
+  );
+  if (confirmedProjects.length > 0) {
     lines.push("", "## Projects");
-    for (const p of career.projects) {
+    for (const p of confirmedProjects) {
       lines.push(`- **${p.name}**${p.description ? `: ${p.description}` : ""}${p.url ? ` (${p.url})` : ""}`);
     }
   }
 
-  if (career.education.length > 0) {
+  const confirmedEducation = career.education.filter(
+    (e) => e.provenance.verification !== "ai-suggested",
+  );
+  if (confirmedEducation.length > 0) {
     lines.push("", "## Education");
-    for (const e of career.education) {
+    for (const e of confirmedEducation) {
       lines.push(`- ${[e.degree, e.institution, e.dateRange].filter(Boolean).join(" — ")}`);
     }
   }
 
-  if (career.certifications.length > 0) {
+  const confirmedCertifications = career.certifications.filter(
+    (c) => c.provenance.verification !== "ai-suggested",
+  );
+  if (confirmedCertifications.length > 0) {
     lines.push("", "## Certifications");
-    for (const c of career.certifications) {
+    for (const c of confirmedCertifications) {
       lines.push(`- ${[c.name, c.issuer, c.date].filter(Boolean).join(" — ")}`);
     }
   }
 
   if (isCareerProfile(career) && career.publicationsAndAwards.length > 0) {
-    lines.push("", "## Publications & Awards");
-    for (const pub of career.publicationsAndAwards) {
-      lines.push(`- ${[pub.title, pub.venueOrIssuer, pub.date].filter(Boolean).join(" — ")}`);
+    const confirmedPubs = career.publicationsAndAwards.filter(
+      (pub) => pub.provenance.verification !== "ai-suggested",
+    );
+    if (confirmedPubs.length > 0) {
+      lines.push("", "## Publications & Awards");
+      for (const pub of confirmedPubs) {
+        lines.push(`- ${[pub.title, pub.venueOrIssuer, pub.date].filter(Boolean).join(" — ")}`);
+      }
     }
   }
 
-  if (career.languages.length > 0) {
+  const confirmedLanguages = career.languages.filter(
+    (l) => typeof l === "string" || l.provenance.verification !== "ai-suggested",
+  );
+  if (confirmedLanguages.length > 0) {
     lines.push(
       "",
       "## Languages",
       "",
-      career.languages.map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean).join(", "),
+      confirmedLanguages.map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean).join(", "),
     );
   }
 

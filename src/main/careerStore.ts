@@ -26,6 +26,10 @@ import {
   type MasterProfile,
   CAREER_SCHEMA_VERSION,
 } from "../shared/career";
+import {
+  migrateLegacySettingsCareerData,
+  type LegacyCareerMigrationReport,
+} from "../shared/legacyMigration";
 import { IPC } from "../shared/ipc";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
 import { clearOriginalDocuments } from "./documents/originalDocuments";
@@ -285,7 +289,7 @@ export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileU
   return normalized;
 }
 
-/** Clears and resets all local Career Intelligence data on explicit user confirmation. */
+/** Clears and resets all local Career Intelligence data and preserved originals on explicit user confirmation. */
 export function resetCareerProfile(): CareerProfileUnion {
   const fresh = createDefaultMasterProfile();
   persistCareerProfile(fresh);
@@ -293,6 +297,26 @@ export function resetCareerProfile(): CareerProfileUnion {
   cache = fresh;
   broadcastCareerToControl(fresh);
   return fresh;
+}
+
+/**
+ * Runs additive, idempotent migration of legacy career fields stored inside Settings
+ * (`settings.profile.{role,background,skills,ongoingContext}`, `settings.context.{role,resume}`)
+ * into `career-profile.json` (`MasterProfile`) without overwriting existing confirmed records.
+ */
+export function migrateLegacySettingsIntoCareerStore(
+  settingsLike: unknown,
+  now = Date.now(),
+): { career: MasterProfile; report: LegacyCareerMigrationReport } {
+  const current = getCareerProfile();
+  const res = migrateLegacySettingsCareerData(settingsLike, current, now);
+  if (res.changed) {
+    assertCareerProfileNoSecrets(res.career);
+    persistCareerProfile(res.career);
+    cache = res.career;
+    broadcastCareerToControl(res.career);
+  }
+  return { career: res.career, report: res.report };
 }
 
 /** Exports the current profile as JSON for backup/download. */

@@ -47,7 +47,8 @@ export type CvQualityIssueCode =
   | "malformed-dates"
   | "duplicate-or-truncated-links"
   | "content-loss-short"
-  | "scanned-pdf";
+  | "scanned-pdf"
+  | "duplicated-content";
 
 export interface CvQualityIssue {
   code: CvQualityIssueCode;
@@ -127,6 +128,11 @@ export interface ParsedCvProject {
   url?: string;
 }
 
+export interface ParsedCvAdditionalSection {
+  heading: string;
+  content: string;
+}
+
 export interface ParsedCvStructure {
   fullName: string;
   headline: string;
@@ -142,6 +148,7 @@ export interface ParsedCvStructure {
   projects: ParsedCvProject[];
   publicationsAndAwards: string[];
   languages: string[];
+  additionalSections: ParsedCvAdditionalSection[];
   ongoingCue: string;
   detectedSections: string[];
   rawTextLength: number;
@@ -217,25 +224,23 @@ const SECTION_HEADING_MAP: Array<{ section: string; patterns: RegExp[] }> = [
   {
     section: "summary",
     patterns: [
-      /^(?:professional\s+)?summary$/i,
+      /^(?:professional\s+|executive\s+|career\s+)?summary$/i,
       /^(?:career\s+)?(?:profile|overview|objective|about(?:\s+me)?)$/i,
-      /^executive\s+summary$/i,
+      /^why\s+i(?:'|’)m\s+a\s+(?:strong\s+)?fit\b/i,
     ],
   },
   {
     section: "experience",
     patterns: [
-      /^(?:work|professional|relevant|employment)\s+experience$/i,
-      /^experience$/i,
-      /^(?:work|employment)\s+history$/i,
-      /^career\s+history$/i,
+      /^(?:[\w&/,+-]+\s+){0,5}experience$/i,
+      /^(?:work|employment|career)\s+history$/i,
       /^(?:positions|appointments)$/i,
     ],
   },
   {
     section: "skills",
     patterns: [
-      /^(?:technical\s+|core\s+|key\s+)?skills(?:\s*(?:&|and)\s*(?:expertise|competencies|tools|technologies))?$/i,
+      /^(?:[\w&/,+-]+\s+){0,3}skills(?:\s*(?:&|and)\s*(?:expertise|competencies|tools|technologies))?$/i,
       /^(?:core\s+)?competencies$/i,
       /^(?:tech(?:nical)?\s+stack|technologies|tools(?:\s+&\s+technologies)?)$/i,
       /^areas\s+of\s+expertise$/i,
@@ -258,8 +263,8 @@ const SECTION_HEADING_MAP: Array<{ section: string; patterns: RegExp[] }> = [
   {
     section: "projects",
     patterns: [
-      /^(?:selected\s+|key\s+|notable\s+)?projects$/i,
-      /^(?:open\s+source|portfolio)$/i,
+      /^(?:[\w&/,+-]+\s+){0,4}(?:projects|portfolio)$/i,
+      /^open\s+source$/i,
     ],
   },
   {
@@ -280,13 +285,17 @@ function cleanHeadingLine(line: string): string {
     .trim()
     .replace(/^#{1,6}\s+/, "")
     .replace(/^\*\*|\*\*$/g, "")
+    .replace(/\s*\([^)]{2,48}\)\s*$/g, "")
     .replace(/[:\-–—_]+$/, "")
     .trim();
 }
 
 function classifyHeading(line: string): string | null {
+  const trimmed = line.trim();
+  // `### ...` is a role/subsection heading, never a top-level CV section heading
+  if (trimmed.startsWith("### ")) return null;
   const cleaned = cleanHeadingLine(line);
-  if (!cleaned || cleaned.length > 56 || cleaned.split(/\s+/).length > 6) {
+  if (!cleaned || cleaned.length > 68 || cleaned.split(/\s+/).length > 8) {
     return null;
   }
   for (const entry of SECTION_HEADING_MAP) {
@@ -295,6 +304,60 @@ function classifyHeading(line: string): string | null {
     }
   }
   return null;
+}
+
+const KNOWN_SINGLE_WORD_CUSTOM_HEADINGS = new Set([
+  "REFERENCES",
+  "REFEREES",
+  "VOLUNTEERING",
+  "INTERESTS",
+  "HOBBIES",
+  "AFFILIATIONS",
+  "ACTIVITIES",
+  "COURSEWORK",
+  "LINKS",
+]);
+
+function isCustomSectionHeading(
+  line: string,
+  prevLineBlank: boolean,
+  candidateName: string,
+  prevLineText?: string,
+): string | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("### ") || isBulletLine(trimmed)) return null;
+  if (trimmed.startsWith("## ")) {
+    const title = cleanHeadingLine(trimmed);
+    return title && title.length <= 72 ? title : null;
+  }
+  const withoutColon = trimmed.replace(/[:\-–—_]+$/, "").trim();
+  if (!withoutColon || withoutColon.length < 4 || withoutColon.length > 64) return null;
+  if (/[.!?]$|,$/.test(withoutColon) || /\d/.test(withoutColon)) return null;
+  if (withoutColon.includes("@") || /https?:\/\//i.test(withoutColon) || withoutColon.includes("|")) {
+    return null;
+  }
+  if (candidateName && withoutColon.toLowerCase() === candidateName.toLowerCase()) {
+    return null;
+  }
+  const words = withoutColon.split(/\s+/);
+  if (words.length > 7) return null;
+  const isAllCaps =
+    /[A-Z]{3}/.test(withoutColon) &&
+    withoutColon === withoutColon.toUpperCase() &&
+    (prevLineBlank || Boolean(prevLineText && (words.length >= 2 || isBulletLine(prevLineText))));
+  if (!isAllCaps) return null;
+  if (words.length === 1) {
+    return KNOWN_SINGLE_WORD_CUSTOM_HEADINGS.has(withoutColon) ? withoutColon : null;
+  }
+  // Ignore tiny 2-word skill labels like "VERSION CONTROL" or "PROGRAMMING LANGUAGES" unless preceded by blank & multi-char non-skill phrase
+  if (
+    /^(?:VERSION CONTROL|PROGRAMMING LANGUAGES|CLOUD INFRASTRUCTURE|WEB FRAMEWORKS|AI TOOLS|CORE TOOLS)$/i.test(
+      withoutColon,
+    )
+  ) {
+    return null;
+  }
+  return withoutColon;
 }
 
 const DATE_RANGE_REGEX =
@@ -355,10 +418,12 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
   };
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+    const trimmedRaw = rawLine.trim();
+    if (!trimmedRaw) continue;
+    const isMdRoleHeading = trimmedRaw.startsWith("### ");
+    const line = trimmedRaw.replace(/^#{1,6}\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").trim();
 
-    if (isBulletLine(line)) {
+    if (!isMdRoleHeading && isBulletLine(line)) {
       const bullet = stripBulletPrefix(line);
       if (bullet) {
         if (!current) {
@@ -379,6 +444,7 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
     const dateMatch = line.match(DATE_RANGE_REGEX);
     const hasSep = /\s(?:\||—|–|-|at|@|,)\s/i.test(line);
     const looksLikeRoleHeader =
+      isMdRoleHeading ||
       Boolean(dateMatch) ||
       (hasSep && line.length <= 120 && !/[.!?]$/.test(line)) ||
       (current !== null && current.bullets.length > 0 && line.length <= 96 && !/[.!?]$/.test(line));
@@ -459,7 +525,16 @@ function parseEducationSection(lines: string[]): ParsedCvEducation[] {
 
   const flush = (): void => {
     if (pending && (pending.institution || pending.degree)) {
-      out.push(pending);
+      const key = `${pending.institution.trim().toLowerCase()}|${pending.degree.trim().toLowerCase()}|${pending.dateRange.trim().toLowerCase()}`;
+      if (
+        !out.some(
+          (e) =>
+            `${e.institution.trim().toLowerCase()}|${e.degree.trim().toLowerCase()}|${e.dateRange.trim().toLowerCase()}` ===
+            key,
+        )
+      ) {
+        out.push(pending);
+      }
     }
     pending = null;
   };
@@ -582,14 +657,21 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
 
   const headerLines: string[] = [];
   const sectionBuckets = new Map<string, string[]>();
+  const customSectionOrder: string[] = [];
+  const customBuckets = new Map<string, string[]>();
   const detectedSections: string[] = [];
-  let activeSection: string | null = null;
+  let activeKind: "standard" | "custom" | null = null;
+  let activeKey = "";
 
   for (let i = 0; i < normalizedLines.length; i++) {
     const line = normalizedLines[i];
+    const prevBlank = i === 0 || normalizedLines[i - 1] === "";
     if (!line) {
-      if (activeSection) {
-        const list = sectionBuckets.get(activeSection);
+      if (activeKind === "standard") {
+        const list = sectionBuckets.get(activeKey);
+        if (list && list[list.length - 1] !== "") list.push("");
+      } else if (activeKind === "custom") {
+        const list = customBuckets.get(activeKey);
         if (list && list[list.length - 1] !== "") list.push("");
       }
       continue;
@@ -597,7 +679,8 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
 
     const heading = classifyHeading(line);
     if (heading) {
-      activeSection = heading;
+      activeKind = "standard";
+      activeKey = heading;
       if (!sectionBuckets.has(heading)) {
         sectionBuckets.set(heading, []);
         detectedSections.push(heading);
@@ -605,10 +688,27 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
       continue;
     }
 
-    if (activeSection === null) {
+    const firstHeaderName =
+      headerLines.find((h) => h && !h.includes("@") && !/https?:\/\//i.test(h) && h.length <= 64) ?? "";
+    const prevLineText = i > 0 ? normalizedLines[i - 1] : "";
+    const customHeading = activeKind !== null ? isCustomSectionHeading(line, prevBlank, firstHeaderName, prevLineText) : null;
+    if (customHeading) {
+      activeKind = "custom";
+      activeKey = customHeading;
+      if (!customBuckets.has(customHeading)) {
+        customBuckets.set(customHeading, []);
+        customSectionOrder.push(customHeading);
+        detectedSections.push(customHeading.toLowerCase());
+      }
+      continue;
+    }
+
+    if (activeKind === null) {
       headerLines.push(line);
+    } else if (activeKind === "standard") {
+      sectionBuckets.get(activeKey)!.push(line);
     } else {
-      sectionBuckets.get(activeSection)!.push(line);
+      customBuckets.get(activeKey)!.push(line);
     }
   }
 
@@ -700,6 +800,13 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     .filter(Boolean)
     .flatMap(splitSkillLine)
     .slice(0, 12);
+  const additionalSections: ParsedCvAdditionalSection[] = customSectionOrder
+    .map((heading) => ({
+      heading,
+      content: (customBuckets.get(heading) ?? []).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+    }))
+    .filter((sec) => Boolean(sec.content))
+    .slice(0, 12);
 
   let ongoingCue = "";
   const currentRole = experience.find((exp) =>
@@ -727,6 +834,7 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     projects,
     publicationsAndAwards,
     languages,
+    additionalSections,
     ongoingCue,
     detectedSections,
     rawTextLength: rawText.length,
@@ -1057,7 +1165,8 @@ export function assessCvExtractionQuality(params: {
   const nonWhitespace = raw.replace(/\s+/g, "");
   const symbolHeavy = nonWhitespace.replace(/[a-zA-Z0-9À-ÿ.,;:!?@#$%&*()[\]{}<>/\\|_+="'`~-]/g, "");
   const looksBinary =
-    /(?:\bendobj\b|\bendstream\b|\/FlateDecode|\bxref\b|\bstartxref\b|PK\u0003\u0004)/.test(raw) ||
+    /(?:\bendobj\b|\bendstream\b|\/FlateDecode|\bxref\b|\bstartxref\b)/.test(raw) ||
+    raw.includes("PK\u0003\u0004") ||
     (nonWhitespace.length >= 20 && symbolHeavy.length / nonWhitespace.length > 0.28);
   if (looksBinary) {
     issues.push({
@@ -1124,12 +1233,30 @@ export function assessCvExtractionQuality(params: {
     });
   }
 
+  // Detect duplicated consecutive or repeated Education / Experience entries (>= 35 chars repeated 2+ times)
+  const lineFreq = new Map<string, number>();
+  for (const line of lines) {
+    const norm = line.trim().replace(/\s+/g, " ").toLowerCase();
+    if (norm.length >= 36 && /\b(?:university|college|institute|b\.?sc|m\.?sc|engineer|developer)\b/i.test(norm)) {
+      lineFreq.set(norm, (lineFreq.get(norm) ?? 0) + 1);
+    }
+  }
+  const duplicatedKeyLines = Array.from(lineFreq.entries()).filter(([, c]) => c > 1);
+  if (duplicatedKeyLines.length > 0) {
+    issues.push({
+      code: "duplicated-content",
+      severity: "warning",
+      title: "Duplicated Education or Role entries detected",
+      detail: `Detected ${duplicatedKeyLines.length} repeated Education/Experience line${duplicatedKeyLines.length === 1 ? "" : "s"} across pages or columns.`,
+    });
+  }
+
   // Broken bullets (empty bullet lines, PUA bullet chars like \uF0B7, inline crushed bullets)
   const brokenBulletLines = lines.filter((line) => {
     const trimmed = line.trim();
     if (/^(?:[-*•▪◦‣–—]|\uF0B7)$/.test(trimmed)) return true;
     const inlineBullets = trimmed.match(/(?:•|▪|\uF0B7)/g) ?? [];
-    return inlineBullets.length >= 4 && trimmed.length > 120;
+    return inlineBullets.length >= 4 && trimmed.length > 60;
   });
   if (brokenBulletLines.length > 0) {
     issues.push({

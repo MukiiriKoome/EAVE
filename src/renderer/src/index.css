@@ -807,9 +807,11 @@ input[type="checkbox"] {
 .eave-cv-sheet {
   background-color: var(--cv-paper-bg);
   color: var(--cv-paper-ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 11pt;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  font-size: 10.5pt;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 .eave-cv-sheet h1 {
   font-size: 18pt;
@@ -818,7 +820,7 @@ input[type="checkbox"] {
   margin: 0 0 4px;
 }
 .eave-cv-sheet h2 {
-  font-size: 12pt;
+  font-size: 11.5pt;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -826,12 +828,28 @@ input[type="checkbox"] {
   border-bottom: 1px solid var(--cv-paper-border);
   padding-bottom: 3px;
   margin: 18px 0 8px;
+  break-after: avoid;
 }
 .eave-cv-sheet h3 {
-  font-size: 11pt;
+  font-size: 10.5pt;
   font-weight: 600;
   color: var(--cv-paper-ink);
   margin: 12px 0 4px;
+  break-after: avoid;
+}
+.eave-cv-sheet h3.eave-cv-role-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.eave-cv-sheet .eave-cv-role-date {
+  font-size: 9.5pt;
+  font-weight: 500;
+  color: var(--cv-paper-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .eave-cv-sheet p {
   margin: 4px 0;
@@ -840,15 +858,60 @@ input[type="checkbox"] {
 .eave-cv-sheet ul {
   list-style: disc;
   margin: 4px 0 8px 18px;
-  padding: 0;
+  padding: 0 0 0 4px;
+}
+.eave-cv-sheet ol {
+  list-style: decimal;
+  margin: 4px 0 8px 20px;
+  padding: 0 0 0 4px;
 }
 .eave-cv-sheet li {
   margin-bottom: 3px;
   color: var(--cv-paper-ink);
+  break-inside: avoid;
 }
 .eave-cv-sheet strong {
   font-weight: 600;
   color: var(--cv-paper-ink);
+}
+.eave-cv-sheet em {
+  font-style: italic;
+}
+.eave-cv-sheet code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background-color: rgba(15, 23, 42, 0.06);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.eave-cv-sheet a {
+  color: #1d4ed8;
+  text-decoration: none;
+}
+.eave-cv-sheet a:hover {
+  text-decoration: underline;
+}
+.eave-cv-sheet hr {
+  border: none;
+  border-top: 1px solid var(--cv-paper-border);
+  margin: 12px 0;
+}
+.eave-cv-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 9.5pt;
+}
+.eave-cv-sheet th,
+.eave-cv-sheet td {
+  border: 1px solid var(--cv-paper-border);
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.eave-cv-sheet th {
+  background-color: rgba(15, 23, 42, 0.04);
+  font-weight: 600;
 }
 
 @media print {

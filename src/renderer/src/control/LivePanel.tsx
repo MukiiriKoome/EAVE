@@ -4,12 +4,18 @@ import type { FeedbackActionKind } from "@shared/feedback";
 import type { InputSource, TranscriptEntry } from "@shared/types";
 import type { AnswerOptions } from "../lib/pipeline";
 import { useStore, type AnswerEntry } from "../store";
+import { submitCandidateInterviewResponse } from "../lib/interviewSessionController";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
+import {
+  InterviewEvaluatorPane,
+  InterviewHeaderBar,
+  QuickInterviewPickerDialog,
+} from "./InterviewRoomPanes";
 import {
   AlignLeft,
   ArrowUp,
@@ -60,6 +66,7 @@ interface Props {
   focusQuestion: string;
   onOpenSettings: (section?: SettingsSection) => void;
   onOpenCareer: () => void;
+  onOpenInterviewPrep?: () => void;
   onBannerAction: (kind: FeedbackActionKind) => void;
   onAnswerNow: () => void;
   onStopGenerating: () => void;
@@ -330,6 +337,7 @@ export function LivePanel({
   focusQuestion,
   onOpenSettings,
   onOpenCareer,
+  onOpenInterviewPrep,
   onBannerAction,
   onAnswerNow,
   onStopGenerating,
@@ -357,6 +365,10 @@ export function LivePanel({
   const activeProviderLabel = useStore((s) => s.activeProviderLabel);
   const error = useStore((s) => s.error);
   const previousAnswers = useStore((s) => s.previousAnswers);
+  const activeInterviewSession = useStore((s) => s.activeInterviewSession);
+  const interviewBusy = useStore((s) => s.interviewBusy);
+  const interviewError = useStore((s) => s.interviewError);
+  const interviewConsentRequired = useStore((s) => s.interviewConsentRequired);
 
   const micEnabled = settings?.capture?.micEnabled ?? false;
   const systemEnabled = settings?.capture?.systemEnabled ?? false;
@@ -367,6 +379,7 @@ export function LivePanel({
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [narrowPane, setNarrowPane] = useState<"answer" | "conversation">("answer");
+  const [quickInterviewPickerOpen, setQuickInterviewPickerOpen] = useState(false);
 
   const summaryOpen = Boolean(
     rollingSummary && sessionState === "active" && summaryOpenSessionId === sessionId,
@@ -505,6 +518,14 @@ export function LivePanel({
         section: "Career",
         action: () => onOpenCareer(),
       },
+      {
+        id: "start-practice-interview",
+        label: "Start practice interview",
+        description: "Configure or launch a scored mock interview in Conversations",
+        keywords: ["interview", "practice", "mock", "prep", "simulator"],
+        section: "Career",
+        action: () => setQuickInterviewPickerOpen(true),
+      },
     ],
     [
       hasOtherSpeakerTurn,
@@ -540,13 +561,13 @@ export function LivePanel({
 
   useEffect(() => {
     const el = feedRef.current;
-    if (!el || transcript.length === 0) return;
+    if (!el || (transcript.length === 0 && (activeInterviewSession?.messages.length ?? 0) === 0)) return;
     if (feedStickRef.current) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
       setShowJumpToLatest(true);
     }
-  }, [transcript]);
+  }, [transcript, activeInterviewSession?.messages]);
 
   useEffect(() => {
     if (answering && !prevAnsweringRef.current) {
@@ -569,10 +590,10 @@ export function LivePanel({
       const isMac = navigator.platform.toLowerCase().includes("mac");
       const modKey = isMac ? e.metaKey : e.ctrlKey;
 
-      // Cmd/Ctrl+Enter: Answer latest remark (works for first and subsequent questions)
+      // Cmd/Ctrl+Enter: Answer latest remark (disabled in Interview Practice Mode so Eave never leaks answers)
       if (modKey && e.key === "Enter") {
         e.preventDefault();
-        if (hasOtherSpeakerTurn && !answering) {
+        if (hasOtherSpeakerTurn && !answering && !activeInterviewSession) {
           onAnswerNow();
         }
       }
@@ -586,7 +607,7 @@ export function LivePanel({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [answering, hasOtherSpeakerTurn, onAnswerNow]);
+  }, [answering, hasOtherSpeakerTurn, onAnswerNow, activeInterviewSession]);
 
   useEffect(() => {
     const onCommandPalette = (): void => setCommandPaletteOpen(true);
@@ -597,11 +618,24 @@ export function LivePanel({
 
   const submitManual = (): void => {
     const q = manualInput.trim();
-    if (!q || answering) return;
+    if (!q) return;
+    if (activeInterviewSession) {
+      if (interviewBusy || activeInterviewSession.status !== "active") return;
+      setManualInput("");
+      void submitCandidateInterviewResponse({ answerText: q, inputSource: "manual" });
+      return;
+    }
+    if (answering) return;
     setManualInput("");
     setNarrowPane("answer");
     onAskManual(q);
   };
+
+  const isInterviewMode = Boolean(activeInterviewSession);
+  const interviewAnswerBlocked =
+    isInterviewMode &&
+    (interviewBusy || activeInterviewSession?.status !== "active");
+  const isBusyComposing = isInterviewMode ? interviewAnswerBlocked : answering;
 
   const activeQuestionIndex = findHighlightedQuestionIndex(
     transcript,
@@ -654,6 +688,17 @@ export function LivePanel({
     <div className="flex h-full flex-col bg-bg-app">
       <BannerStack onAction={onBannerAction} />
 
+      {activeInterviewSession && (
+        <InterviewHeaderBar
+          session={activeInterviewSession}
+          busy={interviewBusy}
+          onOpenInterviewPrep={() => {
+            if (onOpenInterviewPrep) onOpenInterviewPrep();
+            else onOpenCareer();
+          }}
+        />
+      )}
+
       {/* Compact responsive pane switcher (< 720px) so neither pane crushes below desktop width */}
       <div
         role="tablist"
@@ -671,7 +716,7 @@ export function LivePanel({
               : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
           }`}
         >
-          Suggested answer
+          {isInterviewMode ? "Assessment" : "Suggested answer"}
         </button>
         <button
           type="button"
@@ -684,7 +729,9 @@ export function LivePanel({
               : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
           }`}
         >
-          Conversation{transcript.length > 0 ? ` (${transcript.length})` : ""}
+          {isInterviewMode
+            ? `Dialogue${activeInterviewSession?.messages.length ? ` (${activeInterviewSession.messages.length})` : ""}`
+            : `Conversation${transcript.length > 0 ? ` (${transcript.length})` : ""}`}
         </button>
       </div>
 
@@ -699,45 +746,64 @@ export function LivePanel({
         >
           <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3.5">
             <div className="flex min-w-0 items-center gap-2">
-              <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">Conversation</h2>
-              <LiveStatusCompound
-                sessionState={sessionState}
-                listening={listening}
-                transcribing={transcribing}
-                rollingSummaryStatus={rollingSummaryStatus}
-                rollingSummary={rollingSummary}
-                summaryOpen={summaryOpen}
-                onSummaryToggle={() => setSummaryOpenSessionId(summaryOpen ? null : sessionId)}
-                micEnabled={micEnabled}
-                systemEnabled={systemEnabled}
-              />
+              <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
+                {isInterviewMode ? "Interview Dialogue" : "Conversation"}
+              </h2>
+              {!isInterviewMode && (
+                <LiveStatusCompound
+                  sessionState={sessionState}
+                  listening={listening}
+                  transcribing={transcribing}
+                  rollingSummaryStatus={rollingSummaryStatus}
+                  rollingSummary={rollingSummary}
+                  summaryOpen={summaryOpen}
+                  onSummaryToggle={() => setSummaryOpenSessionId(summaryOpen ? null : sessionId)}
+                  micEnabled={micEnabled}
+                  systemEnabled={systemEnabled}
+                />
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <Tooltip label="Copy transcript">
                 <IconButton
                   size="xs"
                   variant="ghost"
-                  disabled={transcript.length === 0}
-                  onClick={() => void copyTranscript()}
+                  disabled={
+                    isInterviewMode
+                      ? (activeInterviewSession?.messages.length ?? 0) === 0
+                      : transcript.length === 0
+                  }
+                  onClick={() => {
+                    if (isInterviewMode && activeInterviewSession) {
+                      const txt = activeInterviewSession.messages
+                        .map((m) => `[${formatTime(m.createdAt)}] ${m.role}: ${m.text}`)
+                        .join("\n\n");
+                      void copyText(txt, "Interview transcript copied", "clipboard:transcript");
+                    } else {
+                      void copyTranscript();
+                    }
+                  }}
                   aria-label="Copy transcript"
                 >
                   <Copy size={14} strokeWidth={ICON_STROKE} />
                 </IconButton>
               </Tooltip>
-              <Tooltip label="Clear and start a new session">
-                <IconButton
-                  size="xs"
-                  variant="ghost"
-                  disabled={!hasContent && sessionState !== "active"}
-                  onClick={() => {
-                    if (hasContent) setConfirmClearOpen(true);
-                    else onClear();
-                  }}
-                  aria-label="New session"
-                >
-                  <Trash2 size={14} strokeWidth={ICON_STROKE} />
-                </IconButton>
-              </Tooltip>
+              {!isInterviewMode && (
+                <Tooltip label="Clear and start a new session">
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    disabled={!hasContent && sessionState !== "active"}
+                    onClick={() => {
+                      if (hasContent) setConfirmClearOpen(true);
+                      else onClear();
+                    }}
+                    aria-label="New session"
+                  >
+                    <Trash2 size={14} strokeWidth={ICON_STROKE} />
+                  </IconButton>
+                </Tooltip>
+              )}
             </div>
           </div>
 
@@ -823,7 +889,59 @@ export function LivePanel({
             onScroll={handleFeedScroll}
             className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-2"
           >
-            {transcript.length === 0 ? (
+            {isInterviewMode && activeInterviewSession ? (
+              <div role="feed" aria-label="Interview conversation" className="space-y-3 py-1">
+                {activeInterviewSession.messages.map((msg) => {
+                  const isActiveQ =
+                    msg.role === "interviewer" &&
+                    msg.questionId &&
+                    msg.questionId === activeInterviewSession.currentQuestionId;
+                  const speakerTitle =
+                    msg.role === "candidate"
+                      ? "You"
+                      : msg.role === "feedback"
+                        ? "Scored Feedback"
+                        : msg.role === "system"
+                          ? "Session Update"
+                          : activeInterviewSession.interviewerName || "Interviewer";
+                  return (
+                    <article key={msg.id} className="transcript-item">
+                      <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
+                        <span className="font-body-strong text-ink-secondary">{speakerTitle}</span>
+                        <span className="tabular-nums opacity-80">{formatTime(msg.createdAt)}</span>
+                        {typeof msg.score === "number" && (
+                          <span className="rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-semibold text-accent-text tabular-nums">
+                            {msg.score}/10
+                          </span>
+                        )}
+                      </div>
+                      {isActiveQ ? (
+                        <div className="rounded-lg bg-accent-tint px-3 py-2.5">
+                          <div className="mb-0.5 font-caption2 font-medium text-accent-text">
+                            Current question
+                          </div>
+                          <p className="break-words font-body leading-[1.55] text-ink-primary">
+                            {msg.text}
+                          </p>
+                        </div>
+                      ) : msg.role === "feedback" ? (
+                        <p className="break-words font-caption1 leading-relaxed text-ink-secondary border-l-2 border-accent-border pl-2.5">
+                          {msg.feedback || msg.text}
+                        </p>
+                      ) : (
+                        <p
+                          className={`break-words font-body leading-[1.55] ${
+                            msg.role === "candidate" ? "text-ink-primary" : "text-ink-secondary"
+                          }`}
+                        >
+                          {msg.text}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            ) : transcript.length === 0 ? (
               <p className="pt-0.5 font-body leading-relaxed text-ink-muted">
                 Your conversation will appear here.
               </p>
@@ -852,11 +970,41 @@ export function LivePanel({
             </div>
           )}
 
-          {/* Permanent manual question input */}
-          <div className="shrink-0 px-4 pb-4 pt-2.5">
+          {/* Permanent manual question / interview answer input */}
+          <div className="shrink-0 px-4 pb-4 pt-2.5 space-y-1.5">
+            {isInterviewMode && activeInterviewSession?.status === "active" && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={interviewBusy}
+                  onClick={() =>
+                    void submitCandidateInterviewResponse({
+                      answerText: "Could you clarify or rephrase the question?",
+                      inputSource: "manual",
+                    })
+                  }
+                >
+                  Ask for clarification
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={interviewBusy}
+                  onClick={() =>
+                    void submitCandidateInterviewResponse({
+                      answerText: "skip",
+                      inputSource: "manual",
+                    })
+                  }
+                >
+                  Skip question
+                </Button>
+              </div>
+            )}
             <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3.5 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
               <label htmlFor="prompt-input" className="visually-hidden">
-                Ask Eave a question
+                {isInterviewMode ? "Type your interview answer" : "Ask Eave a question"}
               </label>
               <input
                 ref={composerRef}
@@ -872,21 +1020,30 @@ export function LivePanel({
                     submitManual();
                   }
                 }}
-                disabled={answering}
-                placeholder="Ask a question…"
+                disabled={isBusyComposing}
+                placeholder={
+                  isInterviewMode
+                    ? activeInterviewSession?.status === "paused" ||
+                      activeInterviewSession?.status === "interrupted"
+                      ? "Interview paused — click Resume to answer…"
+                      : activeInterviewSession?.status === "completed"
+                        ? "Interview completed"
+                        : "Type your interview answer…"
+                    : "Ask a question…"
+                }
                 className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
               />
               <IconButton
                 size="xs"
                 variant="primary"
                 rounded="full"
-                disabled={!manualInput.trim() || answering}
+                disabled={!manualInput.trim() || isBusyComposing}
                 onClick={submitManual}
-                aria-label="Send question"
-                title="Send question (Enter)"
+                aria-label={isInterviewMode ? "Submit interview answer" : "Send question"}
+                title={isInterviewMode ? "Submit answer (Enter)" : "Send question (Enter)"}
                 className="h-7 w-7"
               >
-                {answering ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
+                {isBusyComposing ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
               </IconButton>
             </div>
           </div>
@@ -902,15 +1059,15 @@ export function LivePanel({
           <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-3.5 min-[720px]:px-7">
             <div className="flex min-w-0 items-center gap-2">
               <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
-                Suggested answer
+                {isInterviewMode ? "Interviewer Assessment" : "Suggested answer"}
               </h2>
-              {previousAnswers.length > 0 && (answer || answering) && (
+              {!isInterviewMode && previousAnswers.length > 0 && (answer || answering) && (
                 <span className="shrink-0 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text">
                   Latest
                 </span>
               )}
 
-              {aiGenerationState === "thinking" && (
+              {!isInterviewMode && aiGenerationState === "thinking" && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text"
                   role="status"
@@ -920,7 +1077,7 @@ export function LivePanel({
                   <span>Thinking…</span>
                 </span>
               )}
-              {aiGenerationState === "streaming" && (
+              {!isInterviewMode && aiGenerationState === "streaming" && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-medium text-accent-text"
                   role="status"
@@ -933,7 +1090,7 @@ export function LivePanel({
                   <span>Generating…</span>
                 </span>
               )}
-              {aiGenerationState === "cancelled" && (
+              {!isInterviewMode && aiGenerationState === "cancelled" && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full bg-bg-elevated px-2 py-0.5 font-caption2 font-medium text-ink-secondary"
                   role="status"
@@ -943,7 +1100,7 @@ export function LivePanel({
                   <span>Stopped</span>
                 </span>
               )}
-              {aiGenerationState === "failed" && (
+              {!isInterviewMode && aiGenerationState === "failed" && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full bg-state-error-soft px-2 py-0.5 font-caption2 font-medium text-state-error"
                   role="status"
@@ -955,37 +1112,53 @@ export function LivePanel({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5" aria-live="polite">
-              {answerMeta && (
-                <span className="hidden font-caption1 tabular-nums text-ink-muted sm:inline">
-                  {answerMeta}
-                </span>
-              )}
-              {answering && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onStopGenerating}
-                  title="Stop generating current answer"
-                >
-                  <Square size={12} strokeWidth={ICON_STROKE} className="fill-current" aria-hidden="true" />
-                  <span className="font-body-strong">Stop generating</span>
-                </Button>
-              )}
-              {hasUnansweredLatestTurn && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onAnswerNow}
-                  title={`Generate answer for latest remark (${modKey}+Enter)`}
-                >
-                  <Zap size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span className="font-body-strong">Answer now</span>
-                </Button>
-              )}
-            </div>
+            {!isInterviewMode && (
+              <div className="flex shrink-0 items-center gap-2.5" aria-live="polite">
+                {answerMeta && (
+                  <span className="hidden font-caption1 tabular-nums text-ink-muted sm:inline">
+                    {answerMeta}
+                  </span>
+                )}
+                {answering && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={onStopGenerating}
+                    title="Stop generating current answer"
+                  >
+                    <Square size={12} strokeWidth={ICON_STROKE} className="fill-current" aria-hidden="true" />
+                    <span className="font-body-strong">Stop generating</span>
+                  </Button>
+                )}
+                {hasUnansweredLatestTurn && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={onAnswerNow}
+                    title={`Generate answer for latest remark (${modKey}+Enter)`}
+                  >
+                    <Zap size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span className="font-body-strong">Answer now</span>
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
+          {isInterviewMode && activeInterviewSession ? (
+            <InterviewEvaluatorPane
+              session={activeInterviewSession}
+              busy={interviewBusy}
+              error={interviewError}
+              consentRequired={interviewConsentRequired}
+              onOpenInterviewPrep={() => {
+                if (onOpenInterviewPrep) onOpenInterviewPrep();
+                else onOpenCareer();
+              }}
+              onOpenSettings={() => onOpenSettings("ai")}
+            />
+          ) : (
+            <>
           {/* Scrollable Answer Column */}
           <div
             ref={answerRef}
@@ -1292,6 +1465,13 @@ export function LivePanel({
                       <Kbd ariaLabel="Backslash key">\</Kbd>
                       <span className="ml-0.5">overlay</span>
                     </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setQuickInterviewPickerOpen(true)}
+                    >
+                      Practice interview
+                    </Button>
                   </div>
                 </EmptyState>
               </div>
@@ -1335,6 +1515,8 @@ export function LivePanel({
               </IconButton>
             </div>
           </div>
+            </>
+          )}
         </section>
       </div>
 
@@ -1378,6 +1560,15 @@ export function LivePanel({
           placeholder="Search commands…"
         />
       )}
+
+      <QuickInterviewPickerDialog
+        open={quickInterviewPickerOpen}
+        onClose={() => setQuickInterviewPickerOpen(false)}
+        onOpenInterviewPrep={() => {
+          if (onOpenInterviewPrep) onOpenInterviewPrep();
+          else onOpenCareer();
+        }}
+      />
     </div>
   );
 }

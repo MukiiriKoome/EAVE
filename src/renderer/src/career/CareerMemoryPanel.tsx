@@ -53,8 +53,20 @@ export function CareerMemoryPanel({
   const unverifiedExp = career.experience.filter((e) => e.provenance.verification === "ai-suggested");
   const unverifiedSkills = career.skills.filter((s) => s.provenance.verification === "ai-suggested");
   const unverifiedSummaries = career.summaries.filter((s) => s.provenance.verification === "ai-suggested");
+  const unverifiedEducation = career.education.filter((ed) => ed.provenance.verification === "ai-suggested");
+  const unverifiedCerts = career.certifications.filter((c) => c.provenance.verification === "ai-suggested");
+  const unverifiedProjects = career.projects.filter((p) => p.provenance.verification === "ai-suggested");
+  const unverifiedLanguages = career.languages.filter(
+    (l): l is Exclude<typeof l, string> => typeof l !== "string" && l.provenance.verification === "ai-suggested",
+  );
   const unverifiedStructuredCount =
-    unverifiedExp.length + unverifiedSkills.length + unverifiedSummaries.length;
+    unverifiedExp.length +
+    unverifiedSkills.length +
+    unverifiedSummaries.length +
+    unverifiedEducation.length +
+    unverifiedCerts.length +
+    unverifiedProjects.length +
+    unverifiedLanguages.length;
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -334,10 +346,10 @@ export function CareerMemoryPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
-                AI-Imported CV Records Awaiting Confirmation ({unverifiedStructuredCount})
+                Records Awaiting Confirmation ({unverifiedStructuredCount})
               </h3>
               <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
-                Extracted via AI-assisted CV import and kept isolated until you confirm or discard them.
+                Imported or migrated records kept isolated from AI prompts until you confirm or discard them.
               </p>
             </div>
           </div>
@@ -363,7 +375,7 @@ export function CareerMemoryPanel({
                     onClick={() =>
                       void onSaveCareer(
                         { ...career, experience: career.experience.filter((x) => x.id !== exp.id) },
-                        "Dismissed AI-imported role",
+                        "Dismissed unverified role",
                       )
                     }
                   >
@@ -372,7 +384,8 @@ export function CareerMemoryPanel({
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      const confirmedAt = Date.now();
                       void onSaveCareer(
                         {
                           ...career,
@@ -380,19 +393,28 @@ export function CareerMemoryPanel({
                             x.id === exp.id
                               ? {
                                   ...x,
+                                  bullets: x.bullets.map((b) => ({
+                                    ...b,
+                                    provenance: {
+                                      ...b.provenance,
+                                      verification: "user-confirmed",
+                                      includeInAiContext: true,
+                                      lastConfirmedAt: confirmedAt,
+                                    },
+                                  })),
                                   provenance: {
                                     ...x.provenance,
                                     verification: "user-confirmed",
                                     includeInAiContext: true,
-                                    lastConfirmedAt: Date.now(),
+                                    lastConfirmedAt: confirmedAt,
                                   },
                                 }
                               : x,
                           ),
                         },
                         `Confirmed "${exp.role}"`,
-                      )
-                    }
+                      );
+                    }}
                   >
                     Confirm
                   </Button>
@@ -503,6 +525,240 @@ export function CareerMemoryPanel({
                           ),
                         },
                         "Confirmed imported summary",
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedEducation.map((edu) => (
+              <div
+                key={edu.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {edu.degree || edu.institution}
+                    {edu.degree && edu.institution ? ` — ${edu.institution}` : ""}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Education · {edu.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, education: career.education.filter((x) => x.id !== edu.id) },
+                        "Dismissed unverified education",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          education: career.education.map((x) =>
+                            x.id === edu.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        "Confirmed education record",
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedCerts.map((crt) => (
+              <div
+                key={crt.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {crt.name}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Certification · {crt.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, certifications: career.certifications.filter((x) => x.id !== crt.id) },
+                        "Dismissed unverified certification",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          certifications: career.certifications.map((x) =>
+                            x.id === crt.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        `Confirmed "${crt.name}"`,
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedProjects.map((prj) => (
+              <div
+                key={prj.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {prj.name}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Project · {prj.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        { ...career, projects: career.projects.filter((x) => x.id !== prj.id) },
+                        "Dismissed unverified project",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          projects: career.projects.map((x) =>
+                            x.id === prj.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        },
+                        `Confirmed project "${prj.name}"`,
+                      )
+                    }
+                  >
+                    Confirm
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {unverifiedLanguages.map((lang) => (
+              <div
+                key={lang.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    {lang.name}
+                  </span>
+                  <span className={`ml-2 ${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                    Language · {lang.provenance.sourceLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          languages: career.languages.filter(
+                            (x) => typeof x === "string" || x.id !== lang.id,
+                          ),
+                        } as CareerProfileUnion,
+                        "Dismissed unverified language",
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          languages: career.languages.map((x) =>
+                            typeof x !== "string" && x.id === lang.id
+                              ? {
+                                  ...x,
+                                  provenance: {
+                                    ...x.provenance,
+                                    verification: "user-confirmed",
+                                    includeInAiContext: true,
+                                    lastConfirmedAt: Date.now(),
+                                  },
+                                }
+                              : x,
+                          ),
+                        } as CareerProfileUnion,
+                        `Confirmed language "${lang.name}"`,
                       )
                     }
                   >
@@ -802,8 +1058,8 @@ export function CareerMemoryPanel({
       <Dialog
         open={resetOpen}
         onClose={() => setResetOpen(false)}
-        title="Reset all Career Intelligence data?"
-        description="This permanently removes your saved Career Source of Truth, Resume Versions, Job Analyses, Application Drafts, and Career Memory. Your Settings and Live Session stay intact."
+        title="Reset Career & Documents?"
+        description="This permanently removes your Master Profile, Master CV, tailored CV versions, Job Analyses, Interview Prep packs, Career Memory, and preserved original documents. App preferences and API keys stay intact."
         footer={
           <>
             <Button
@@ -823,7 +1079,7 @@ export function CareerMemoryPanel({
                 setResetOpen(false);
               }}
             >
-              Reset Career Data
+              Reset Career &amp; Documents
             </Button>
           </>
         }

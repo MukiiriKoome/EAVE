@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   archiveResumeVersion,
   composeMasterResumeMarkdown,
@@ -15,16 +15,16 @@ import {
 import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "@shared/cvMarkdown";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
-import { normalizeUserProfile } from "@shared/profile";
-import type { UserProfile } from "@shared/types";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import {
   Archive,
+  Check,
   ChevronDown,
   Download,
   Edit,
+  ExternalLink,
   Eye,
   FileText,
   ICON_STROKE,
@@ -38,17 +38,34 @@ import {
   Trash2,
   Upload,
 } from "../components/icons";
-import { Button, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
+import { Button, Dialog, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
 import { CareerMemoryPanel } from "./CareerMemoryPanel";
 import { InterviewPrepWorkspace } from "./InterviewPrepWorkspace";
 import { CVRenderer, CvDocumentBody, getMasterProfile } from "./CVRenderer";
 import { EditCVPanel } from "./EditCVPanel";
 import { CreateVersionPanel } from "./CreateVersionPanel";
-import { ImproveWithAIPanel } from "./ImproveWithAIPanel";
+import { ImproveWithAIPanel, type CvRefinementProposal } from "./ImproveWithAIPanel";
 import { BackupSyncPanel } from "./BackupSyncPanel";
 import { CvImportModal } from "./CvImportModal";
 import { SyncFromMasterModal } from "./SyncFromMasterModal";
-import { formatShortDate } from "./careerUiHelpers";
+import { CareerDiffViewer, formatShortDate } from "./careerUiHelpers";
+
+type StudioDocumentTarget =
+  | { kind: "master" }
+  | { kind: "tailored"; versionId: string }
+  | { kind: "original"; docId: string };
+
+interface CachedOriginalPreview {
+  ok: boolean;
+  binaryAvailable: boolean;
+  blobUrl?: string;
+  textContent: string;
+  byteSize?: number;
+  error?: string;
+}
+
+const HOVER_PREVIEW_DELAY_MS = 110;
+const MAX_CACHED_ORIGINAL_PREVIEWS = 8;
 
 export type CareerSection =
   | "cv"
@@ -63,7 +80,13 @@ const CAREER_TABS: Array<{ id: CareerSection; label: string }> = [
   { id: "backup-sync", label: "Backup & sync" },
 ];
 
+export interface CareerNavigationTarget {
+  section?: CareerSection;
+  openImportSeq?: number;
+}
+
 interface Props {
+  initialNavigation?: CareerNavigationTarget;
   onOpenAiSettings: () => void;
   onBackToSession: () => void;
   onLoadIntoSessionContext: (
@@ -75,35 +98,72 @@ interface Props {
 }
 
 export function CareerWorkspace({
+  initialNavigation,
   onOpenAiSettings,
   onBackToSession,
   onLoadIntoSessionContext,
   onResetCareer,
 }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
-  const setSettings = useStore((s) => s.setSettings);
   const sessionContext = useStore((s) => s.sessionContext);
 
   const [career, setCareer] = useState<CareerProfileUnion | null>(null);
-  const [section, setSection] = useState<CareerSection>("cv");
+  const [section, setSection] = useState<CareerSection>(initialNavigation?.section ?? "cv");
   const [saving, setSaving] = useState(false);
 
-  // CV Studio state
-  const [selectedVersionId, setSelectedVersionId] = useState<string>("master");
+  // CV Studio state: explicit separation of selection, hover preview, editing, and AI proposal
+  const [selectedTarget, setSelectedTarget] = useState<StudioDocumentTarget>({ kind: "master" });
+  const [hoveredTarget, setHoveredTarget] = useState<StudioDocumentTarget | null>(null);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<StudioDocumentTarget | null>(null);
   const [studioMode, setStudioMode] = useState<"preview" | "markdown">("preview");
+  const [originalViewMode, setOriginalViewMode] = useState<"document" | "text">("document");
   const [markdownDraft, setMarkdownDraft] = useState<string>("");
   const [markdownDirty, setMarkdownDirty] = useState(false);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [showProvenance, setShowProvenance] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
 
+  // Embedded original document preview cache (revoked on eviction/unmount, never re-parses PDFs on hover)
+  const originalPreviewCacheRef = useRef<Map<string, CachedOriginalPreview>>(new Map());
+  const [originalPreviews, setOriginalPreviews] = useState<Record<string, CachedOriginalPreview>>({});
+  const [loadingOriginalKey, setLoadingOriginalKey] = useState<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  // Staged AI refinement proposal for right-hand preview review
+  const [proposedRefinement, setProposedRefinement] = useState<CvRefinementProposal | null>(null);
+  const [proposalViewMode, setProposalViewMode] = useState<"preview" | "diff">("preview");
+
+  // Backward-compatible string helper for existing downstream components (e.g. Interview Prep)
+  const selectedVersionId =
+    selectedTarget.kind === "tailored" ? selectedTarget.versionId : "master";
+  const setSelectedVersionId = useCallback((id: string): void => {
+    setSelectedTarget(id === "master" ? { kind: "master" } : { kind: "tailored", versionId: id });
+  }, []);
+
   // Modals / Popovers
   const [editCVOpen, setEditCVOpen] = useState(false);
-  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(
+    Boolean(initialNavigation?.openImportSeq),
+  );
   const [createVersionOpen, setCreateVersionOpen] = useState(false);
   const [improveAIOpen, setImproveAIOpen] = useState(false);
   const [syncMasterOpen, setSyncMasterOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+
+  const lastHandledImportSeqRef = useRef<number>(initialNavigation?.openImportSeq ?? 0);
+  useEffect(() => {
+    if (initialNavigation?.section) {
+      setSection(initialNavigation.section);
+    }
+    if (
+      initialNavigation?.openImportSeq &&
+      initialNavigation.openImportSeq !== lastHandledImportSeqRef.current
+    ) {
+      lastHandledImportSeqRef.current = initialNavigation.openImportSeq;
+      setSection("cv");
+      setImportModalOpen(true);
+    }
+  }, [initialNavigation]);
 
   // Shared workflow runner state
   const [running, setRunning] = useState(false);
@@ -152,15 +212,16 @@ export function CareerWorkspace({
     [],
   );
 
-  const syncToPersistentProfile = useCallback(
-    async (nextProfile: UserProfile): Promise<void> => {
-      const updated = await window.keet.settings.set({
-        profile: normalizeUserProfile(nextProfile),
-      });
-      setSettings(updated);
-      feedback.toast("Synced verified summary to Persistent Profile", { tone: "success" });
+  const handleBackupRestored = useCallback(
+    (restored: CareerProfileUnion, toastMsg?: string): void => {
+      setCareer(restored);
+      setMarkdownDirty(false);
+      setSelectedVersionId("master");
+      if (toastMsg) {
+        feedback.toast(toastMsg, { tone: "success", dedupeKey: "career:backup-restored" });
+      }
     },
-    [setSettings],
+    [setSelectedVersionId],
   );
 
   const executeWorkflow = useCallback(
@@ -249,14 +310,53 @@ export function CareerWorkspace({
     [allDrafts],
   );
 
+  const selectedOriginalDoc = useMemo(
+    () =>
+      selectedTarget.kind === "original" && career
+        ? career.sourceDocuments.find((d) => d.id === selectedTarget.docId) ?? null
+        : null,
+    [selectedTarget, career],
+  );
+
   const isViewingMaster =
-    selectedVersionId === "master" ||
-    (masterDraft !== null && selectedVersionId === masterDraft.id) ||
-    !tailoredDrafts.some((d) => d.id === selectedVersionId);
+    selectedTarget.kind === "master" ||
+    (selectedTarget.kind === "tailored" &&
+      (!tailoredDrafts.some((d) => d.id === selectedTarget.versionId) ||
+        (masterDraft !== null && selectedTarget.versionId === masterDraft.id)));
 
   const currentTailoredDraft = useMemo(
-    () => (isViewingMaster ? null : tailoredDrafts.find((v) => v.id === selectedVersionId) ?? null),
-    [isViewingMaster, tailoredDrafts, selectedVersionId],
+    () =>
+      selectedTarget.kind === "tailored"
+        ? tailoredDrafts.find((v) => v.id === selectedTarget.versionId) ?? null
+        : null,
+    [selectedTarget, tailoredDrafts],
+  );
+
+  const previewTarget = hoveredTarget ?? selectedTarget;
+  const isHoverPreviewing =
+    hoveredTarget !== null &&
+    (hoveredTarget.kind !== selectedTarget.kind ||
+      (hoveredTarget.kind === "tailored" &&
+        selectedTarget.kind === "tailored" &&
+        hoveredTarget.versionId !== selectedTarget.versionId) ||
+      (hoveredTarget.kind === "original" &&
+        selectedTarget.kind === "original" &&
+        hoveredTarget.docId !== selectedTarget.docId));
+
+  const previewTailoredDraft = useMemo(
+    () =>
+      previewTarget.kind === "tailored"
+        ? tailoredDrafts.find((v) => v.id === previewTarget.versionId) ?? null
+        : null,
+    [previewTarget, tailoredDrafts],
+  );
+
+  const previewOriginalDoc = useMemo(
+    () =>
+      previewTarget.kind === "original" && career
+        ? career.sourceDocuments.find((d) => d.id === previewTarget.docId) ?? null
+        : null,
+    [previewTarget, career],
   );
 
   const masterMd = useCallback(() => {
@@ -273,20 +373,185 @@ export function CareerWorkspace({
     return masterMd();
   }, [career, currentTailoredDraft, masterMd]);
 
-  // Keep inline markdown draft synced when user switches CV versions (unless unsaved local edits exist on same draft)
+  // Keep inline markdown draft synced ONLY with the pinned editing target (never hover preview)
   useEffect(() => {
-    if (!markdownDirty) {
+    if (!markdownDirty && selectedTarget.kind !== "original") {
       setMarkdownDraft(activeCvMarkdown);
     }
-  }, [activeCvMarkdown, markdownDirty]);
+  }, [activeCvMarkdown, markdownDirty, selectedTarget.kind]);
 
-  const handleSelectVersion = useCallback((nextId: string): void => {
-    setSelectedVersionId(nextId);
-    setMarkdownDirty(false);
-    setParseWarnings([]);
-    setResult(null);
-    setPendingConsent(false);
+  // Clean up object URLs and hover timers on unmount
+  useEffect(() => {
+    const cache = originalPreviewCacheRef.current;
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      for (const item of cache.values()) {
+        if (item.blobUrl) URL.revokeObjectURL(item.blobUrl);
+      }
+      cache.clear();
+    };
   }, []);
+
+  const loadOriginalPreview = useCallback(async (doc: MasterSourceDocument): Promise<void> => {
+    const cacheKey = `${doc.id}:${doc.sha256 || doc.importedAt}`;
+    if (originalPreviewCacheRef.current.has(cacheKey)) {
+      return;
+    }
+    setLoadingOriginalKey(cacheKey);
+    try {
+      const res = await window.keet.documents.readOriginalPreview({
+        storedFileId: doc.storedFileId,
+        fileName: doc.fileName,
+        format: doc.format,
+        fallbackExcerpt: doc.excerpt,
+      });
+      let blobUrl: string | undefined;
+      if (res.ok && res.format === "pdf" && res.pdfBytes && res.pdfBytes.byteLength > 0) {
+        const copy = new Uint8Array(res.pdfBytes.byteLength);
+        copy.set(res.pdfBytes);
+        blobUrl = URL.createObjectURL(new Blob([copy], { type: "application/pdf" }));
+      }
+      const entry: CachedOriginalPreview = {
+        ok: res.ok,
+        binaryAvailable: res.binaryAvailable,
+        blobUrl,
+        textContent: res.textContent ?? doc.excerpt ?? "",
+        byteSize: res.byteSize ?? doc.byteSize,
+        error: res.error,
+      };
+      const cache = originalPreviewCacheRef.current;
+      cache.set(cacheKey, entry);
+      if (cache.size > MAX_CACHED_ORIGINAL_PREVIEWS) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) {
+          const evicted = cache.get(oldestKey);
+          if (evicted?.blobUrl) URL.revokeObjectURL(evicted.blobUrl);
+          cache.delete(oldestKey);
+        }
+      }
+      setOriginalPreviews((prev) => ({ ...prev, [cacheKey]: entry }));
+    } catch {
+      const fallbackEntry: CachedOriginalPreview = {
+        ok: Boolean(doc.excerpt),
+        binaryAvailable: false,
+        textContent: doc.excerpt || "",
+        error: doc.excerpt ? undefined : "Could not load original document preview.",
+      };
+      setOriginalPreviews((prev) => ({ ...prev, [cacheKey]: fallbackEntry }));
+    } finally {
+      setLoadingOriginalKey((cur) => (cur === cacheKey ? null : cur));
+    }
+  }, []);
+
+  // Load embedded original document when an original document is pinned
+  useEffect(() => {
+    if (selectedOriginalDoc) {
+      void loadOriginalPreview(selectedOriginalDoc);
+    }
+  }, [selectedOriginalDoc, loadOriginalPreview]);
+
+  const clearHoverPreview = useCallback((): void => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredTarget(null);
+  }, []);
+
+  const scheduleHoverPreview = useCallback((target: StudioDocumentTarget): void => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoveredTarget(target);
+    }, HOVER_PREVIEW_DELAY_MS);
+  }, []);
+
+  const commitTargetSelection = useCallback(
+    (target: StudioDocumentTarget): void => {
+      clearHoverPreview();
+      setPendingSwitchTarget(null);
+      setSelectedTarget(target);
+      if (target.kind === "original") {
+        setStudioMode("preview");
+      }
+      setMarkdownDirty(false);
+      setParseWarnings([]);
+      setResult(null);
+      setPendingConsent(false);
+      setProposedRefinement(null);
+    },
+    [clearHoverPreview],
+  );
+
+  const requestSelectTarget = useCallback(
+    (target: StudioDocumentTarget): void => {
+      const sameTarget =
+        target.kind === selectedTarget.kind &&
+        (target.kind === "master" ||
+          (target.kind === "tailored" &&
+            selectedTarget.kind === "tailored" &&
+            target.versionId === selectedTarget.versionId) ||
+          (target.kind === "original" &&
+            selectedTarget.kind === "original" &&
+            target.docId === selectedTarget.docId));
+      if (sameTarget) {
+        clearHoverPreview();
+        return;
+      }
+      if (markdownDirty && selectedTarget.kind !== "original") {
+        clearHoverPreview();
+        setPendingSwitchTarget(target);
+        return;
+      }
+      commitTargetSelection(target);
+    },
+    [selectedTarget, markdownDirty, clearHoverPreview, commitTargetSelection],
+  );
+
+  const handleSelectVersion = useCallback(
+    (nextId: string): void => {
+      requestSelectTarget(
+        nextId === "master" || (masterDraft && nextId === masterDraft.id)
+          ? { kind: "master" }
+          : { kind: "tailored", versionId: nextId },
+      );
+    },
+    [masterDraft, requestSelectTarget],
+  );
+
+  const handleSidebarKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLElement>, commitTarget: StudioDocumentTarget): void => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        requestSelectTarget(commitTarget);
+        return;
+      }
+      if (e.key === "Escape") {
+        clearHoverPreview();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const container = e.currentTarget.closest("[data-studio-sidebar='true']");
+        if (!container) return;
+        const buttons = Array.from(
+          container.querySelectorAll<HTMLButtonElement>("[data-studio-nav-item='true']"),
+        );
+        const idx = buttons.indexOf(e.currentTarget as HTMLButtonElement);
+        if (idx < 0) return;
+        e.preventDefault();
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? Math.min(buttons.length - 1, idx + 1)
+            : Math.max(0, idx - 1);
+        buttons[nextIdx]?.focus();
+      }
+    },
+    [requestSelectTarget, clearHoverPreview],
+  );
 
   // Save inline Markdown edits (for Master CV: parse + merge preserving provenance; for Tailored: independent draft)
   const handleSaveMarkdown = useCallback(async (): Promise<void> => {
@@ -422,7 +687,7 @@ export function CareerWorkspace({
       setMarkdownDirty(false);
       setEditCVOpen(false);
     },
-    [career, saveCareer],
+    [career, saveCareer, setSelectedVersionId],
   );
 
   const handleCreateVersionSave = useCallback(
@@ -434,7 +699,7 @@ export function CareerWorkspace({
       }
       setCreateVersionOpen(false);
     },
-    [saveCareer],
+    [saveCareer, setSelectedVersionId],
   );
 
   const handleArchiveDraft = useCallback(
@@ -447,7 +712,7 @@ export function CareerWorkspace({
       }
       await saveCareer({ ...career, cvDrafts: nextDrafts }, `Archived "${draft.name}"`);
     },
-    [career, selectedVersionId, saveCareer],
+    [career, selectedVersionId, saveCareer, setSelectedVersionId],
   );
 
   const handleRestoreDraft = useCallback(
@@ -458,10 +723,10 @@ export function CareerWorkspace({
       setSelectedVersionId(restored.id);
       await saveCareer({ ...career, cvDrafts: nextDrafts }, `Restored "${draft.name}"`);
     },
-    [career, saveCareer],
+    [career, saveCareer, setSelectedVersionId],
   );
 
-  const handleOpenOriginalDocument = useCallback(async (doc: MasterSourceDocument) => {
+  const handlePopOutOriginalDocument = useCallback(async (doc: MasterSourceDocument) => {
     const res = await window.keet.documents.openOriginal({
       storedFileId: doc.storedFileId,
       fileName: doc.fileName,
@@ -483,14 +748,103 @@ export function CareerWorkspace({
           // Best-effort file cleanup.
         }
       }
+      const cacheKey = `${doc.id}:${doc.sha256 || doc.importedAt}`;
+      const cached = originalPreviewCacheRef.current.get(cacheKey);
+      if (cached?.blobUrl) {
+        URL.revokeObjectURL(cached.blobUrl);
+      }
+      originalPreviewCacheRef.current.delete(cacheKey);
+      if (selectedTarget.kind === "original" && selectedTarget.docId === doc.id) {
+        setSelectedTarget({ kind: "master" });
+      }
       const nextDocs = career.sourceDocuments.filter((d) => d.id !== doc.id);
       await saveCareer(
         { ...career, sourceDocuments: nextDocs } as CareerProfileUnion,
         `Removed "${doc.fileName}"`,
       );
     },
-    [career, saveCareer],
+    [career, selectedTarget, saveCareer],
   );
+
+  const handleApplyStagedProposalToSelected = useCallback(async () => {
+    if (!proposedRefinement || !career || !isMasterProfile(career)) return;
+    const now = Date.now();
+    if (proposedRefinement.isMasterTarget) {
+      const existingMaster = career.cvDrafts.find(
+        (v) => v.kind === "master" && v.status !== "archived",
+      );
+      const nextMaster = existingMaster
+        ? updateResumeVersionWithHistory(
+            existingMaster,
+            proposedRefinement.proposedMarkdown,
+            `Applied ${proposedRefinement.workflowLabel}`,
+          )
+        : createResumeVersion(
+            {
+              name: "Master CV",
+              kind: "master",
+              targetRole: career.identity.headline || career.targetRoles[0] || "General",
+              status: "ready",
+              contentMarkdown: proposedRefinement.proposedMarkdown,
+              note: `Applied ${proposedRefinement.workflowLabel}`,
+            },
+            now,
+          );
+      const remaining = career.cvDrafts.filter((v) => v.id !== nextMaster.id);
+      await saveCareer(
+        { ...career, cvDrafts: [nextMaster, ...remaining] },
+        "Applied AI refinements to Master CV",
+      );
+      setMarkdownDirty(false);
+      setProposedRefinement(null);
+      return;
+    }
+
+    const targetDraft = career.cvDrafts.find((v) => v.id === proposedRefinement.targetVersionId);
+    if (!targetDraft) return;
+    const updated = updateResumeVersionWithHistory(
+      targetDraft,
+      proposedRefinement.proposedMarkdown,
+      `Applied ${proposedRefinement.workflowLabel}`,
+    );
+    await saveCareer(
+      { ...career, cvDrafts: career.cvDrafts.map((v) => (v.id === updated.id ? updated : v)) },
+      `Applied AI refinements to "${updated.name}"`,
+    );
+    setMarkdownDirty(false);
+    setProposedRefinement(null);
+  }, [proposedRefinement, career, saveCareer]);
+
+  const handleSaveStagedProposalAsNew = useCallback(async () => {
+    if (!proposedRefinement || !career || !isMasterProfile(career)) return;
+    const now = Date.now();
+    const versionName = proposedRefinement.targetCompany
+      ? `${proposedRefinement.targetRole || proposedRefinement.workflowLabel} — ${proposedRefinement.targetCompany}`
+      : `${proposedRefinement.targetVersionName} (${proposedRefinement.workflowLabel})`;
+    const created = createResumeVersion(
+      {
+        name: versionName.slice(0, 120),
+        kind: "tailored",
+        targetRole:
+          proposedRefinement.targetRole || career.identity.headline || career.targetRoles[0] || "General",
+        company: proposedRefinement.targetCompany || "",
+        sourceVersionId: masterDraft?.id ?? "master",
+        sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
+        jobDescription: proposedRefinement.jobDescriptionText,
+        status: "draft",
+        contentMarkdown: proposedRefinement.proposedMarkdown,
+        note: `Refined from ${proposedRefinement.targetVersionName} (${proposedRefinement.workflowLabel})`,
+      },
+      now,
+    );
+    await saveCareer(
+      { ...career, cvDrafts: [created, ...career.cvDrafts] },
+      `Saved refined CV as "${created.name}"`,
+    );
+    setSelectedTarget({ kind: "tailored", versionId: created.id });
+    setMarkdownDirty(false);
+    setProposedRefinement(null);
+  }, [proposedRefinement, career, masterDraft, saveCareer]);
 
   const handleExportFormat = useCallback(
     async (format: "pdf" | "md" | "html") => {
@@ -575,7 +929,6 @@ export function CareerWorkspace({
   }
 
   const readiness = isAiReady(settings);
-  const persistentProfile = normalizeUserProfile(settings.profile);
 
   const sharedWorkflowState = {
     running,
@@ -668,50 +1021,75 @@ export function CareerWorkspace({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-title2 font-semibold text-[var(--color-text-primary)] truncate">
-                    {currentTailoredDraft ? currentTailoredDraft.name : "Master CV"}
+                    {proposedRefinement
+                      ? `${proposedRefinement.workflowLabel} — ${proposedRefinement.targetVersionName}`
+                      : previewOriginalDoc
+                        ? previewOriginalDoc.fileName
+                        : previewTailoredDraft
+                          ? previewTailoredDraft.name
+                          : "Master CV"}
                   </h2>
                   <span
                     className={`rounded-full px-2 py-0.5 font-caption2 font-medium ${
-                      currentTailoredDraft
-                        ? "bg-bg-subtle text-ink-secondary border border-line-subtle"
-                        : "bg-accent-tint text-accent-text"
+                      isHoverPreviewing
+                        ? "bg-state-warning-soft text-state-warning border border-state-warning-border"
+                        : previewOriginalDoc
+                          ? "bg-bg-subtle text-ink-secondary border border-line-subtle"
+                          : previewTailoredDraft
+                            ? "bg-bg-subtle text-ink-secondary border border-line-subtle"
+                            : "bg-accent-tint text-accent-text"
                     }`}
                   >
-                    {currentTailoredDraft
-                      ? currentTailoredDraft.kind === "specialized"
-                        ? "Specialized · derived from Master"
-                        : "Tailored · derived from Master"
-                      : "Master source of truth"}
+                    {isHoverPreviewing
+                      ? "Hover preview — click to select"
+                      : previewOriginalDoc
+                        ? `${previewOriginalDoc.format.toUpperCase()} · Immutable original`
+                        : previewTailoredDraft
+                          ? previewTailoredDraft.kind === "specialized"
+                            ? "Specialized · derived from Master"
+                            : "Tailored · derived from Master"
+                          : "Master source of truth"}
                   </span>
                   {saving ? (
                     <span className="font-caption2 text-ink-muted">Saving…</span>
-                  ) : markdownDirty ? (
+                  ) : markdownDirty && selectedTarget.kind !== "original" ? (
                     <span className="font-caption2 text-state-warning">Unsaved Markdown edits</span>
+                  ) : !previewOriginalDoc ? (
+                    <span className="font-caption2 text-ink-muted">
+                      Saved {formatShortDate((previewTailoredDraft?.updatedAt ?? masterUpdatedAt))}
+                    </span>
                   ) : (
                     <span className="font-caption2 text-ink-muted">
-                      Saved {formatShortDate((currentTailoredDraft?.updatedAt ?? masterUpdatedAt))}
+                      Imported {formatShortDate(previewOriginalDoc.importedAt)}
                     </span>
                   )}
                 </div>
-                {currentTailoredDraft && (currentTailoredDraft.targetRole || currentTailoredDraft.company) && (
+                {previewTailoredDraft && (previewTailoredDraft.targetRole || previewTailoredDraft.company) && (
                   <p className="font-caption1 text-[var(--color-text-secondary)] mt-0.5 truncate">
-                    Target: {[currentTailoredDraft.targetRole, currentTailoredDraft.company].filter(Boolean).join(" @ ")}
+                    Target: {[previewTailoredDraft.targetRole, previewTailoredDraft.company].filter(Boolean).join(" @ ")}
                   </p>
                 )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <SegmentedControl
-                  ariaLabel="CV editor mode"
+                {selectedTarget.kind !== "original" && !proposedRefinement && (
+                  <SegmentedControl
+                    ariaLabel="CV editor mode"
+                    size="sm"
+                    value={studioMode}
+                    onChange={(m) => setStudioMode(m === "markdown" ? "markdown" : "preview")}
+                    options={[
+                      { value: "preview", label: "Preview" },
+                      { value: "markdown", label: "Markdown" },
+                    ]}
+                  />
+                )}
+                <Button
+                  variant="secondary"
                   size="sm"
-                  value={studioMode}
-                  onChange={(m) => setStudioMode(m === "markdown" ? "markdown" : "preview")}
-                  options={[
-                    { value: "preview", label: "Preview" },
-                    { value: "markdown", label: "Markdown" },
-                  ]}
-                />
-                <Button variant="secondary" size="sm" onClick={() => setEditCVOpen(true)} disabled={running}>
+                  onClick={() => setEditCVOpen(true)}
+                  disabled={running || selectedTarget.kind === "original"}
+                >
                   <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                   <span>Edit sections</span>
                 </Button>
@@ -719,7 +1097,7 @@ export function CareerWorkspace({
                   <Upload size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                   <span>Import CV</span>
                 </Button>
-                {currentTailoredDraft && (
+                {currentTailoredDraft && selectedTarget.kind === "tailored" && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -730,7 +1108,12 @@ export function CareerWorkspace({
                     <span>Sync from Master</span>
                   </Button>
                 )}
-                <Button variant="secondary" size="sm" onClick={() => setImproveAIOpen(true)} disabled={running || !readiness.ready}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setImproveAIOpen(true)}
+                  disabled={running || !readiness.ready || selectedTarget.kind === "original"}
+                >
                   <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                   <span>Improve</span>
                 </Button>
@@ -740,7 +1123,7 @@ export function CareerWorkspace({
                     variant="secondary"
                     size="sm"
                     onClick={() => setExportOpen((v) => !v)}
-                    disabled={running}
+                    disabled={running || selectedTarget.kind === "original"}
                     aria-expanded={exportOpen}
                     aria-haspopup="menu"
                   >
@@ -823,7 +1206,7 @@ export function CareerWorkspace({
               </div>
             </div>
 
-            {isTailoredBehindMaster && (
+            {isTailoredBehindMaster && !previewOriginalDoc && (
               <div className="mb-3 shrink-0">
                 <Notice
                   tone="warning"
@@ -846,8 +1229,17 @@ export function CareerWorkspace({
 
             {/* Studio Grid: Sticky Versions & Originals Sidebar + Unified Document Workspace */}
             <div className="grid grid-cols-1 md:grid-cols-[256px_minmax(0,1fr)] gap-6 flex-1 min-h-0">
-              {/* Left Sidebar */}
-              <aside className="flex flex-col gap-4 md:max-h-full md:overflow-y-auto pr-1">
+              {/* Left Sidebar (supports hover temporary preview + keyboard ArrowUp/ArrowDown + click/Enter selection) */}
+              <aside
+                data-studio-sidebar="true"
+                className="flex flex-col gap-4 md:max-h-full md:overflow-y-auto pr-1"
+                onMouseLeave={clearHoverPreview}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    clearHoverPreview();
+                  }
+                }}
+              >
                 {/* Master CV */}
                 <div className="space-y-1.5">
                   <p className="font-caption2 font-medium uppercase tracking-wider text-[var(--color-text-muted)] px-2">
@@ -855,12 +1247,19 @@ export function CareerWorkspace({
                   </p>
                   <button
                     type="button"
-                    aria-pressed={isViewingMaster}
-                    onClick={() => handleSelectVersion(masterDraft?.id ?? "master")}
+                    data-studio-nav-item="true"
+                    aria-pressed={selectedTarget.kind === "master"}
+                    onClick={() => requestSelectTarget({ kind: "master" })}
+                    onMouseEnter={() => scheduleHoverPreview({ kind: "master" })}
+                    onMouseLeave={clearHoverPreview}
+                    onFocus={() => scheduleHoverPreview({ kind: "master" })}
+                    onKeyDown={(e) => handleSidebarKeyDown(e, { kind: "master" })}
                     className={`w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-3 py-2 text-left transition-colors min-w-0 ${
-                      isViewingMaster
+                      selectedTarget.kind === "master"
                         ? "bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] border border-[var(--color-accent)] shadow-sm"
-                        : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] border border-transparent"
+                        : hoveredTarget?.kind === "master"
+                          ? "bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] border border-[var(--color-border-subtle)]"
+                          : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] border border-transparent"
                     }`}
                   >
                     <FileText size={14} strokeWidth={ICON_STROKE} className="text-[var(--color-text-accent)] shrink-0" aria-hidden="true" />
@@ -887,7 +1286,8 @@ export function CareerWorkspace({
                   ) : (
                     <div className="space-y-1" role="listbox" aria-label="Tailored CV versions">
                       {tailoredDrafts.map((ver) => {
-                        const selected = !isViewingMaster && currentTailoredDraft?.id === ver.id;
+                        const selected = selectedTarget.kind === "tailored" && selectedTarget.versionId === ver.id;
+                        const hovered = hoveredTarget?.kind === "tailored" && hoveredTarget.versionId === ver.id;
                         const behind =
                           masterDraft &&
                           (ver.sourceVersionUpdatedAt ?? ver.createdAt) < masterDraft.updatedAt;
@@ -897,14 +1297,21 @@ export function CareerWorkspace({
                             className={`group flex items-center gap-1 rounded-[var(--radius-sm)] border transition-colors ${
                               selected
                                 ? "bg-[var(--color-bg-surface)] border-[var(--color-accent)] shadow-sm"
-                                : "border-transparent hover:bg-[var(--color-bg-hover)]"
+                                : hovered
+                                  ? "bg-[var(--color-bg-hover)] border-[var(--color-border-subtle)]"
+                                  : "border-transparent hover:bg-[var(--color-bg-hover)]"
                             }`}
                           >
                             <button
                               type="button"
                               role="option"
+                              data-studio-nav-item="true"
                               aria-selected={selected}
-                              onClick={() => handleSelectVersion(ver.id)}
+                              onClick={() => requestSelectTarget({ kind: "tailored", versionId: ver.id })}
+                              onMouseEnter={() => scheduleHoverPreview({ kind: "tailored", versionId: ver.id })}
+                              onMouseLeave={clearHoverPreview}
+                              onFocus={() => scheduleHoverPreview({ kind: "tailored", versionId: ver.id })}
+                              onKeyDown={(e) => handleSidebarKeyDown(e, { kind: "tailored", versionId: ver.id })}
                               className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
                             >
                               <FileText size={13} strokeWidth={ICON_STROKE} className="text-ink-muted shrink-0" aria-hidden="true" />
@@ -944,38 +1351,57 @@ export function CareerWorkspace({
                       Imported source files stay preserved read-only here.
                     </p>
                   ) : (
-                    <div className="space-y-1">
-                      {career.sourceDocuments.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="group flex items-center gap-1 rounded-[var(--radius-sm)] hover:bg-[var(--color-bg-hover)]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenOriginalDocument(doc)}
-                            title={`View immutable original ${doc.fileName}`}
-                            className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left"
+                    <div className="space-y-1" role="listbox" aria-label="Original imported documents">
+                      {career.sourceDocuments.map((doc) => {
+                        const selected = selectedTarget.kind === "original" && selectedTarget.docId === doc.id;
+                        const hovered = hoveredTarget?.kind === "original" && hoveredTarget.docId === doc.id;
+                        return (
+                          <div
+                            key={doc.id}
+                            className={`group flex items-center gap-1 rounded-[var(--radius-sm)] border transition-colors ${
+                              selected
+                                ? "bg-[var(--color-bg-surface)] border-[var(--color-accent)] shadow-sm"
+                                : hovered
+                                  ? "bg-[var(--color-bg-hover)] border-[var(--color-border-subtle)]"
+                                  : "border-transparent hover:bg-[var(--color-bg-hover)]"
+                            }`}
                           >
-                            <Eye size={12} strokeWidth={ICON_STROKE} className="text-ink-muted shrink-0" aria-hidden="true" />
-                            <span className="min-w-0 flex-1">
-                              <span className="block font-caption1 text-[var(--color-text-primary)] truncate">
-                                {doc.fileName}
+                            <button
+                              type="button"
+                              role="option"
+                              data-studio-nav-item="true"
+                              aria-selected={selected}
+                              onClick={() => requestSelectTarget({ kind: "original", docId: doc.id })}
+                              onMouseEnter={() => scheduleHoverPreview({ kind: "original", docId: doc.id })}
+                              onMouseLeave={clearHoverPreview}
+                              onFocus={() => scheduleHoverPreview({ kind: "original", docId: doc.id })}
+                              onKeyDown={(e) => handleSidebarKeyDown(e, { kind: "original", docId: doc.id })}
+                              title={`Preview immutable original ${doc.fileName}`}
+                              className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left"
+                            >
+                              <Eye size={12} strokeWidth={ICON_STROKE} className="text-ink-muted shrink-0" aria-hidden="true" />
+                              <span className="min-w-0 flex-1">
+                                <span className="block font-caption1 text-[var(--color-text-primary)] truncate">
+                                  {doc.fileName}
+                                </span>
+                                <span className="block font-caption2 text-[var(--color-text-muted)] truncate">
+                                  {doc.format.toUpperCase()} · {doc.binaryPreserved ? "Original preserved" : "Text copy"}
+                                  {(doc.extractionStatus === "poor" || doc.extractionStatus === "needs-review") &&
+                                    " · Review extraction"}
+                                </span>
                               </span>
-                              <span className="block font-caption2 text-[var(--color-text-muted)] truncate">
-                                {doc.format.toUpperCase()} · {doc.binaryPreserved ? "Original preserved" : "Text copy"}
-                              </span>
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove original document ${doc.fileName}`}
-                            onClick={() => void handleRemoveOriginalDocument(doc)}
-                            className="mr-1 p-1 rounded text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-state-error transition-opacity"
-                          >
-                            <Trash2 size={11} strokeWidth={ICON_STROKE} />
-                          </button>
-                        </div>
-                      ))}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove original document ${doc.fileName}`}
+                              onClick={() => void handleRemoveOriginalDocument(doc)}
+                              className="mr-1 p-1 rounded text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-state-error transition-opacity"
+                            >
+                              <Trash2 size={11} strokeWidth={ICON_STROKE} />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1067,7 +1493,216 @@ export function CareerWorkspace({
                   </div>
                 )}
 
-                {studioMode === "markdown" ? (
+                {proposedRefinement && !isHoverPreviewing ? (
+                  <div className="flex flex-col flex-1 min-h-0 gap-3">
+                    <div className="rounded-[var(--radius-lg)] border border-[var(--color-accent)] bg-[var(--color-bg-surface)] p-3.5 space-y-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Sparkles size={15} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
+                          <span className="font-body-strong text-ink-primary">
+                            AI Refinement Proposal for {proposedRefinement.targetVersionName}
+                          </span>
+                          {proposedRefinement.skillUsed && (
+                            <span className="rounded-full bg-bg-subtle border border-line-subtle px-2 py-0.5 font-caption2 text-ink-secondary">
+                              {proposedRefinement.skillUsed.skillId} (
+                              {proposedRefinement.skillUsed.source === "local-skill-file" ? "SKILL.md" : "bundled spec"})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <SegmentedControl
+                            ariaLabel="Proposal comparison view"
+                            size="sm"
+                            value={proposalViewMode}
+                            onChange={(v) => setProposalViewMode(v === "diff" ? "diff" : "preview")}
+                            options={[
+                              { value: "preview", label: "Refined preview" },
+                              { value: "diff", label: "Compare changes" },
+                            ]}
+                          />
+                          <Button variant="ghost" size="xs" onClick={() => setProposedRefinement(null)}>
+                            Discard
+                          </Button>
+                          {isMasterProfile(career) && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              loading={saving}
+                              onClick={() => void handleSaveStagedProposalAsNew()}
+                            >
+                              Save as New Version
+                            </Button>
+                          )}
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            loading={saving}
+                            onClick={() => void handleApplyStagedProposalToSelected()}
+                          >
+                            <Check size={12} />
+                            <span>Apply to {proposedRefinement.targetVersionName}</span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      {proposedRefinement.validationAudit && proposedRefinement.validationAudit.warnings.length > 0 && (
+                        <Notice
+                          tone="warning"
+                          compact
+                          message={proposedRefinement.validationAudit.warnings.join(" ")}
+                        />
+                      )}
+                      {proposedRefinement.questions.length > 0 && (
+                        <Notice
+                          tone="info"
+                          compact
+                          title="Clarification prompts (kept out of CV document)"
+                          message={proposedRefinement.questions.slice(0, 4).join(" · ")}
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] p-4 overflow-auto">
+                      {proposalViewMode === "diff" ? (
+                        <CareerDiffViewer
+                          before={proposedRefinement.baseMarkdown}
+                          after={proposedRefinement.proposedMarkdown}
+                          beforeLabel={`Current: ${proposedRefinement.targetVersionName}`}
+                          afterLabel="Proposed AI Refinement"
+                        />
+                      ) : (
+                        <article
+                          className="cv-document p-6 rounded-[var(--radius-lg)] shadow-sm mx-auto"
+                          style={{
+                            width: "100%",
+                            maxWidth: "210mm",
+                            backgroundColor: "var(--cv-paper-bg)",
+                            color: "var(--cv-paper-ink)",
+                          }}
+                        >
+                          <CvDocumentBody markdown={proposedRefinement.proposedMarkdown} />
+                        </article>
+                      )}
+                    </div>
+                  </div>
+                ) : previewOriginalDoc ? (
+                  (() => {
+                    const cacheKey = `${previewOriginalDoc.id}:${previewOriginalDoc.sha256 || previewOriginalDoc.importedAt}`;
+                    const cached = originalPreviews[cacheKey];
+                    const isLoadingDoc = loadingOriginalKey === cacheKey;
+                    const showEmbeddedPdf =
+                      !isHoverPreviewing &&
+                      previewOriginalDoc.format === "pdf" &&
+                      Boolean(cached?.blobUrl) &&
+                      originalViewMode === "document";
+                    return (
+                      <div className="flex flex-col flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] p-4 gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-line-subtle shrink-0">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-body-strong text-ink-primary truncate">
+                                {previewOriginalDoc.fileName}
+                              </span>
+                              <span className="rounded-full bg-bg-subtle border border-line-subtle px-2 py-0.5 font-caption2 text-ink-secondary">
+                                {previewOriginalDoc.binaryPreserved ? "Immutable Binary Preserved" : "Extracted Excerpt Only"}
+                              </span>
+                              {previewOriginalDoc.byteSize !== undefined && (
+                                <span className="font-caption2 text-ink-muted">
+                                  {Math.max(1, Math.round(previewOriginalDoc.byteSize / 1024))} KB
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {!isHoverPreviewing && (
+                            <div className="flex items-center gap-2">
+                              {previewOriginalDoc.format === "pdf" && cached?.blobUrl && (
+                                <SegmentedControl
+                                  ariaLabel="Original document view mode"
+                                  size="sm"
+                                  value={originalViewMode}
+                                  onChange={(m) => setOriginalViewMode(m === "text" ? "text" : "document")}
+                                  options={[
+                                    { value: "document", label: "PDF View" },
+                                    { value: "text", label: "Extracted Text" },
+                                  ]}
+                                />
+                              )}
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => void handlePopOutOriginalDocument(previewOriginalDoc)}
+                              >
+                                <ExternalLink size={12} strokeWidth={ICON_STROKE} />
+                                <span>Pop out window</span>
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+
+                        {(previewOriginalDoc.extractionStatus === "poor" ||
+                          previewOriginalDoc.extractionStatus === "needs-review") && (
+                          <Notice
+                            tone={previewOriginalDoc.extractionStatus === "poor" ? "error" : "warning"}
+                            compact
+                            title={
+                              previewOriginalDoc.extractionStatus === "poor"
+                                ? "Flagged extraction — original preserved safely"
+                                : "Extraction review notes"
+                            }
+                            message={
+                              previewOriginalDoc.qualityIssues?.slice(0, 2).join(" ") ||
+                              "Check extracted details against this original file before promoting to Master CV."
+                            }
+                          />
+                        )}
+
+                        {isHoverPreviewing && !cached ? (
+                          <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-line-subtle bg-bg-subtle p-4 space-y-2">
+                            <p className="font-caption1 text-ink-secondary">
+                              Click to open full embedded preview of immutable original {previewOriginalDoc.format.toUpperCase()} document.
+                            </p>
+                            {previewOriginalDoc.excerpt && (
+                              <pre className="whitespace-pre-wrap break-words font-mono font-caption1 text-ink-primary leading-relaxed">
+                                {previewOriginalDoc.excerpt.slice(0, 2_400)}
+                              </pre>
+                            )}
+                          </div>
+                        ) : isLoadingDoc ? (
+                          <div className="flex-1 flex items-center justify-center text-ink-secondary font-body">
+                            Loading preserved original document…
+                          </div>
+                        ) : showEmbeddedPdf && cached?.blobUrl ? (
+                          <div className="flex-1 min-h-0 flex flex-col">
+                            <iframe
+                              title={`Original PDF — ${previewOriginalDoc.fileName}`}
+                              src={cached.blobUrl}
+                              className="w-full flex-1 min-h-[520px] rounded-md border border-line-subtle bg-white"
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-line-subtle bg-bg-subtle p-4">
+                            {cached?.error && !cached.textContent ? (
+                              <Notice tone="warning" compact message={cached.error} />
+                            ) : (
+                              <pre className="whitespace-pre-wrap break-words font-mono font-caption1 text-ink-primary leading-relaxed">
+                                {cached?.textContent || previewOriginalDoc.excerpt || "No readable text excerpt stored for this file."}
+                              </pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                ) : isHoverPreviewing ? (
+                  <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-accent)]/50 rounded-[var(--radius-lg)] min-w-0 p-4 overflow-auto">
+                    <CVRenderer
+                      cvDraft={previewTailoredDraft || masterDraft || undefined}
+                      masterProfile={previewTailoredDraft || masterDraft ? undefined : masterProfile || undefined}
+                      title={previewTailoredDraft?.name || "Master CV"}
+                      printMode={false}
+                    />
+                  </div>
+                ) : studioMode === "markdown" ? (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-0">
                     <div className="flex flex-col min-h-0 rounded-[var(--radius-lg)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-3.5 gap-2.5">
                       <div className="flex items-center justify-between gap-2 shrink-0">
@@ -1168,6 +1803,7 @@ export function CareerWorkspace({
               selectedCvVersionId={currentTailoredDraft?.id ?? masterDraft?.id ?? "master"}
               onSelectCvVersionId={handleSelectVersion}
               onSaveCareer={saveCareer}
+              onCareerUpdated={setCareer}
               onLoadIntoSessionContext={onLoadIntoSessionContext}
               onOpenAiSettings={onOpenAiSettings}
               onGoToLiveSession={onBackToSession}
@@ -1203,10 +1839,10 @@ export function CareerWorkspace({
             <div className="max-w-[860px]">
               <BackupSyncPanel
                 career={career}
-                persistentProfile={persistentProfile}
                 saving={saving}
-                onSaveCareer={saveCareer}
-                onSyncToPersistentProfile={syncToPersistentProfile}
+                onBackupRestored={handleBackupRestored}
+                onResetCareer={onResetCareer}
+                onNavigateToMemory={() => setSection("career-memory")}
               />
             </div>
           </section>
@@ -1247,12 +1883,59 @@ export function CareerWorkspace({
       <ImproveWithAIPanel
         career={career}
         cvDraft={currentTailoredDraft}
-        masterMd={masterMd()}
+        sourceMarkdown={markdownDirty && selectedTarget.kind !== "original" ? markdownDraft : activeCvMarkdown}
+        sourceVersionId={currentTailoredDraft?.id ?? masterDraft?.id ?? "master"}
+        sourceVersionName={currentTailoredDraft?.name || "Master CV"}
         isOpen={improveAIOpen}
         onClose={() => setImproveAIOpen(false)}
         onSaveCareer={saveCareer}
+        onStageProposalInPreview={(proposal) => {
+          setProposedRefinement(proposal);
+          setProposalViewMode("preview");
+        }}
         workflowState={sharedWorkflowState}
         aiReady={readiness.ready}
+      />
+
+      <Dialog
+        open={pendingSwitchTarget !== null}
+        onClose={() => setPendingSwitchTarget(null)}
+        title="Unsaved CV Markdown changes"
+        description={`You have unsaved edits in "${isViewingMaster ? "Master CV" : currentTailoredDraft?.name || "current draft"}". Save them or discard before switching documents?`}
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setPendingSwitchTarget(null)}
+            >
+              Keep editing
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (pendingSwitchTarget) commitTargetSelection(pendingSwitchTarget);
+              }}
+            >
+              Discard changes
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              onClick={() => {
+                const target = pendingSwitchTarget;
+                void handleSaveMarkdown().then(() => {
+                  if (target) commitTargetSelection(target);
+                });
+              }}
+            >
+              Save &amp; switch
+            </Button>
+          </>
+        }
       />
 
       <SyncFromMasterModal

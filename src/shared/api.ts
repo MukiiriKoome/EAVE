@@ -19,7 +19,14 @@ import type {
   RollingSummaryResult,
 } from "./types";
 import type { CareerProfileUnion } from "./career";
-import type { CareerWorkflowId, ParsedWorkflowOutput } from "./careerWorkflows";
+import type {
+  CareerWorkflowId,
+  ParsedWorkflowOutput,
+  RefinementScope,
+  RefinementValidationAudit,
+} from "./careerWorkflows";
+import type { InterviewConfig, InterviewSession } from "./interview";
+import type { LegacyCareerMigrationReport } from "./legacyMigration";
 import type {
   CvDocumentFormat,
   CvPickAndExtractResponse,
@@ -37,6 +44,9 @@ export interface CareerWorkflowApiRequest {
   targetCountryOrMarket?: string;
   userInstructions?: string;
   extraInput?: string;
+  targetVersionId?: string;
+  targetVersionName?: string;
+  refinementScope?: RefinementScope;
   userConfirmedExternalSend?: boolean;
 }
 
@@ -48,6 +58,12 @@ export type CareerWorkflowApiResult =
       provider: LlmProviderId;
       model: string;
       output: ParsedWorkflowOutput;
+      skillUsed?: {
+        skillId: string;
+        source: "local-skill-file" | "bundled-skill-spec";
+        resolvedFrom: string;
+      };
+      validationAudit?: RefinementValidationAudit;
       estimatedInputTokens: number;
       budgetWarnings: string[];
       durationMs: number;
@@ -63,6 +79,30 @@ export type CareerWorkflowApiResult =
       durationMs: number;
     };
 
+export interface CareerBackupInspection {
+  ok: boolean;
+  kind: "json" | "archive";
+  fileName?: string;
+  error?: string;
+  profileSummary?: {
+    fullName: string;
+    headline: string;
+    updatedAt: number;
+    experienceCount: number;
+    skillsCount: number;
+    draftCount: number;
+    originalsMetadataCount: number;
+    originalsBundledCount: number;
+    verifiedOriginalsCount: number;
+  };
+  warnings: string[];
+  hashMismatches: string[];
+  missingOriginals: string[];
+  isOlderThanCurrent: boolean;
+  currentUpdatedAt: number;
+  hasExistingCareerData: boolean;
+}
+
 /** The typed surface exposed to the renderer as `window.keet` (via preload). */
 export interface KeetApi {
   settings: {
@@ -70,6 +110,7 @@ export interface KeetApi {
     set: (partial: SettingsPatch) => Promise<RendererSettings>;
     setApiKey: (provider: ApiKeyProvider, value: string) => Promise<RendererSettings>;
     reset: () => Promise<RendererSettings>;
+    clearLegacyCareer: () => Promise<RendererSettings>;
     onChanged: (cb: (s: RendererSettings) => void) => () => void;
   };
   stt: {
@@ -139,6 +180,21 @@ export interface KeetApi {
       fallbackExcerpt?: string;
       openExternally?: boolean;
     }) => Promise<{ ok: boolean; error?: string }>;
+    readOriginalPreview: (req: {
+      storedFileId?: string;
+      fileName: string;
+      format: CvDocumentFormat;
+      fallbackExcerpt?: string;
+    }) => Promise<{
+      ok: boolean;
+      format: CvDocumentFormat;
+      fileName: string;
+      binaryAvailable: boolean;
+      pdfBytes?: Uint8Array;
+      textContent?: string;
+      byteSize?: number;
+      error?: string;
+    }>;
     deleteOriginal: (storedFileId: string) => Promise<{ ok: boolean }>;
   };
   career: {
@@ -153,6 +209,71 @@ export interface KeetApi {
       content: string;
       format: "md" | "html" | "txt" | "json" | "pdf";
     }) => Promise<{ cancelled: boolean; fileName?: string; error?: string }>;
+    exportArchive: () => Promise<{
+      cancelled: boolean;
+      fileName?: string;
+      bundledOriginalsCount?: number;
+      missingOriginals?: string[];
+      error?: string;
+    }>;
+    inspectBackupFile: () => Promise<{
+      cancelled: boolean;
+      inspectionId?: string;
+      inspection?: CareerBackupInspection;
+    }>;
+    inspectBackupBuffer: (req: {
+      fileName: string;
+      data: Uint8Array;
+    }) => Promise<{
+      inspectionId?: string;
+      inspection: CareerBackupInspection;
+    }>;
+    confirmRestore: (inspectionId: string) => Promise<CareerProfileUnion>;
+    migrateLegacySettings: () => Promise<{
+      career: CareerProfileUnion;
+      report: LegacyCareerMigrationReport;
+    }>;
+  };
+  interview: {
+    saveConfig: (config: Partial<InterviewConfig>) => Promise<CareerProfileUnion>;
+    deleteConfig: (configId: string) => Promise<CareerProfileUnion>;
+    start: (req: {
+      requestId: string;
+      configId?: string;
+      inlineConfig?: Partial<InterviewConfig>;
+      conversationId: string;
+      userConfirmedExternalSend?: boolean;
+    }) => Promise<{
+      ok: boolean;
+      session?: InterviewSession;
+      career?: CareerProfileUnion;
+      errorCode?: string;
+      message?: string;
+    }>;
+    submitAnswer: (req: {
+      requestId: string;
+      sessionId: string;
+      answerText: string;
+      submissionKey: string;
+      inputSource: "manual" | "voice";
+      userConfirmedExternalSend?: boolean;
+    }) => Promise<{
+      ok: boolean;
+      session?: InterviewSession;
+      career?: CareerProfileUnion;
+      errorCode?: string;
+      message?: string;
+    }>;
+    pause: (sessionId: string) => Promise<{ ok: boolean; session?: InterviewSession; career?: CareerProfileUnion }>;
+    resume: (sessionId: string) => Promise<{ ok: boolean; session?: InterviewSession; career?: CareerProfileUnion }>;
+    end: (req: { requestId: string; sessionId: string }) => Promise<{
+      ok: boolean;
+      session?: InterviewSession;
+      career?: CareerProfileUnion;
+      errorCode?: string;
+      message?: string;
+    }>;
+    cancel: (requestId: string) => void;
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;

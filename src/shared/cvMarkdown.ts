@@ -106,25 +106,53 @@ function classifyHeading(
   | "languages"
   | "metrics"
   | "unknown" {
-  const h = normKey(rawHeading);
-  if (h === "summary" || h === "professional summary" || h === "profile" || h === "about") {
+  const withoutParens = rawHeading.replace(/\s*\([^)]{2,48}\)\s*$/g, "");
+  const h = normKey(withoutParens);
+  if (
+    h === "summary" ||
+    h === "professional summary" ||
+    h === "executive summary" ||
+    h === "profile" ||
+    h === "about" ||
+    h === "about me"
+  ) {
     return "summary";
   }
   if (
     h === "experience" ||
     h === "work experience" ||
     h === "professional experience" ||
-    h === "employment"
+    h === "relevant experience" ||
+    h === "employment" ||
+    h === "employment history" ||
+    h.endsWith(" experience")
   ) {
     return "experience";
   }
-  if (h === "skills" || h === "technical skills" || h === "core competencies") {
+  if (
+    h === "skills" ||
+    h === "technical skills" ||
+    h === "core competencies" ||
+    h.endsWith(" skills")
+  ) {
     return "skills";
   }
-  if (h === "projects" || h === "selected projects" || h === "key projects") {
+  if (
+    h === "projects" ||
+    h === "selected projects" ||
+    h === "key projects" ||
+    h === "relevant projects" ||
+    h.endsWith(" portfolio") ||
+    h.endsWith(" projects")
+  ) {
     return "projects";
   }
-  if (h === "education" || h === "academic background") {
+  if (
+    h === "education" ||
+    h === "academic background" ||
+    h === "education training" ||
+    h === "education and training"
+  ) {
     return "education";
   }
   if (

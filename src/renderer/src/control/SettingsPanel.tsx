@@ -1,18 +1,16 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { APP_NAME, APP_TAGLINE } from "@shared/branding";
+import { isMasterProfile, type CareerProfileUnion } from "@shared/career";
 import {
   formatAllowedContextSummary,
   formatAllowedProfileSummary,
 } from "@shared/contextModes";
 import {
   COMMUNICATION_STYLE_LABELS,
-  countPopulatedProfileFields,
-  createEmptyProfile,
   looksLikeSecretValue,
   normalizeUserProfile,
   PROFILE_FIELD_LIMITS,
-  PROFILE_TOTAL_MAX_CHARS,
   SESSION_CONTEXT_LIMITS,
 } from "@shared/profile";
 import {
@@ -23,7 +21,6 @@ import {
 import {
   STT_DEFAULT_MODELS,
   STT_MODEL_SUGGESTIONS,
-  type ApiKeyProvider,
   type CommunicationStylePreference,
   type PersonaId,
   type PlatformInfo,
@@ -34,7 +31,6 @@ import {
   type SttProviderId,
   type TestConnectionResult,
   type ThemeMode,
-  type UserProfile,
 } from "@shared/types";
 import { shouldOverlaySpanAllWorkspaces } from "@shared/privacyStatus";
 import { useStore } from "../store";
@@ -45,16 +41,18 @@ import {
   PERSONA_DESCRIPTIONS,
   PERSONA_LABELS,
 } from "../lib/readiness";
+import type { CareerSection } from "../career/CareerWorkspace";
 import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
-import { CvImportModal } from "../components/CvImportModal";
 import { HowEaveWorks } from "../components/HowEaveWorks";
-import { SecureKeyField } from "../components/SecureKeyField";
 import {
+  ArrowRight,
   AudioLines,
   BookOpen,
+  Briefcase,
   Check,
   Cpu,
+  FileText,
   ICON_STROKE,
   KeyRound,
   Keyboard,
@@ -67,6 +65,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -76,6 +75,7 @@ import {
 import {
   BannerStack,
   Button,
+  Card,
   Dialog,
   Disclosure,
   FOCUS_RING,
@@ -107,9 +107,7 @@ export type SettingsSection =
   | "privacy"
   | "shortcuts"
   // Help
-  | "how-it-works"
-  // Keys (legacy, shown when AI not ready)
-  | "keys";
+  | "how-it-works";
 
 interface NavGroup {
   label: string;
@@ -181,63 +179,18 @@ const PERSONA_ORDER: PersonaId[] = [
   "custom",
 ];
 
-const ALL_KEY_PROVIDERS: {
-  id: ApiKeyProvider;
-  label: string;
-  desc: string;
-  keyUrl?: string;
-  keyUrlLabel?: string;
-}[] = [
-  {
-    id: "gemini",
-    label: "Google Gemini",
-    desc: "Fast, free-tier friendly AI responses via Google AI Studio",
-    keyUrl: "https://aistudio.google.com/apikey",
-    keyUrlLabel: "Google AI Studio",
-  },
-  {
-    id: "groq",
-    label: "Groq",
-    desc: "Powers ultra-fast Groq LLM models and Groq Cloud Whisper",
-    keyUrl: "https://console.groq.com/keys",
-    keyUrlLabel: "Groq Console",
-  },
-  {
-    id: "fireworks",
-    label: "Fireworks AI",
-    desc: "Serverless inference for open-weight chat & reasoning models",
-    keyUrl: "https://app.fireworks.ai",
-    keyUrlLabel: "Fireworks AI Dashboard",
-  },
-  {
-    id: "anthropic",
-    label: "Anthropic",
-    desc: "Required for Claude models",
-    keyUrl: "https://console.anthropic.com/settings/keys",
-    keyUrlLabel: "Anthropic Console",
-  },
-  {
-    id: "openai",
-    label: "OpenAI",
-    desc: "Used for GPT models and OpenAI Whisper",
-    keyUrl: "https://platform.openai.com/api-keys",
-    keyUrlLabel: "OpenAI Platform",
-  },
-  {
-    id: "openai-compatible",
-    label: "OpenAI-compatible",
-    desc: "Optional key for OpenRouter, LiteLLM, or custom endpoints",
-  },
-];
-
 export function SettingsPanel({
   initialSection = "ai",
   onBannerAction,
   onOpenOnboarding,
+  onOpenCareer,
+  onResetCareer,
 }: {
   initialSection?: SettingsSection;
   onBannerAction?: (kind: FeedbackActionKind) => void;
   onOpenOnboarding?: () => void;
+  onOpenCareer?: (opts?: { section?: CareerSection; openImport?: boolean }) => void;
+  onResetCareer?: () => Promise<void>;
 }): JSX.Element {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
@@ -248,13 +201,17 @@ export function SettingsPanel({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [resetCareerDialogOpen, setResetCareerDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
   const [clearProfileDialogOpen, setClearProfileDialogOpen] = useState(false);
   const [clearSessionContextDialogOpen, setClearSessionContextDialogOpen] = useState(false);
-  const [cvImportOpen, setCvImportOpen] = useState(false);
-  const [profileDraft, setProfileDraft] = useState<UserProfile | null>(null);
+  const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [resettingCareer, setResettingCareer] = useState(false);
+  const [clearingLegacy, setClearingLegacy] = useState(false);
+  const [savingCareerModes, setSavingCareerModes] = useState(false);
+  const [career, setCareer] = useState<CareerProfileUnion | null>(null);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [privacyStatus, setPrivacyStatus] = useState<PrivacyRuntimeStatus | null>(null);
 
@@ -265,9 +222,12 @@ export function SettingsPanel({
   useEffect(() => {
     window.keet.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
     window.keet.app.getPrivacyStatus?.().then(setPrivacyStatus).catch(() => undefined);
-    const off = window.keet.app.onPrivacyStatusChanged?.(setPrivacyStatus);
+    const offPrivacy = window.keet.app.onPrivacyStatusChanged?.(setPrivacyStatus);
+    window.keet.career?.get().then(setCareer).catch(() => undefined);
+    const offCareer = window.keet.career?.onChanged(setCareer);
     return () => {
-      off?.();
+      offPrivacy?.();
+      offCareer?.();
     };
   }, []);
 
@@ -331,15 +291,16 @@ export function SettingsPanel({
     }
   };
 
-  const handleResetAll = async (): Promise<void> => {
+  const handleResetSettings = async (): Promise<void> => {
     setResetting(true);
     try {
       const next = await window.keet.settings.reset();
       setSettings(next);
+      setNotesDraft(null);
       setTestResult(null);
       setResetDialogOpen(false);
       feedback.resolveBanner("settings:save-failed");
-      feedback.info("Settings reset to defaults", "settings:reset");
+      feedback.info("App settings reset (Career & Documents preserved)", "settings:reset");
     } catch (err) {
       feedback.banner({
         dedupeKey: "settings:save-failed",
@@ -354,82 +315,89 @@ export function SettingsPanel({
     }
   };
 
+  const handleResetCareerAndDocuments = async (): Promise<void> => {
+    setResettingCareer(true);
+    try {
+      if (onResetCareer) {
+        await onResetCareer();
+      } else {
+        await window.keet.career.reset();
+        feedback.info("Career data and original documents cleared", "career:reset");
+      }
+      const updatedCareer = await window.keet.career.get().catch(() => null);
+      if (updatedCareer) setCareer(updatedCareer);
+      setResetCareerDialogOpen(false);
+    } finally {
+      setResettingCareer(false);
+    }
+  };
+
   const handleClearContext = async (): Promise<void> => {
     const ok = await savePatch(
       {
         context: {
-          role: "",
-          resume: "",
           jobDescription: "",
           extraContext: "",
         },
       },
-      { toast: "Saved context cleared", dedupeKey: "context:cleared", tone: "info" },
+      { toast: "Saved non-career context cleared", dedupeKey: "context:cleared", tone: "info" },
     );
     if (ok) setClearContextDialogOpen(false);
   };
 
-  const savedProfile = normalizeUserProfile(settings.profile);
-  const activeProfileDraft = profileDraft ?? savedProfile;
-  const profileDirty =
-    profileDraft !== null &&
-    (profileDraft.role !== savedProfile.role ||
-      profileDraft.background !== savedProfile.background ||
-      profileDraft.skills !== savedProfile.skills ||
-      profileDraft.ongoingContext !== savedProfile.ongoingContext ||
-      profileDraft.communicationStyle !== savedProfile.communicationStyle ||
-      profileDraft.notes !== savedProfile.notes);
-
-  const profileSecretDetected = [
-    activeProfileDraft.role,
-    activeProfileDraft.background,
-    activeProfileDraft.skills,
-    activeProfileDraft.ongoingContext,
-    activeProfileDraft.notes,
-  ].some((val) => looksLikeSecretValue(val));
-  const profileTotalChars =
-    activeProfileDraft.role.trim().length +
-    activeProfileDraft.background.trim().length +
-    activeProfileDraft.skills.trim().length +
-    activeProfileDraft.ongoingContext.trim().length +
-    activeProfileDraft.notes.trim().length;
-  const profileValidationError = profileSecretDetected
-    ? "API keys and credentials cannot be stored in profile fields. Use API keys settings instead."
-    : profileTotalChars > PROFILE_TOTAL_MAX_CHARS
-      ? `Combined profile text exceeds ${PROFILE_TOTAL_MAX_CHARS.toLocaleString()} characters (${profileTotalChars.toLocaleString()} used).`
-      : null;
-
-  const updateProfileField = <K extends keyof UserProfile>(
-    field: K,
-    value: UserProfile[K],
-  ): void => {
-    setProfileDraft({ ...activeProfileDraft, [field]: value });
+  const handleClearLegacyCareer = async (): Promise<void> => {
+    setClearingLegacy(true);
+    try {
+      const next = await window.keet.settings.clearLegacyCareer();
+      setSettings(next);
+      feedback.info("Cleared legacy Settings career fields (Career Memory preserved)", "profile:legacy-cleared");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't clear legacy Settings career fields.",
+        "settings:save-failed",
+      );
+    } finally {
+      setClearingLegacy(false);
+    }
   };
 
-  const handleSaveProfile = async (): Promise<void> => {
-    if (profileValidationError || !profileDirty) return;
+  const savedProfile = normalizeUserProfile(settings.profile);
+  const activeNotes = notesDraft ?? savedProfile.notes;
+  const notesDirty = notesDraft !== null && notesDraft !== savedProfile.notes;
+  const notesSecretDetected = looksLikeSecretValue(activeNotes);
+  const notesValidationError = notesSecretDetected
+    ? "API keys and credentials cannot be stored in notes. Configure keys under AI providers instead."
+    : activeNotes.trim().length > PROFILE_FIELD_LIMITS.notes
+      ? `Notes exceed ${PROFILE_FIELD_LIMITS.notes.toLocaleString()} characters.`
+      : null;
+
+  const handleSaveNotes = async (): Promise<void> => {
+    if (notesValidationError || !notesDirty) return;
     setSavingProfile(true);
     try {
-      const normalized = normalizeUserProfile(activeProfileDraft);
+      const normalized = normalizeUserProfile({
+        ...savedProfile,
+        notes: activeNotes,
+      });
       const ok = await savePatch(
-        { profile: normalized },
-        { toast: "Persistent profile saved", dedupeKey: "profile:saved", tone: "success" },
+        { profile: { ...savedProfile, notes: normalized.notes } },
+        { toast: "Personal non-career notes saved", dedupeKey: "profile:saved", tone: "success" },
       );
-      if (ok) setProfileDraft(null);
+      if (ok) setNotesDraft(null);
     } finally {
       setSavingProfile(false);
     }
   };
 
-  const handleClearProfile = async (): Promise<void> => {
+  const handleClearProfileNotes = async (): Promise<void> => {
     setSavingProfile(true);
     try {
       const ok = await savePatch(
-        { profile: createEmptyProfile() },
-        { toast: "Persistent profile cleared", dedupeKey: "profile:cleared", tone: "info" },
+        { profile: { ...savedProfile, communicationStyle: "default", notes: "" } },
+        { toast: "Personal notes & communication style cleared", dedupeKey: "profile:cleared", tone: "info" },
       );
       if (ok) {
-        setProfileDraft(null);
+        setNotesDraft(null);
         setClearProfileDialogOpen(false);
       }
     } finally {
@@ -437,39 +405,51 @@ export function SettingsPanel({
     }
   };
 
-  const handleConfirmCvImport = async (
-    nextProfile: UserProfile,
-    fileName: string,
-  ): Promise<void> => {
-    setSavingProfile(true);
+  const handleToggleCareerMode = async (mode: PersonaId): Promise<void> => {
+    if (!career || savingCareerModes) return;
+    setSavingCareerModes(true);
     try {
-      const normalized = normalizeUserProfile(nextProfile);
-      const ok = await savePatch(
-        { profile: normalized },
-        {
-          toast: `Imported CV details from ${fileName}`,
-          dedupeKey: "profile:cv-import",
-          tone: "success",
+      const updated = await window.keet.career.save({
+        ...career,
+        contextSettings: {
+          ...career.contextSettings,
+          allowedModes: {
+            ...career.contextSettings.allowedModes,
+            [mode]: !career.contextSettings.allowedModes[mode],
+          },
         },
+      });
+      setCareer(updated);
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't update Career Memory mode permission.",
+        "career:mode-save-failed",
       );
-      if (ok) {
-        setProfileDraft(null);
-        setCvImportOpen(false);
-      }
     } finally {
-      setSavingProfile(false);
+      setSavingCareerModes(false);
     }
   };
 
-  const savedProfileFieldCount = countPopulatedProfileFields(savedProfile);
+  const hasLegacyCareerFields = Boolean(
+    savedProfile.role.trim() ||
+      savedProfile.background.trim() ||
+      savedProfile.skills.trim() ||
+      savedProfile.ongoingContext.trim() ||
+      settings.context.role.trim() ||
+      settings.context.resume.trim(),
+  );
+
+  const hasSessionCvSelection = Boolean(
+    sessionContext.sourceCvVersionId?.trim() || sessionContext.sourceCvName?.trim(),
+  );
   const hasSessionContext =
-    sessionContext.focus.trim().length > 0 || sessionContext.instructions.trim().length > 0;
+    sessionContext.focus.trim().length > 0 ||
+    sessionContext.instructions.trim().length > 0 ||
+    hasSessionCvSelection;
 
   const readiness = isAiReady(settings);
   const theme: ThemeMode = settings.appearance?.theme ?? "dark";
   const filledContextCount = [
-    settings.context.role,
-    settings.context.resume,
     settings.context.jobDescription,
     settings.context.extraContext,
   ].filter((v) => v.trim().length > 0).length;
@@ -486,7 +466,7 @@ export function SettingsPanel({
               </div>
               {group.items.map((item) => {
                 const active = section === item.id;
-                const needsDot = !readiness.ready && (item.id === "keys" || item.id === "ai");
+                const needsDot = !readiness.ready && item.id === "ai";
                 const Icon = item.icon;
                 return (
                   <Button
@@ -519,29 +499,6 @@ export function SettingsPanel({
               )}
             </div>
           ))}
-
-          {/* Legacy keys section (shown when AI not ready) */}
-          {!readiness.ready && (
-            <div className="pt-2 border-t border-line-subtle">
-              <div className="px-1 pb-0.5 font-caption1 font-medium text-ink-muted">
-                Setup
-              </div>
-              <button
-                type="button"
-                aria-current={section === "keys" ? "page" : undefined}
-                onClick={() => setSection("keys")}
-                className={`flex w-full items-center gap-2 rounded-md px-space-3 py-1.5 text-left font-body transition-colors ${FOCUS_RING} ${
-                  section === "keys"
-                    ? "bg-accent-tint font-medium text-accent-text"
-                    : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-                }`}
-              >
-                <KeyRound size={15} strokeWidth={ICON_STROKE} className="shrink-0 text-ink-muted" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">API keys</span>
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning" aria-label="Needs configuration" />
-              </button>
-            </div>
-          )}
         </nav>
 
         <div className="mt-auto border-t border-line-subtle px-1 pt-2 font-caption2 text-ink-muted">
@@ -613,19 +570,33 @@ export function SettingsPanel({
                   )}
                 </SettingGroup>
 
-                <SettingGroup title="Reset">
-                  <div className="flex flex-wrap items-center justify-between gap-3 py-2">
+                <SettingGroup title="Data &amp; separate resets">
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                     <div>
                       <div className="font-body-strong text-ink-primary">
-                        Reset to defaults
+                        Reset app settings
                       </div>
                       <div className="mt-0.5 font-caption1 text-ink-secondary">
-                        Restores every preference to its default and clears saved API keys.
+                        Restores preferences, interaction behaviour, communication style, non-career notes, and API keys. Keeps your Master CV, Career Memory, and original uploaded files intact.
                       </div>
                     </div>
                     <Button variant="secondary" size="sm" onClick={() => setResetDialogOpen(true)}>
                       <RotateCcw size={13} strokeWidth={ICON_STROKE} />
                       <span>Reset settings</span>
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                    <div>
+                      <div className="font-body-strong text-ink-primary">
+                        Reset Career &amp; Documents
+                      </div>
+                      <div className="mt-0.5 font-caption1 text-ink-secondary">
+                        Permanently removes your Master Profile, Master CV, tailored CV versions, Career Memory, Interview Prep packs, and preserved originals. Keeps app preferences and API keys intact.
+                      </div>
+                    </div>
+                    <Button variant="secondary" size="sm" onClick={() => setResetCareerDialogOpen(true)}>
+                      <Trash2 size={13} strokeWidth={ICON_STROKE} />
+                      <span>Reset Career &amp; Documents</span>
                     </Button>
                   </div>
                 </SettingGroup>
@@ -1015,6 +986,20 @@ export function SettingsPanel({
                         placeholder="auto"
                       />
                     </Field>
+                    {settings.stt.provider !== "local-whisper" &&
+                      !settings.apiKeyStatus[settings.stt.provider]?.configured && (
+                        <Notice
+                          tone="warning"
+                          compact
+                          title={`${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} API key required for cloud speech recognition`}
+                          message="Configure your key under AI providers to transcribe with cloud Whisper, or switch back to Local Whisper."
+                          action={
+                            <Button variant="secondary" size="xs" onClick={() => setSection("ai")}>
+                              Open AI providers
+                            </Button>
+                          }
+                        />
+                      )}
                   </div>
                 </SettingGroup>
               </SectionShell>
@@ -1028,46 +1013,31 @@ export function SettingsPanel({
               />
             )}
 
-            {section === "keys" && (
-              <SectionShell
-                title="API keys"
-                description={
-                  settings.keyStorageEncrypted === false
-                    ? "Keys connect Eave directly to your chosen provider. They stay in the main process and are never returned to the UI, but OS keychain encryption is currently unavailable."
-                    : "Keys connect Eave directly to your chosen provider. They are encrypted in the main process and never returned in plain text."
-                }
-              >
-                {settings.keyStorageEncrypted === false && (
-                  <Notice
-                    tone="warning"
-                    title="OS keychain encryption unavailable"
-                    message="Your desktop session does not provide an active OS keyring (such as GNOME Keyring or KWallet). Saved API keys are stored in plain text in your local Eave settings file instead of encrypted storage. Keys still stay in the main process and are never exposed to the UI."
-                  />
-                )}
-                <div className="space-y-3">
-                  {ALL_KEY_PROVIDERS.map((p) => (
-                    <SecureKeyField
-                      key={p.id}
-                      provider={p.id}
-                      label={p.label}
-                      description={p.desc}
-                      keyUrl={p.keyUrl}
-                      keyUrlLabel={p.keyUrlLabel}
-                      status={settings.apiKeyStatus[p.id]}
-                      keyStorageEncrypted={settings.keyStorageEncrypted}
-                      onSaved={setSettings}
-                    />
-                  ))}
-                </div>
-              </SectionShell>
-            )}
-
             {section === "modes" && (
               <SectionShell
                 title="Conversation modes"
-                description="Choose how Eave shapes its system instructions, tone, and structure for each kind of conversation."
+                description="Choose how Eave shapes system instructions, tone, and structure per conversation type, and inspect Career Memory permissions in one place."
               >
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {career && !career.contextSettings.enabled && (
+                  <Notice
+                    tone="warning"
+                    compact
+                    title="Career Memory injection is turned off globally"
+                    message="Your Master CV and verified Career Memory will not enter any conversation mode until you enable Career Memory."
+                    action={
+                      onOpenCareer && (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onOpenCareer({ section: "career-memory" })}
+                        >
+                          Manage in Career Memory
+                        </Button>
+                      )
+                    }
+                  />
+                )}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {PERSONA_ORDER.map((id) => {
                     const Icon = MODE_ICONS[id];
                     const active = settings.context.persona === id;
@@ -1103,50 +1073,107 @@ export function SettingsPanel({
                     const m = meta[id];
                     const profileUsed = formatAllowedProfileSummary(id);
                     const contextUsed = formatAllowedContextSummary(id);
+                    const globalCareerEnabled = career ? career.contextSettings.enabled : false;
+                    const modeCareerAllowed = career ? career.contextSettings.allowedModes[id] : false;
+                    const effectiveCareerActive = globalCareerEnabled && modeCareerAllowed;
                     return (
-                      <button
+                      <div
                         key={id}
-                        type="button"
-                        onClick={() => void savePatch({ context: { persona: id } })}
-                        className={`flex flex-col items-start rounded-lg border p-3 text-left transition-colors ${FOCUS_RING} ${
+                        className={`flex flex-col rounded-lg border p-3 text-left transition-colors ${
                           active
                             ? "border-accent bg-accent-tint"
                             : "border-line-subtle bg-bg-surface hover:border-line hover:bg-bg-elevated"
                         }`}
                       >
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 font-title3 text-ink-primary">
-                            <Icon size={15} strokeWidth={ICON_STROKE} className="text-accent-text" />
-                            {PERSONA_LABELS[id]}
-                          </span>
-                          {active && (
-                            <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-                              Active
+                        <button
+                          type="button"
+                          onClick={() => void savePatch({ context: { persona: id } })}
+                          className={`flex w-full flex-col items-start text-left rounded ${FOCUS_RING}`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 font-title3 text-ink-primary">
+                              <Icon size={15} strokeWidth={ICON_STROKE} className="text-accent-text" />
+                              {PERSONA_LABELS[id]}
                             </span>
+                            {active && (
+                              <span className="inline-flex items-center gap-1.5 font-caption2 font-medium">
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1.5 font-caption1 leading-relaxed text-ink-secondary">
+                            {PERSONA_DESCRIPTIONS[id]}
+                          </p>
+                          <div className="mt-2.5 space-y-1 font-caption2 text-ink-muted">
+                            <div>
+                              <span className="font-medium text-ink-secondary">Output:</span> {m.output}
+                            </div>
+                            <div>
+                              <span className="font-medium text-ink-secondary">Example:</span> {m.example}
+                            </div>
+                            <div>
+                              <span className="font-medium text-ink-secondary">Settings prefs:</span> {profileUsed}
+                            </div>
+                            <div>
+                              <span className="font-medium text-ink-secondary">Saved context:</span> {contextUsed}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line-subtle/70 pt-2 font-caption2">
+                          <span
+                            className={
+                              effectiveCareerActive ? "text-state-success font-medium" : "text-ink-muted"
+                            }
+                          >
+                            Career Memory:{" "}
+                            {!career
+                              ? "Loading…"
+                              : !globalCareerEnabled
+                                ? "Off globally"
+                                : modeCareerAllowed
+                                  ? "Permitted"
+                                  : "Excluded"}
+                          </span>
+                          {career && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={effectiveCareerActive}
+                              aria-label={`Allow Career Memory in ${PERSONA_LABELS[id]} mode`}
+                              disabled={!globalCareerEnabled || savingCareerModes}
+                              onClick={() => void handleToggleCareerMode(id)}
+                              className={`rounded px-2 py-0.5 font-caption2 font-medium border transition-colors ${FOCUS_RING} ${
+                                !globalCareerEnabled
+                                  ? "border-line-subtle bg-bg-subtle text-ink-muted opacity-60 cursor-not-allowed"
+                                  : modeCareerAllowed
+                                    ? "border-state-success-border bg-state-success-soft text-state-success hover:opacity-90"
+                                    : "border-line bg-bg-subtle text-ink-secondary hover:text-ink-primary"
+                              }`}
+                            >
+                              {modeCareerAllowed ? "Allowed" : "Restricted"}
+                            </button>
                           )}
                         </div>
-                        <p className="mt-1.5 font-caption1 leading-relaxed text-ink-secondary">
-                          {PERSONA_DESCRIPTIONS[id]}
-                        </p>
-                        <div className="mt-2.5 space-y-1 font-caption2 text-ink-muted">
-                          <div>
-                            <span className="font-medium text-ink-secondary">Output:</span> {m.output}
-                          </div>
-                          <div>
-                            <span className="font-medium text-ink-secondary">Example:</span> {m.example}
-                          </div>
-                          <div>
-                            <span className="font-medium text-ink-secondary">Profile:</span> {profileUsed}
-                          </div>
-                          <div>
-                            <span className="font-medium text-ink-secondary">Saved context:</span> {contextUsed}
-                          </div>
-                        </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
+                {onOpenCareer && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2 font-caption1 text-ink-secondary">
+                    <span>
+                      Career Memory permissions sync directly with{" "}
+                      <strong className="text-ink-primary">Career → Career Memory</strong> (single source of truth).
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onOpenCareer({ section: "career-memory" })}
+                    >
+                      Open Career Memory
+                    </Button>
+                  </div>
+                )}
                 {settings.context.persona === "custom" && (
                   <div className="pt-2">
                     <Field
@@ -1211,207 +1238,209 @@ export function SettingsPanel({
 
             {section === "profile" && (
               <SectionShell
-                title="Persistent profile"
-                description="Your long-term background, saved locally and reused across sessions. Only fields relevant to your active conversation mode reach the AI provider."
+                title="Career Profile & Personal Preferences"
+                description="Your CV, work history, skills, and documents are managed in CV Studio and Career Memory. Settings stores only how Eave communicates and optional non-career notes."
               >
-                <SettingGroup
-                  title={`Saved across sessions${savedProfileFieldCount > 0 ? ` · ${savedProfileFieldCount} field${savedProfileFieldCount !== 1 ? "s" : ""} populated` : ""}`}
-                  action={
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setCvImportOpen(true)}
-                      >
-                        <Upload size={12} strokeWidth={ICON_STROKE} />
-                        <span>Import CV / Resume</span>
-                      </Button>
-                      {(savedProfileFieldCount > 0 || profileDirty) && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-ink-muted hover:text-state-error"
-                          onClick={() => setClearProfileDialogOpen(true)}
-                        >
-                          <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                          <span>Clear profile</span>
-                        </Button>
-                      )}
+                {/* Canonical Career Source-of-Truth Summary Card */}
+                {(() => {
+                  const isMaster = career && isMasterProfile(career);
+                  const drafts = career
+                    ? isMaster
+                      ? career.cvDrafts.filter((v) => v.status !== "archived")
+                      : career.resumeVersions.filter((v) => v.status !== "archived")
+                    : [];
+                  const hasMasterCv = drafts.some(
+                    (d) => d.kind === "master" && d.contentMarkdown.trim().length > 0,
+                  );
+                  const tailoredCount = drafts.filter((d) => d.kind !== "master").length;
+                  const confirmedExpCount = career
+                    ? career.experience.filter((e) => e.provenance.verification !== "ai-suggested").length
+                    : 0;
+                  const confirmedSkillCount = career
+                    ? career.skills.filter((s) => s.provenance.verification !== "ai-suggested").length
+                    : 0;
+                  const pendingReviewCount = career
+                    ? (career.pendingSuggestions?.length ?? 0) +
+                      career.experience.filter((e) => e.provenance.verification === "ai-suggested").length +
+                      career.skills.filter((s) => s.provenance.verification === "ai-suggested").length +
+                      career.summaries.filter((s) => s.provenance.verification === "ai-suggested").length +
+                      career.education.filter((ed) => ed.provenance.verification === "ai-suggested").length +
+                      career.certifications.filter((c) => c.provenance.verification === "ai-suggested").length +
+                      career.projects.filter((p) => p.provenance.verification === "ai-suggested").length +
+                      career.languages.filter(
+                        (l) => typeof l !== "string" && l.provenance.verification === "ai-suggested",
+                      ).length
+                    : 0;
+                  const originalsCount = career?.sourceDocuments.length ?? 0;
+
+                  return (
+                    <SettingGroup title="Canonical Career Source of Truth · Managed in CV Studio">
+                      <div className="py-2">
+                        <Card variant="borderless" className="p-4 space-y-3.5">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Briefcase size={15} strokeWidth={ICON_STROKE} className="text-accent-text shrink-0" aria-hidden="true" />
+                                <span className="font-title3 text-ink-primary truncate">
+                                  {career?.identity.fullName || career?.identity.headline || "Career profile not set up yet"}
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-caption2 font-medium border ${
+                                    hasMasterCv
+                                      ? "border-state-success-border bg-state-success-soft text-state-success"
+                                      : "border-line-subtle bg-bg-subtle text-ink-secondary"
+                                  }`}
+                                >
+                                  {hasMasterCv ? "Master CV ready" : "No Master CV yet"}
+                                </span>
+                              </div>
+                              {career?.identity.fullName && career.identity.headline && (
+                                <p className="font-caption1 text-ink-secondary">
+                                  {career.identity.headline}
+                                  {career.identity.location ? ` · ${career.identity.location}` : ""}
+                                </p>
+                              )}
+                              <p className="font-caption1 text-ink-muted">
+                                {confirmedExpCount} confirmed role{confirmedExpCount === 1 ? "" : "s"} ·{" "}
+                                {confirmedSkillCount} confirmed skill{confirmedSkillCount === 1 ? "" : "s"} ·{" "}
+                                {tailoredCount} tailored CV version{tailoredCount === 1 ? "" : "s"} ·{" "}
+                                {originalsCount} original document{originalsCount === 1 ? "" : "s"}
+                                {pendingReviewCount > 0 ? ` · ${pendingReviewCount} awaiting review` : ""}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {onOpenCareer && (
+                              <>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => onOpenCareer({ section: "cv", openImport: true })}
+                                >
+                                  <Upload size={13} strokeWidth={ICON_STROKE} />
+                                  <span>Import CV in CV Studio</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => onOpenCareer({ section: "cv" })}
+                                >
+                                  <FileText size={13} strokeWidth={ICON_STROKE} />
+                                  <span>Open CV Studio</span>
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => onOpenCareer({ section: "career-memory" })}
+                                >
+                                  <Sparkles size={13} strokeWidth={ICON_STROKE} />
+                                  <span>
+                                    Review Career Memory
+                                    {pendingReviewCount > 0 ? ` (${pendingReviewCount})` : ""}
+                                  </span>
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </Card>
+                      </div>
+                    </SettingGroup>
+                  );
+                })()}
+
+                {/* Legacy Settings Career Data Notice (only if older settings.json still holds legacy career fields) */}
+                {hasLegacyCareerFields && (
+                  <SettingGroup title="Legacy Settings Career Data · Migrated">
+                    <div className="py-2 space-y-2.5">
+                      <Notice
+                        tone="info"
+                        compact
+                        title="Older Settings career text detected"
+                        message={
+                          career && isMasterProfile(career) && career.legacySettingsMigration
+                            ? `Additive migration checked your older Settings fields (${career.legacySettingsMigration.migratedCount} migrated cleanly, ${career.legacySettingsMigration.reviewCount} queued for review, ${career.legacySettingsMigration.skippedCount} skipped without overwriting). Legacy Settings fields are no longer injected into AI prompts.`
+                            : "Older career text was found in Settings. Eave only injects verified Career Memory and Master CV records into AI prompts now."
+                        }
+                        action={
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {onOpenCareer && (
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => onOpenCareer({ section: "career-memory" })}
+                              >
+                                Review in Career Memory
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              loading={clearingLegacy}
+                              onClick={() => void handleClearLegacyCareer()}
+                            >
+                              Clear legacy copy
+                            </Button>
+                          </div>
+                        }
+                      />
                     </div>
+                  </SettingGroup>
+                )}
+
+                {/* Settings-owned Non-Career Communication Style & Personal Notes */}
+                <SettingGroup
+                  title="Interaction & non-career preferences"
+                  action={
+                    (savedProfile.communicationStyle !== "default" ||
+                      savedProfile.notes.trim().length > 0 ||
+                      notesDirty) && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-ink-muted hover:text-state-error"
+                        onClick={() => setClearProfileDialogOpen(true)}
+                      >
+                        <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                        <span>Clear preferences</span>
+                      </Button>
+                    )
                   }
                 >
                   <div className="space-y-4 py-2">
-                    <Notice
-                      tone="info"
-                      compact
-                      title="Long-term background (local & mode-filtered)"
-                      message="Saved locally on disk and reused across sessions until you edit or clear it. Only fields relevant to your active mode reach the AI provider. Transcripts and generated answers are never auto-saved here, and profile details are withheld from the floating overlay."
-                      action={
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => setCvImportOpen(true)}
-                        >
-                          <Upload size={13} strokeWidth={ICON_STROKE} />
-                          <span>Import CV / Resume</span>
-                        </Button>
-                      }
-                    />
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-body-strong text-ink-primary">
-                          Role or occupation
-                        </span>
-                        {activeProfileDraft.role.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => updateProfileField("role", "")}
-                            className="font-caption2 text-ink-muted hover:text-ink-primary"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <Input
-                        type="text"
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={PROFILE_FIELD_LIMITS.role}
-                        value={activeProfileDraft.role}
-                        onChange={(e) => updateProfileField("role", e.target.value)}
-                        placeholder="e.g. Senior Backend Engineer"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <Field
-                        label="Preferred communication style"
-                        hint="Shapes phrasing alongside your mode."
-                      >
-                        <Select
-                          value={activeProfileDraft.communicationStyle}
-                          onChange={(e) =>
-                            updateProfileField(
-                              "communicationStyle",
-                              e.target.value as CommunicationStylePreference,
-                            )
-                          }
-                          options={Object.entries(COMMUNICATION_STYLE_LABELS) as [
-                            CommunicationStylePreference,
-                            string,
-                          ][]}
-                        />
-                      </Field>
-                      <Field
-                        label="Preferred answer length"
-                        hint="Applies to new answers across modes."
-                      >
-                        <Select
-                          value={settings.behavior.answerStyle}
-                          onChange={(e) =>
-                            void savePatch({
-                              behavior: {
-                                answerStyle: e.target
-                                  .value as RendererSettings["behavior"]["answerStyle"],
+                    <Field
+                      label="Communication style"
+                      hint="Shapes Eave's spoken tone and phrasing alongside your conversation mode. Response length lives under Assistant behaviour."
+                    >
+                      <Select
+                        value={savedProfile.communicationStyle}
+                        onChange={(e) =>
+                          void savePatch(
+                            {
+                              profile: {
+                                ...savedProfile,
+                                communicationStyle: e.target.value as CommunicationStylePreference,
                               },
-                            })
-                          }
-                          options={[
-                            ["concise", "Concise (tight bullets)"],
-                            ["detailed", "Detailed (structured explanation)"],
-                          ]}
-                        />
-                      </Field>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-body-strong text-ink-primary">
-                          Professional background
-                        </span>
-                        {activeProfileDraft.background.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => updateProfileField("background", "")}
-                            className="font-caption2 text-ink-muted hover:text-ink-primary"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <Textarea
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={PROFILE_FIELD_LIMITS.background}
-                        rows={4}
-                        value={activeProfileDraft.background}
-                        onChange={(e) => updateProfileField("background", e.target.value)}
-                        placeholder="Key experience, achievements, projects, and domains…"
+                            },
+                            { toast: "Communication style updated", dedupeKey: "profile:style", tone: "success" },
+                          )
+                        }
+                        options={Object.entries(COMMUNICATION_STYLE_LABELS) as [
+                          CommunicationStylePreference,
+                          string,
+                        ][]}
                       />
-                    </div>
+                    </Field>
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-body-strong text-ink-primary">
-                          Skills & areas of expertise
+                          Personal non-career notes
                         </span>
-                        {activeProfileDraft.skills.length > 0 && (
+                        {activeNotes.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => updateProfileField("skills", "")}
-                            className="font-caption2 text-ink-muted hover:text-ink-primary"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <Textarea
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={PROFILE_FIELD_LIMITS.skills}
-                        rows={2}
-                        value={activeProfileDraft.skills}
-                        onChange={(e) => updateProfileField("skills", e.target.value)}
-                        placeholder="Languages, frameworks, architecture strengths, certifications…"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-body-strong text-ink-primary">
-                          Ongoing professional context
-                        </span>
-                        {activeProfileDraft.ongoingContext.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => updateProfileField("ongoingContext", "")}
-                            className="font-caption2 text-ink-muted hover:text-ink-primary"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <Textarea
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={PROFILE_FIELD_LIMITS.ongoingContext}
-                        rows={2}
-                        value={activeProfileDraft.ongoingContext}
-                        onChange={(e) => updateProfileField("ongoingContext", e.target.value)}
-                        placeholder="Current team focus, recurring stakeholders, or ongoing initiatives…"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-body-strong text-ink-primary">
-                          Custom profile notes
-                        </span>
-                        {activeProfileDraft.notes.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => updateProfileField("notes", "")}
+                            onClick={() => setNotesDraft("")}
                             className="font-caption2 text-ink-muted hover:text-ink-primary"
                           >
                             Clear
@@ -1422,30 +1451,33 @@ export function SettingsPanel({
                         autoComplete="off"
                         spellCheck={false}
                         maxLength={PROFILE_FIELD_LIMITS.notes}
-                        rows={2}
-                        value={activeProfileDraft.notes}
-                        onChange={(e) => updateProfileField("notes", e.target.value)}
-                        placeholder="Preferences or personal constraints Eave should keep in mind…"
+                        rows={3}
+                        value={activeNotes}
+                        onChange={(e) => setNotesDraft(e.target.value)}
+                        placeholder="General preferences or personal reminders (not CV facts, e.g. 'Use metric units' or 'Define jargon simply in meetings')…"
                       />
+                      <span className="block font-caption2 text-ink-muted">
+                        Kept separate from CV Studio and excluded from the floating overlay.
+                      </span>
                     </div>
 
-                    {profileValidationError && (
-                      <FieldMessage tone="error" message={profileValidationError} />
+                    {notesValidationError && (
+                      <FieldMessage tone="error" message={notesValidationError} />
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
                       <span className="font-caption2 text-ink-muted">
-                        {profileTotalChars.toLocaleString()} /{" "}
-                        {PROFILE_TOTAL_MAX_CHARS.toLocaleString()} chars ·{" "}
-                        {profileDirty ? "Unsaved changes" : "Saved locally"}
+                        {activeNotes.trim().length.toLocaleString()} /{" "}
+                        {PROFILE_FIELD_LIMITS.notes.toLocaleString()} chars ·{" "}
+                        {notesDirty ? "Unsaved changes" : "Saved locally"}
                       </span>
                       <div className="flex items-center gap-2">
-                        {profileDirty && (
+                        {notesDirty && (
                           <Button
                             variant="ghost"
                             size="sm"
                             disabled={savingProfile}
-                            onClick={() => setProfileDraft(null)}
+                            onClick={() => setNotesDraft(null)}
                           >
                             Discard
                           </Button>
@@ -1454,10 +1486,10 @@ export function SettingsPanel({
                           variant="primary"
                           size="sm"
                           loading={savingProfile}
-                          disabled={!profileDirty || Boolean(profileValidationError)}
-                          onClick={() => void handleSaveProfile()}
+                          disabled={!notesDirty || Boolean(notesValidationError)}
+                          onClick={() => void handleSaveNotes()}
                         >
-                          Save profile
+                          Save notes
                         </Button>
                       </div>
                     </div>
@@ -1491,8 +1523,53 @@ export function SettingsPanel({
                     <Notice
                       tone="info"
                       compact
-                      message="Applies only to your active conversation and clears automatically on End/New session or app restart. Never saved to your persistent profile."
+                      message="Applies only to your active conversation and clears automatically on End/New session or app restart. Never saved into permanent CV Studio or Settings files."
                     />
+
+                    {/* Active CV selection parity with LivePanel */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="font-caption2 font-medium text-ink-muted">
+                          Active CV version for this session
+                        </div>
+                        <div className="mt-0.5 font-body-strong text-ink-primary truncate">
+                          {hasSessionCvSelection
+                            ? sessionContext.sourceCvName ||
+                              (sessionContext.sourceCvVersionId === "master"
+                                ? "Master CV"
+                                : sessionContext.sourceCvVersionId)
+                            : "Default (Career Memory relevance matching)"}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {hasSessionCvSelection && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() =>
+                              setSessionContext({
+                                sourceCvVersionId: "",
+                                sourceCvName: "",
+                                sourcePrepId: "",
+                              })
+                            }
+                          >
+                            Clear CV link
+                          </Button>
+                        )}
+                        {onOpenCareer && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => onOpenCareer({ section: "cv" })}
+                          >
+                            <span>Choose CV in CV Studio</span>
+                            <ArrowRight size={12} strokeWidth={ICON_STROKE} />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-body-strong text-ink-primary">
@@ -1551,7 +1628,7 @@ export function SettingsPanel({
             {section === "saved-context" && (
               <SectionShell
                 title="Saved context notes"
-                description="Reusable context snippets sent to the AI when permitted by your active conversation mode. Deduplicated against your persistent profile."
+                description="Reusable non-career background for Meetings, Sales calls, Lectures, or persistent briefs. For role-tailored CVs and interviews, use CV Studio or Session context."
               >
                 <Disclosure
                   summary={
@@ -1584,42 +1661,47 @@ export function SettingsPanel({
                     <Notice
                       tone="info"
                       compact
-                      message="Everything below stays local and is sent only when permitted by your active conversation mode (deduplicated against your Persistent profile)."
+                      message="Everything below stays local and applies across sessions until cleared. For single-call agendas or target job interviews, prefer temporary Session context or tailored versions in CV Studio."
                     />
-                    <Field label="Job description or meeting agenda">
+                    <Field
+                      label="Default call brief or persistent project context"
+                      hint="Sent in Interview, Coding, and Custom modes; ignored in Meeting, Sales, and Lecture."
+                    >
                       <DebouncedTextArea
                         value={settings.context.jobDescription}
                         onCommit={(v) => void savePatch({ context: { jobDescription: v } })}
                         rows={3}
-                        placeholder="Paste the job posting, product brief, or meeting goals…"
+                        placeholder="Persistent project brief or recurring role context…"
                       />
                     </Field>
-                    <Field label="Additional notes">
+                    <Field
+                      label="General non-career notes (Meeting, Sales, Lecture)"
+                      hint="Useful for recurring terminology, company product positioning, or study topic notes."
+                    >
                       <DebouncedTextArea
                         value={settings.context.extraContext}
                         onCommit={(v) => void savePatch({ context: { extraContext: v } })}
                         rows={2}
-                        placeholder="Any extra constraints, talking points, or facts Eave should keep in mind…"
+                        placeholder="Product positioning, recurring client notes, or course topic context…"
                       />
                     </Field>
                     {(settings.context.role.trim() || settings.context.resume.trim()) && (
-                      <>
-                        <Field label="Legacy role / target position">
-                          <DebouncedInput
-                            value={settings.context.role}
-                            onCommit={(v) => void savePatch({ context: { role: v } })}
-                            placeholder="e.g. Senior Product Engineer"
-                          />
-                        </Field>
-                        <Field label="Legacy resume / background">
-                          <DebouncedTextArea
-                            value={settings.context.resume}
-                            onCommit={(v) => void savePatch({ context: { resume: v } })}
-                            rows={3}
-                            placeholder="Legacy background notes…"
-                          />
-                        </Field>
-                      </>
+                      <Notice
+                        tone="warning"
+                        compact
+                        title="Legacy role/resume strings still saved on disk"
+                        message="These older fields are superseded by Career Memory & CV Studio and are no longer injected into AI prompts."
+                        action={
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            loading={clearingLegacy}
+                            onClick={() => void handleClearLegacyCareer()}
+                          >
+                            Clear legacy copy
+                          </Button>
+                        }
+                      />
                     )}
                   </div>
                 </Disclosure>
@@ -1688,20 +1770,12 @@ export function SettingsPanel({
         </div>
       </div>
 
-      {/* Confirmation dialog for clearing persistent user profile */}
-      <CvImportModal
-        open={cvImportOpen}
-        existingProfile={activeProfileDraft}
-        saving={savingProfile}
-        onClose={() => setCvImportOpen(false)}
-        onConfirmSave={handleConfirmCvImport}
-      />
-
+      {/* Confirmation dialog for clearing non-career preferences */}
       <Dialog
         open={clearProfileDialogOpen}
         onClose={() => setClearProfileDialogOpen(false)}
-        title="Clear persistent profile?"
-        description="This deletes your saved role, background, skills, ongoing context, communication style preference, and profile notes. Your active conversation session and API keys stay intact."
+        title="Clear personal preferences & notes?"
+        description="This clears your communication style preference and personal non-career notes. Your Master CV, Career Memory, original documents, and API keys stay intact."
         footer={
           <>
             <Button
@@ -1716,9 +1790,9 @@ export function SettingsPanel({
               variant="destructive"
               size="sm"
               loading={savingProfile}
-              onClick={() => void handleClearProfile()}
+              onClick={() => void handleClearProfileNotes()}
             >
-              Clear profile
+              Clear preferences
             </Button>
           </>
         }
@@ -1728,8 +1802,8 @@ export function SettingsPanel({
       <Dialog
         open={clearContextDialogOpen}
         onClose={() => setClearContextDialogOpen(false)}
-        title="Clear saved context?"
-        description="This removes your saved role, resume, job description, and additional notes. Your API keys and other preferences stay intact."
+        title="Clear saved context notes?"
+        description="This removes your saved persistent brief and additional non-career notes. Your Master CV, Career Memory, and API keys stay intact."
         footer={
           <>
             <Button
@@ -1751,15 +1825,15 @@ export function SettingsPanel({
         }
       />
 
-      {/* Confirmation dialog for destructive settings reset */}
+      {/* Confirmation dialog for resetting app settings ONLY */}
       <Dialog
         open={resetDialogOpen}
         onClose={() => setResetDialogOpen(false)}
-        title="Reset all settings?"
+        title="Reset app settings?"
         description={
           settings.keyStorageEncrypted === false
-            ? "This restores every Eave preference to its factory default and removes all saved API keys from local storage."
-            : "This restores every Eave preference to its factory default and removes all saved API keys from encrypted storage."
+            ? "This restores Eave application preferences and removes saved API keys from local storage. Your Master CV, Career Memory, Interview Prep history, and original documents are NOT deleted."
+            : "This restores Eave application preferences and removes saved API keys from encrypted storage. Your Master CV, Career Memory, Interview Prep history, and original documents are NOT deleted."
         }
         footer={
           <>
@@ -1775,9 +1849,37 @@ export function SettingsPanel({
               variant="destructive"
               size="sm"
               loading={resetting}
-              onClick={() => void handleResetAll()}
+              onClick={() => void handleResetSettings()}
             >
-              Reset everything
+              Reset app settings
+            </Button>
+          </>
+        }
+      />
+
+      {/* Confirmation dialog for resetting Career & Documents ONLY */}
+      <Dialog
+        open={resetCareerDialogOpen}
+        onClose={() => setResetCareerDialogOpen(false)}
+        title="Reset Career & Documents?"
+        description="This permanently removes your Master Profile, Master CV, tailored CV versions, Career Memory, Interview Prep packs, and preserved original uploaded documents. Your app settings and API keys stay intact."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setResetCareerDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              loading={resettingCareer}
+              onClick={() => void handleResetCareerAndDocuments()}
+            >
+              Reset Career &amp; Documents
             </Button>
           </>
         }

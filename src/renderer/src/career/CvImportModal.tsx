@@ -3,18 +3,28 @@ import {
   applyCareerImportPreview,
   buildCareerImportPreview,
   composeMasterResumeMarkdown,
+  createCareerId,
+  createMasterProvenance,
   createResumeVersion,
   isCareerProfile,
   isMasterProfile,
+  proposeCareerMemorySuggestion,
   type CareerImportPreview,
   type CareerImportResolution,
   type CareerProfileUnion,
+  type MasterProfile,
   updateResumeVersionWithHistory,
 } from "@shared/career";
-import { parseResumeText, type DocumentExtractionResult } from "@shared/cvImport";
+import {
+  assessCvExtractionQuality,
+  parseResumeText,
+  type CvExtractionQualityReport,
+  type DocumentExtractionResult,
+  type DocumentExtractionSuccess,
+} from "@shared/cvImport";
 import type { RendererSettings } from "@shared/types";
 import { FileText, ICON_STROKE, Sparkles, Upload, X } from "../components/icons";
-import { Button, Card, Notice, SegmentedControl } from "../components/ui";
+import { Button, Card, Notice, SegmentedControl, Textarea } from "../components/ui";
 import { CvAiImport } from "./CvAiImport";
 
 interface Props {
@@ -43,6 +53,10 @@ export function CvImportModal({
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stagingId, setStagingId] = useState<string | undefined>(undefined);
+  const [extractionMeta, setExtractionMeta] = useState<DocumentExtractionSuccess | null>(null);
+  const [editableText, setEditableText] = useState("");
+  const [showManualTextEdit, setShowManualTextEdit] = useState(false);
+  const [qualityReport, setQualityReport] = useState<CvExtractionQualityReport | null>(null);
   const [preview, setPreview] = useState<CareerImportPreview | null>(null);
   const [summaryRes, setSummaryRes] = useState<CareerImportResolution>("add");
   const [updateMasterDraft, setUpdateMasterDraft] = useState(true);
@@ -53,14 +67,19 @@ export function CvImportModal({
     ? career.cvDrafts.some((d) => d.kind === "master" && d.status !== "archived")
     : career.resumeVersions.some((d) => d.kind === "master" && d.status !== "archived");
 
-  const handleExtractionResult = (res: DocumentExtractionResult): void => {
-    if (!res.ok) {
-      setError(res.message);
-      setPreview(null);
-      setStagingId(undefined);
-      return;
-    }
-    const parsed = parseResumeText(res.text);
+  const buildPreviewFromText = (
+    res: DocumentExtractionSuccess,
+    sourceText: string,
+  ): void => {
+    const parsed = parseResumeText(sourceText);
+    const quality = assessCvExtractionQuality({
+      text: sourceText,
+      format: res.format,
+      byteSize: res.byteSize,
+      pageCount: res.pageCount,
+      isLikelyScanned: res.isLikelyScanned,
+      parsed,
+    });
     const hasContent = Boolean(
       parsed.fullName ||
         parsed.headline ||
@@ -77,23 +96,51 @@ export function CvImportModal({
         fileName: res.fileName,
         format: res.format,
         importedAt: Date.now(),
-        charCount: res.charCount,
-        excerpt: res.text,
+        charCount: sourceText.length,
+        excerpt: sourceText,
         sha256: res.sha256,
         byteSize: res.byteSize,
+        extractionStatus: quality.status,
+        qualityIssues: quality.issues.map((i) => `${i.title}: ${i.detail}`).slice(0, 12),
       },
       career,
     );
+    for (const w of res.warnings) {
+      if (!built.warnings.includes(w.message)) {
+        built.warnings.push(w.message);
+      }
+    }
     if (!hasContent) {
       built.warnings.unshift(
-        "Limited structure detected in this document. Review fields carefully or switch to AI-Assisted Import.",
+        "Limited structure detected in this document. Review fields carefully, edit extracted text manually, or switch to AI-Assisted Import.",
       );
     }
-    setStagingId(res.stagingId);
-    setSummaryRes(built.summaryConflict ? "skip" : "add");
-    setUpdateMasterDraft(!hasExistingMasterDraft);
+    setQualityReport(quality);
+    setSummaryRes(built.summaryConflict || quality.status === "poor" ? "skip" : "add");
+    setUpdateMasterDraft(quality.status !== "poor" && !hasExistingMasterDraft);
     setError(null);
     setPreview(built);
+  };
+
+  const handleExtractionResult = (res: DocumentExtractionResult): void => {
+    if (!res.ok) {
+      setError(res.message);
+      setPreview(null);
+      setStagingId(undefined);
+      setExtractionMeta(null);
+      setQualityReport(null);
+      return;
+    }
+    setStagingId(res.stagingId);
+    setExtractionMeta(res);
+    setEditableText(res.text);
+    setShowManualTextEdit(res.qualityReport?.status === "poor" || res.isLikelyScanned);
+    buildPreviewFromText(res, res.text);
+  };
+
+  const handleReparseEditedText = (): void => {
+    if (!extractionMeta) return;
+    buildPreviewFromText(extractionMeta, editableText);
   };
 
   const handlePickLocal = async (): Promise<void> => {
@@ -136,12 +183,72 @@ export function CvImportModal({
         }
       }
 
+      const isPoorQuality = qualityReport?.status === "poor";
+      if (isPoorQuality && isMasterProfile(career)) {
+        // Never promote corrupted/poor extraction directly into trusted Master CV records:
+        // preserve original binary + record sourceDocument marked for review + queue excerpt/summary safely for review.
+        const reviewProv = createMasterProvenance({
+          sourceType: "cv-import",
+          sourceLabel: `Low-quality CV import (${nextPreview.sourceDocument.fileName})`,
+          verification: "ai-suggested",
+          includeInAiContext: false,
+        });
+        let updatedMaster: MasterProfile = {
+          ...career,
+          updatedAt: Date.now(),
+          sourceDocuments: [
+            {
+              ...nextPreview.sourceDocument,
+              extractionStatus: "poor" as const,
+            },
+            ...career.sourceDocuments,
+          ].slice(0, 15),
+          skills: [
+            ...career.skills,
+            ...nextPreview.newSkills.map((s) => ({
+              ...s,
+              id: s.id || createCareerId("skl"),
+              provenance: reviewProv,
+            })),
+          ].slice(0, 150),
+        };
+        const reviewText =
+          nextPreview.summaryCandidate || editableText.trim().slice(0, 1_400);
+        if (reviewText) {
+          updatedMaster = proposeCareerMemorySuggestion(updatedMaster, {
+            category: "fact",
+            title: `Review extracted CV (${nextPreview.sourceDocument.fileName})`,
+            content: reviewText,
+            sourceType: "cv-import",
+            sourceLabel: nextPreview.sourceDocument.fileName,
+          }).profile;
+        }
+        await onSaveCareer(
+          updatedMaster,
+          `Preserved original "${nextPreview.sourceDocument.fileName}" — flagged extraction for review`,
+        );
+        setPreview(null);
+        setStagingId(undefined);
+        onClose();
+        return;
+      }
+
       let updated: CareerProfileUnion = isCareerProfile(career)
         ? applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes })
         : applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes });
 
-      if (updateMasterDraft && isMasterProfile(updated)) {
-        const composed = composeMasterResumeMarkdown(updated);
+      if (updateMasterDraft && !isPoorQuality && isMasterProfile(updated)) {
+        const extraSectionsMd =
+          nextPreview.additionalSections && nextPreview.additionalSections.length > 0
+            ? nextPreview.additionalSections
+                .filter((s) => s.heading.trim() && s.content.trim())
+                .map((s) => `## ${s.heading.trim()}\n\n${s.content.trim()}`)
+                .join("\n\n")
+            : "";
+        const composed = [composeMasterResumeMarkdown(updated), extraSectionsMd]
+          .filter(Boolean)
+          .join("\n\n")
+          .trim();
         if (composed.trim()) {
           const existingMaster = updated.cvDrafts.find(
             (v) => v.kind === "master" && v.status !== "archived",
@@ -262,13 +369,78 @@ export function CvImportModal({
                       {preview.newExperience.length} new role{preview.newExperience.length === 1 ? "" : "s"},{" "}
                       {preview.conflictingExperience.length} conflict{preview.conflictingExperience.length === 1 ? "" : "s"},{" "}
                       {preview.newSkills.length} skill{preview.newSkills.length === 1 ? "" : "s"},{" "}
-                      {preview.newEducation.length} education, {preview.newProjects.length} project{preview.newProjects.length === 1 ? "" : "s"}.
+                      {preview.newEducation.length} education, {preview.newProjects.length} project{preview.newProjects.length === 1 ? "" : "s"}
+                      {preview.additionalSections && preview.additionalSections.length > 0
+                        ? `, ${preview.additionalSections.length} additional section${preview.additionalSections.length === 1 ? "" : "s"}`
+                        : ""}.
                     </p>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>
-                    Choose another file
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowManualTextEdit((v) => !v)}
+                    >
+                      {showManualTextEdit ? "Hide text editor" : "Edit extracted text"}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>
+                      Choose another file
+                    </Button>
+                  </div>
                 </div>
+
+                {qualityReport && qualityReport.status !== "ok" && (
+                  <div
+                    className={`rounded-lg border p-3 space-y-2 ${
+                      qualityReport.status === "poor"
+                        ? "border-state-error-border bg-state-error-soft/40"
+                        : "border-state-warning-border bg-state-warning-soft/40"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-body-strong text-ink-primary">
+                        {qualityReport.status === "poor"
+                          ? "Poor extraction quality — held out of trusted Master CV"
+                          : "Extraction needs careful review"}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button variant="secondary" size="xs" onClick={() => setShowManualTextEdit(true)}>
+                          Correct text manually
+                        </Button>
+                        <Button variant="secondary" size="xs" onClick={() => setMode("ai")}>
+                          Retry with AI-assisted
+                        </Button>
+                      </div>
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1 font-caption1 text-ink-secondary">
+                      {qualityReport.issues.map((iss, idx) => (
+                        <li key={`${iss.code}-${idx}`}>
+                          <strong className="text-ink-primary">{iss.title}:</strong> {iss.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {showManualTextEdit && (
+                  <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-caption1 font-medium text-ink-primary">
+                        Correct extracted text manually before parsing
+                      </span>
+                      <Button variant="secondary" size="xs" onClick={handleReparseEditedText}>
+                        Re-parse edited text
+                      </Button>
+                    </div>
+                    <Textarea
+                      label="Editable extracted CV text"
+                      rows={8}
+                      value={editableText}
+                      onChange={(e) => setEditableText(e.target.value)}
+                      className="font-mono font-caption1"
+                    />
+                  </div>
+                )}
 
                 {preview.warnings.length > 0 && (
                   <Notice tone="warning" compact message={preview.warnings.join(" ")} />
@@ -344,13 +516,16 @@ export function CvImportModal({
                   <input
                     type="checkbox"
                     checked={updateMasterDraft}
+                    disabled={qualityReport?.status === "poor"}
                     onChange={(e) => setUpdateMasterDraft(e.target.checked)}
                     className="mt-0.5"
                   />
                   <span className="font-caption1 text-ink-secondary">
-                    {hasExistingMasterDraft
-                      ? "Regenerate Master CV Markdown from merged structured records (leave unchecked to preserve custom Master CV wording while keeping new records)."
-                      : "Create Master CV from imported records right now."}
+                    {qualityReport?.status === "poor"
+                      ? "Disabled for poor-quality extractions: original will be preserved cleanly and parsed snippets queued for review without promoting corrupt text into your Master CV."
+                      : hasExistingMasterDraft
+                        ? "Regenerate Master CV Markdown from merged structured records (leave unchecked to preserve custom Master CV wording while keeping new records)."
+                        : "Create Master CV from imported records right now."}
                   </span>
                 </label>
 
@@ -359,7 +534,9 @@ export function CvImportModal({
                     Cancel
                   </Button>
                   <Button variant="primary" size="sm" loading={saving} onClick={() => void handleApplyLocal()}>
-                    Apply import &amp; preserve original
+                    {qualityReport?.status === "poor"
+                      ? "Preserve original & queue for review"
+                      : "Apply import & preserve original"}
                   </Button>
                 </div>
               </Card>
