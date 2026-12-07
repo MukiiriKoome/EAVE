@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Briefcase,
   Code2,
@@ -21,8 +21,9 @@ interface CreateVersionPanelProps {
   career: CareerProfileUnion;
   masterMd: string;
   isOpen: boolean;
+  saving?: boolean;
   onClose: () => void;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   workflowState: {
     running: boolean;
     pendingConsent: boolean;
@@ -56,6 +57,7 @@ export function CreateVersionPanel({
   career,
   masterMd,
   isOpen,
+  saving = false,
   onClose,
   onSaveCareer,
   workflowState,
@@ -65,7 +67,8 @@ export function CreateVersionPanel({
   const [jdText, setJdText] = useState("");
   const [targetRole, setTargetRole] = useState(career.targetRoles[0] || career.identity.headline || "");
   const [targetCompany, setTargetCompany] = useState("");
-  const [targetCountry, setTargetCountry] = useState(career.identity.targetCountry || "Kenya");
+  const [targetCountry, setTargetCountry] = useState(career.identity.targetCountry || "");
+  const submittingRef = useRef(false);
 
   if (!isOpen) return null;
 
@@ -73,84 +76,100 @@ export function CreateVersionPanel({
   const masterDraft = cvDrafts?.find((v) => v.kind === "master" && v.status !== "archived");
 
   const handleCreateTailored = async () => {
-    if (!jdText.trim() || !masterMd.trim()) return;
-    const result = await workflowState.run("resume-tailor", {
-      activeResumeMarkdown: masterMd,
-      jobDescriptionText: jdText,
-      targetRole,
-      targetCompany,
-      targetCountryOrMarket: targetCountry,
-    });
-    if (result?.ok) {
-      const versionName = targetCompany.trim()
-        ? `${targetRole || "Tailored"} — ${targetCompany.trim()}`
-        : `Tailored: ${targetRole || "Role"}`;
-      const now = Date.now();
-      const nextVersion = createResumeVersion(
-        {
-          name: versionName,
-          kind: "tailored",
-          targetRole,
-          company: targetCompany.trim(),
-          jobAnalysisId: career.jobAnalyses[0]?.id,
-          sourceVersionId: masterDraft?.id ?? "master",
-          sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
-          jobDescription: jdText.trim(),
-          targetCountryOrMarket: targetCountry.trim(),
-          status: "draft",
-          contentMarkdown: result.output.markdown,
-          note: `Tailored from verified Career records for ${targetRole || "target role"}`,
-        },
-        now,
-      );
-      nextVersion.lastSyncedFromMasterAt = now;
-      await onSaveCareer(
-        { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
-        `Created tailored version "${nextVersion.name}"`,
-      );
-      onClose();
+    if (!jdText.trim() || !masterMd.trim() || submittingRef.current || saving) return;
+    submittingRef.current = true;
+    try {
+      const result = await workflowState.run("resume-tailor", {
+        activeResumeMarkdown: masterMd,
+        jobDescriptionText: jdText,
+        targetRole,
+        targetCompany,
+        targetCountryOrMarket: targetCountry.trim() || undefined,
+      });
+      if (result?.ok) {
+        const versionName = targetCompany.trim()
+          ? `${targetRole || "Tailored"} — ${targetCompany.trim()}`
+          : `Tailored: ${targetRole || "Role"}`;
+        const now = Date.now();
+        const nextVersion = createResumeVersion(
+          {
+            name: versionName,
+            kind: "tailored",
+            targetRole,
+            company: targetCompany.trim(),
+            jobAnalysisId: career.jobAnalyses[0]?.id,
+            sourceVersionId: masterDraft?.id ?? "master",
+            sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
+            jobDescription: jdText.trim(),
+            targetCountryOrMarket: targetCountry.trim(),
+            status: "draft",
+            reviewStatus: "unreviewed",
+            contentMarkdown: result.output.markdown,
+            note: `Tailored from verified Career records for ${targetRole || "target role"}`,
+          },
+          now,
+        );
+        nextVersion.lastSyncedFromMasterAt = now;
+        const ok = await onSaveCareer(
+          { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
+          `Created tailored version "${nextVersion.name}"`,
+        );
+        if (ok !== false) {
+          onClose();
+        }
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
   const handleCreateSpecialized = async (specialty: ResumeSpecialtyKind, workflowId: CareerWorkflowId) => {
-    if (!masterMd.trim()) return;
-    const result = await workflowState.run(workflowId, {
-      activeResumeMarkdown: masterMd,
-      targetRole: targetRole || undefined,
-      targetCompany: targetCompany || undefined,
-      targetCountryOrMarket: targetCountry || undefined,
-    });
-    if (result?.ok) {
-      const specialtyLabels: Record<ResumeSpecialtyKind, string> = {
-        tech: "Technical",
-        executive: "Executive",
-        academic: "Academic",
-        creative: "Creative",
-        "career-changer": "Career Pivot",
-      };
-      const now = Date.now();
-      const nextVersion = createResumeVersion(
-        {
-          name: `${specialtyLabels[specialty]}: ${targetRole || "General"}`,
-          kind: "specialized",
-          specialty,
-          targetRole,
-          company: targetCompany.trim(),
-          sourceVersionId: masterDraft?.id ?? "master",
-          sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
-          targetCountryOrMarket: targetCountry.trim(),
-          status: "draft",
-          contentMarkdown: result.output.markdown,
-          note: `${specialtyLabels[specialty]} track version from Master CV`,
-        },
-        now,
-      );
-      nextVersion.lastSyncedFromMasterAt = now;
-      await onSaveCareer(
-        { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
-        `Created ${specialtyLabels[specialty]} version`,
-      );
-      onClose();
+    if (!masterMd.trim() || submittingRef.current || saving) return;
+    submittingRef.current = true;
+    try {
+      const result = await workflowState.run(workflowId, {
+        activeResumeMarkdown: masterMd,
+        targetRole: targetRole || undefined,
+        targetCompany: targetCompany || undefined,
+        targetCountryOrMarket: targetCountry.trim() || undefined,
+      });
+      if (result?.ok) {
+        const specialtyLabels: Record<ResumeSpecialtyKind, string> = {
+          tech: "Technical",
+          executive: "Executive",
+          academic: "Academic",
+          creative: "Creative",
+          "career-changer": "Career Pivot",
+        };
+        const now = Date.now();
+        const nextVersion = createResumeVersion(
+          {
+            name: `${specialtyLabels[specialty]}: ${targetRole || "General"}`,
+            kind: "specialized",
+            specialty,
+            targetRole,
+            company: targetCompany.trim(),
+            sourceVersionId: masterDraft?.id ?? "master",
+            sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
+            targetCountryOrMarket: targetCountry.trim(),
+            status: "draft",
+            reviewStatus: "unreviewed",
+            contentMarkdown: result.output.markdown,
+            note: `${specialtyLabels[specialty]} track version from Master CV`,
+          },
+          now,
+        );
+        nextVersion.lastSyncedFromMasterAt = now;
+        const ok = await onSaveCareer(
+          { ...career, cvDrafts: [nextVersion, ...(cvDrafts || [])] } as CareerProfileUnion,
+          `Created ${specialtyLabels[specialty]} version`,
+        );
+        if (ok !== false) {
+          onClose();
+        }
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -247,8 +266,8 @@ export function CreateVersionPanel({
                 <Button
                   variant="primary"
                   size="sm"
-                  loading={workflowState.running}
-                  disabled={!jdText.trim() || !masterMd.trim() || workflowState.running || !aiReady}
+                  loading={workflowState.running || saving}
+                  disabled={!jdText.trim() || !masterMd.trim() || workflowState.running || saving || !aiReady}
                   onClick={handleCreateTailored}
                 >
                   <Zap size={13} strokeWidth={ICON_STROKE} />
@@ -283,8 +302,8 @@ export function CreateVersionPanel({
                       variant="secondary"
                       size="sm"
                       className="w-full"
-                      loading={workflowState.running}
-                      disabled={!masterMd.trim() || workflowState.running || !aiReady}
+                      loading={workflowState.running || saving}
+                      disabled={!masterMd.trim() || workflowState.running || saving || !aiReady}
                       onClick={() => handleCreateSpecialized(track.key, track.workflowId)}
                     >
                       <Zap size={12} strokeWidth={ICON_STROKE} />

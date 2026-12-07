@@ -95,6 +95,7 @@ const api: KeetApi = {
     openOriginal: (req) => ipcRenderer.invoke(IPC.documentsOpenOriginal, req),
     readOriginalPreview: (req) => ipcRenderer.invoke(IPC.documentsReadOriginalPreview, req),
     deleteOriginal: (storedFileId) => ipcRenderer.invoke(IPC.documentsDeleteOriginal, storedFileId),
+    resumeStagedImport: (stagingId) => ipcRenderer.invoke(IPC.documentsResumeStagedImport, stagingId),
   },
   career: {
     get: (): Promise<CareerProfileUnion> => ipcRenderer.invoke(IPC.careerGet),
@@ -102,6 +103,11 @@ const api: KeetApi = {
       ipcRenderer.invoke(IPC.careerSave, profile),
     reset: (): Promise<CareerProfileUnion> => ipcRenderer.invoke(IPC.careerReset),
     onChanged: (cb) => subscribe<CareerProfileUnion>(IPC.careerChanged, cb),
+    getRecovery: () => ipcRenderer.invoke(IPC.careerGetRecovery),
+    saveUnsavedDraft: (draft) => ipcRenderer.invoke(IPC.careerSaveUnsavedDraft, draft),
+    clearUnsavedDraft: (draftId) => ipcRenderer.invoke(IPC.careerClearUnsavedDraft, draftId),
+    savePendingImport: (pending) => ipcRenderer.invoke(IPC.careerSavePendingImport, pending),
+    clearPendingImport: () => ipcRenderer.invoke(IPC.careerClearPendingImport),
     runWorkflow: (req: CareerWorkflowApiRequest): Promise<CareerWorkflowApiResult> =>
       ipcRenderer.invoke(IPC.careerRunWorkflow, req),
     cancelWorkflow: (requestId: string) => ipcRenderer.send(IPC.careerCancelWorkflow, requestId),
@@ -115,12 +121,17 @@ const api: KeetApi = {
   interview: {
     saveConfig: (config) => ipcRenderer.invoke(IPC.interviewSaveConfig, config),
     deleteConfig: (configId) => ipcRenderer.invoke(IPC.interviewDeleteConfig, configId),
+    deleteSession: (sessionId) => ipcRenderer.invoke(IPC.interviewDeleteSession, sessionId),
     start: (req) => ipcRenderer.invoke(IPC.interviewStart, req),
     submitAnswer: (req) => ipcRenderer.invoke(IPC.interviewSubmitAnswer, req),
-    pause: (sessionId) => ipcRenderer.invoke(IPC.interviewPause, sessionId),
-    resume: (sessionId) => ipcRenderer.invoke(IPC.interviewResume, sessionId),
+    pause: (req) => ipcRenderer.invoke(IPC.interviewPause, req),
+    resume: (req) => ipcRenderer.invoke(IPC.interviewResume, req),
     end: (req) => ipcRenderer.invoke(IPC.interviewEnd, req),
     cancel: (requestId) => ipcRenderer.send(IPC.interviewCancel, requestId),
+  },
+  liveInterview: {
+    upsertSession: (record) => ipcRenderer.invoke(IPC.liveInterviewUpsertSession, record),
+    deleteSession: (sessionId) => ipcRenderer.invoke(IPC.liveInterviewDeleteSession, sessionId),
   },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),

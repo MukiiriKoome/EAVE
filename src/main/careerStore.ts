@@ -1,9 +1,12 @@
 import type { BrowserWindow } from "electron";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   statSync,
@@ -23,9 +26,16 @@ import {
   validateCareerRecordShape,
   validateMasterProfile,
   type CareerProfile,
+  type LiveInterviewSessionRecord,
   type MasterProfile,
   CAREER_SCHEMA_VERSION,
 } from "../shared/career";
+import {
+  deleteLiveInterviewSession,
+  deletePracticeSession,
+  recoverInterruptedCareerSessions,
+  upsertLiveInterviewSession,
+} from "../shared/careerLifecycle";
 import {
   migrateLegacySettingsCareerData,
   type LegacyCareerMigrationReport,
@@ -130,7 +140,21 @@ function persistCareerProfile(profile: CareerProfileUnion): void {
     }
   }
   const tmp = `${target}.tmp`;
-  writeFileSync(tmp, JSON.stringify(profile, null, 2), { encoding: "utf-8", mode: 0o600 });
+  const payload = JSON.stringify(profile, null, 2);
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    writeFileSync(fd, payload, { encoding: "utf-8" });
+    try {
+      fsyncSync(fd);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOSYS" && code !== "EINVAL" && code !== "EROFS") {
+        throw err;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
   try {
     chmodSync(tmp, 0o600);
   } catch {
@@ -358,4 +382,57 @@ export function importCareerProfileJson(json: string): CareerProfileUnion {
   broadcastCareerToControl(migrated);
 
   return migrated;
+}
+
+/**
+ * Transitions any persisted `"active"` Interview Practice or Live Interview sessions to
+ * `"interrupted"` synchronously and atomically (called on app startup AND on `will-quit`).
+ */
+export function recoverActiveSessionsInStore(now = Date.now()): {
+  career: CareerProfileUnion;
+  changed: boolean;
+  recoveredPracticeIds: string[];
+  recoveredLiveIds: string[];
+} {
+  const current = getCareerProfile();
+  const res = recoverInterruptedCareerSessions(current, now);
+  if (res.changed) {
+    assertCareerProfileNoSecrets(res.career);
+    persistCareerProfile(res.career);
+    cache = res.career;
+    broadcastCareerToControl(res.career);
+  }
+  return res;
+}
+
+export function upsertLiveInterviewSessionInStore(
+  record: LiveInterviewSessionRecord,
+  now = Date.now(),
+): CareerProfileUnion {
+  const current = getCareerProfile();
+  const master = isCareerMaster(current) ? current : migrateCareerProfileToMaster(current);
+  const next = upsertLiveInterviewSession(master, record, now);
+  return saveCareerProfile(next);
+}
+
+export function deleteLiveInterviewSessionInStore(
+  sessionId: string,
+  now = Date.now(),
+): CareerProfileUnion {
+  const current = getCareerProfile();
+  if (!isCareerMaster(current)) return current;
+  return saveCareerProfile(deleteLiveInterviewSession(current, sessionId, now));
+}
+
+export function deletePracticeSessionInStore(
+  sessionId: string,
+  now = Date.now(),
+): CareerProfileUnion {
+  const current = getCareerProfile();
+  if (!isCareerMaster(current)) return current;
+  return saveCareerProfile(deletePracticeSession(current, sessionId, now));
+}
+
+function isCareerMaster(profile: CareerProfileUnion): profile is MasterProfile {
+  return "cvDrafts" in profile && Array.isArray(profile.cvDrafts);
 }

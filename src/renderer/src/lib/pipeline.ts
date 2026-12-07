@@ -5,6 +5,8 @@ import type {
   TranscriptEntry,
   ConversationTurn,
   InputSource,
+  LiveContextDeliveryStatus,
+  LlmErrorCategory,
   LlmRequest,
   LlmRequestAction,
   RollingConversationSummary,
@@ -38,7 +40,7 @@ import {
   formatSttError,
   type FormattedFeedback,
 } from "../../../shared/feedback";
-import { AudioEngine, type AudioEngineOptions } from "./audio";
+import { AudioEngine, type AudioChannelStatus, type AudioEngineOptions } from "./audio";
 import { transcribeUtterance } from "./stt";
 import { requestAnswer, requestSummary } from "./llm";
 import { looksLikeQuestion } from "./questions";
@@ -68,6 +70,7 @@ export interface AnswerOptions {
   sourceSessionId?: string | null;
   focusRole?: "user" | "other";
   focusSource?: InputSource;
+  userConfirmedExternalSend?: boolean;
 }
 
 export interface PipelineCallbacks {
@@ -80,9 +83,10 @@ export interface PipelineCallbacks {
   ) => void;
   onTranscript: (e: TranscriptEntry) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
+  onChannelStatus?: (status: AudioChannelStatus) => void;
   onTranscribing?: (active: boolean) => void;
   onStatus: (s: string) => void;
-  onError: (message: string) => void;
+  onError: (message: string, meta?: { errorCategory?: LlmErrorCategory }) => void;
   onFeedback?: (fb: FormattedFeedback) => void;
   onNotice?: (message: string, tone?: "info" | "warning" | "success", dedupeKey?: string) => void;
   onSessionChange?: (snapshot: SessionSnapshot) => void;
@@ -101,12 +105,22 @@ export interface PipelineCallbacks {
     succeeded: boolean;
     regenerate?: boolean;
     shorter?: boolean;
+    contextStatus?: LiveContextDeliveryStatus;
   }) => void;
   onAnswerCancel?: (meta: { sessionGeneration: number }) => void;
 }
 
 const NOISE_ONLY_RE =
   /^([[(]?\s*(blank_audio|silence|inaudible|music|applause)\s*[\])]?|\.{2,}|\W+)$/i;
+
+/** Normalizes punctuation/spacing so partial/duplicate live STT chunks can be deduplicated. */
+export function normalizeUtteranceForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /** Returns cleaned transcript text, or "" if the output is empty / Whisper silence artifact. */
 export function sanitizeTranscriptText(raw: string): string {
@@ -351,6 +365,7 @@ export class Pipeline {
     }
     this.audioActive = false;
     if (clearHandlers) {
+      this.cb.onChannelStatus?.({ micActive: false, systemActive: false });
       this.cb.onLevel?.("you", 0);
       this.cb.onLevel?.("them", 0);
     }
@@ -388,6 +403,11 @@ export class Pipeline {
       onFeedback: (fb) => {
         if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
           this.cb.onFeedback?.(fb);
+        }
+      },
+      onChannelStatus: (status) => {
+        if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
+          this.cb.onChannelStatus?.(status);
         }
       },
     });
@@ -464,7 +484,7 @@ export class Pipeline {
     this.teardownAudioResources();
     this.cancelAnswer?.();
     this.cancelAnswer = null;
-    this.clearSessionConversationBuffers();
+    this.clearSessionConversationBuffers(true);
 
     this.sessionGeneration += 1;
     const myGeneration = this.sessionGeneration;
@@ -519,7 +539,7 @@ export class Pipeline {
     this.teardownAudioResources();
     this.cancelAnswer?.();
     this.cancelAnswer = null;
-    this.clearSessionConversationBuffers();
+    this.clearSessionConversationBuffers(true);
 
     this.sessionGeneration += 1;
     this.activeSessionId = this.createId();
@@ -727,13 +747,22 @@ export class Pipeline {
       return;
     }
 
-    // Prevent repeated identical segments from the same speaker within 3.5 seconds.
+    // Prevent repeated or overlapping partial segments from the same speaker within 6 seconds.
     const now = Date.now();
+    const normNew = normalizeUtteranceForDedup(text);
+    const normPrev = this.lastUtterance
+      ? normalizeUtteranceForDedup(this.lastUtterance.text)
+      : "";
     if (
       this.lastUtterance &&
       this.lastUtterance.speaker === speaker &&
-      this.lastUtterance.text.toLowerCase() === text.toLowerCase() &&
-      now - this.lastUtterance.ts < 3500
+      now - this.lastUtterance.ts < 6000 &&
+      normNew.length > 0 &&
+      (normPrev === normNew ||
+        (normNew.length >= 12 && normPrev.includes(normNew)) ||
+        (now - this.lastUtterance.ts < 2000 &&
+          normPrev.length >= 16 &&
+          normNew.startsWith(normPrev)))
     ) {
       return;
     }
@@ -790,7 +819,7 @@ export class Pipeline {
    * Submits a manually typed question into the active session.
    * Rejects cleanly (returns false) when no session is active (`idle` / `stopping` / `ended`).
    */
-  askManual(question: string): boolean {
+  askManual(question: string, opts?: { userConfirmedExternalSend?: boolean }): boolean {
     if (this.sessionState !== "active" || !this.activeSessionId) {
       this.diagnostics.rejectedStaleResults += 1;
       return false;
@@ -802,15 +831,20 @@ export class Pipeline {
       focusRole: "user",
       focusSource: "manual",
       action: "answer",
+      ...(opts?.userConfirmedExternalSend !== undefined
+        ? { userConfirmedExternalSend: opts.userConfirmedExternalSend }
+        : {}),
     });
   }
 
-  private clearSessionConversationBuffers(): void {
+  private clearSessionConversationBuffers(preserveSessionContext = false): void {
     this.history = [];
     this.openingGoalTurn = null;
     this.draftLineage.clear();
     this.resetRollingSummaryState();
-    this.sessionContext = createEmptySessionContext();
+    if (!preserveSessionContext) {
+      this.sessionContext = createEmptySessionContext();
+    }
     this.lastUtterance = null;
     this.lastCompletedAnswer = null;
   }
@@ -1114,6 +1148,9 @@ export class Pipeline {
       ...(hasPopulatedSessionContext(effectiveSessionContext)
         ? { sessionContext: effectiveSessionContext }
         : {}),
+      ...(opts?.userConfirmedExternalSend !== undefined
+        ? { userConfirmedExternalSend: opts.userConfirmedExternalSend }
+        : {}),
       ...(activeSummary ? { rollingSummary: activeSummary } : {}),
     };
 
@@ -1137,7 +1174,7 @@ export class Pipeline {
         fullAnswer += delta;
         this.cb.onAnswerDelta(delta, myGeneration);
       },
-      onDone: () => {
+      onDone: (doneMeta) => {
         if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
           this.diagnostics.rejectedStaleResults += 1;
           return;
@@ -1153,6 +1190,7 @@ export class Pipeline {
             succeeded: false,
             regenerate: action === "regenerate" || undefined,
             shorter: action === "shorter" || undefined,
+            ...(doneMeta?.contextStatus ? { contextStatus: doneMeta.contextStatus } : {}),
           });
           return;
         }
@@ -1167,22 +1205,36 @@ export class Pipeline {
           succeeded: true,
           regenerate: action === "regenerate" || undefined,
           shorter: action === "shorter" || undefined,
+          ...(doneMeta?.contextStatus ? { contextStatus: doneMeta.contextStatus } : {}),
         });
         void this.triggerSummaryIfEligible();
       },
-      onError: (m) => {
+      onError: (m, errMeta) => {
         if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
           this.diagnostics.rejectedStaleResults += 1;
           return;
         }
         this.cancelAnswer = null;
+        if (errMeta?.errorCategory === "consent-required") {
+          const msg =
+            m ||
+            "External AI processing is disabled. Allow sending your CV and interview context for this session or switch to local Ollama.";
+          this.cb.onError(msg, { errorCategory: "consent-required" });
+          this.cb.onAnswerDone({
+            sessionGeneration: myGeneration,
+            succeeded: false,
+            regenerate: action === "regenerate" || undefined,
+            shorter: action === "shorter" || undefined,
+          });
+          return;
+        }
         const fb = formatProviderError(provider, m, {
           interrupted: fullAnswer.length > 0,
         });
         // Preserve already-sanitized main-process phrasing when present.
         const resolved = { ...fb, message: m || fb.message };
         this.cb.onFeedback?.(resolved);
-        this.cb.onError(resolved.message);
+        this.cb.onError(resolved.message, errMeta);
         this.cb.onAnswerDone({
           sessionGeneration: myGeneration,
           succeeded: false,

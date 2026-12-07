@@ -1,9 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { proposeCareerMemorySuggestion, type CareerProfileUnion } from "@shared/career";
+import {
+  proposeCareerMemorySuggestion,
+  type CareerProfileUnion,
+  type LiveInterviewRetentionMode,
+  type LiveInterviewSessionRecord,
+} from "@shared/career";
 import type { FeedbackActionKind } from "@shared/feedback";
-import type { InputSource, TranscriptEntry } from "@shared/types";
+import type { InputSource, LiveInterviewContextSnapshot, TranscriptEntry } from "@shared/types";
 import type { AnswerOptions } from "../lib/pipeline";
 import { useStore, type AnswerEntry } from "../store";
+import { persistLiveInterviewSessionState } from "../lib/liveSessionPersistence";
 import { submitCandidateInterviewResponse } from "../lib/interviewSessionController";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
@@ -11,9 +17,13 @@ import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
+import { LiveInterviewSetupPanel } from "./LiveInterviewSetupPanel";
+import { StartupRecoveryBanner } from "./StartupRecoveryBanner";
+import type { PendingCvImportState } from "../career/unsavedCvDraft";
 import {
   InterviewEvaluatorPane,
   InterviewHeaderBar,
+  InterviewProgressRail,
   QuickInterviewPickerDialog,
 } from "./InterviewRoomPanes";
 import {
@@ -21,10 +31,13 @@ import {
   ArrowUp,
   ChevronDown,
   Copy,
+  Edit,
+  Eye,
   ICON_STROKE,
   Loader2,
   Mic,
   RefreshCw,
+  ShieldCheck,
   Square,
   Trash2,
   Zap,
@@ -39,6 +52,7 @@ import {
   IconButton,
   Kbd,
   Notice,
+  SegmentedControl,
   Skeleton,
   Spinner,
   Tooltip,
@@ -66,7 +80,11 @@ interface Props {
   focusQuestion: string;
   onOpenSettings: (section?: SettingsSection) => void;
   onOpenCareer: () => void;
+  onOpenCvStudio?: (draftId?: string) => void;
+  onRetryCvImport?: (pending?: PendingCvImportState) => void;
   onOpenInterviewPrep?: () => void;
+  careerProfile?: CareerProfileUnion | null;
+  onCareerProfileUpdated?: (next: CareerProfileUnion) => void;
   onBannerAction: (kind: FeedbackActionKind) => void;
   onAnswerNow: () => void;
   onStopGenerating: () => void;
@@ -74,6 +92,7 @@ interface Props {
   onShorterAnswer: (text: string, opts?: AnswerOptions) => void;
   onAskManual: (question: string) => void;
   onClear: () => void;
+  onStartLiveInterview?: () => void | Promise<void>;
 }
 
 /**
@@ -268,12 +287,14 @@ function LiveStatusCompound({
 const TranscriptRow = memo(function TranscriptRow({
   entry,
   isActiveQuestion,
+  isLiveInterview,
   answering,
   modKey,
   onAnswerText,
 }: {
   entry: TranscriptEntry;
   isActiveQuestion: boolean;
+  isLiveInterview?: boolean;
   answering: boolean;
   modKey: string;
   onAnswerText: (text: string, opts?: AnswerOptions) => void;
@@ -282,12 +303,25 @@ const TranscriptRow = memo(function TranscriptRow({
   const isManual = entry.source === "manual";
   const canAnswerTurn = isThem || isManual;
   const isPastQuestion = canAnswerTurn && !isActiveQuestion && looksLikeQuestion(entry.text);
+  const speakerLabel = isLiveInterview
+    ? isThem
+      ? "Interviewer"
+      : isManual
+        ? "You · Typed"
+        : entry.source === "live"
+          ? "You · Mic"
+          : "You"
+    : isThem
+      ? "Them"
+      : isManual
+        ? "You · Asked"
+        : "You";
 
   return (
     <article className="transcript-item group mb-3.5">
       <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
         <span className={canAnswerTurn ? "font-body-strong text-ink-secondary" : ""}>
-          {isThem ? "Them" : isManual ? "You · Asked" : "You"}
+          {speakerLabel}
         </span>
         <span className="tabular-nums opacity-80">{formatTime(entry.ts)}</span>
         {canAnswerTurn && !isActiveQuestion && (
@@ -337,7 +371,11 @@ export function LivePanel({
   focusQuestion,
   onOpenSettings,
   onOpenCareer,
+  onOpenCvStudio,
+  onRetryCvImport,
   onOpenInterviewPrep,
+  careerProfile = null,
+  onCareerProfileUpdated,
   onBannerAction,
   onAnswerNow,
   onStopGenerating,
@@ -345,12 +383,14 @@ export function LivePanel({
   onShorterAnswer,
   onAskManual,
   onClear,
+  onStartLiveInterview,
 }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
   const sessionId = useStore((s) => s.sessionId);
   const sessionState = useStore((s) => s.sessionState);
   const sessionContext = useStore((s) => s.sessionContext);
   const setSessionContext = useStore((s) => s.setSessionContext);
+  const unlockLiveInterviewContext = useStore((s) => s.unlockLiveInterviewContext);
   const rollingSummary = useStore((s) => s.rollingSummary);
   const rollingSummaryStatus = useStore((s) => s.rollingSummaryStatus);
   const listening = useStore((s) => s.listening);
@@ -363,6 +403,12 @@ export function LivePanel({
   const activeFocusRole = useStore((s) => s.activeFocusRole);
   const activeFocusSource = useStore((s) => s.activeFocusSource);
   const activeProviderLabel = useStore((s) => s.activeProviderLabel);
+  const activeAnswerDrafts = useStore((s) => s.activeAnswerDrafts);
+  const activeDraftIndex = useStore((s) => s.activeDraftIndex);
+  const setActiveDraftIndex = useStore((s) => s.setActiveDraftIndex);
+  const lastContextStatus = useStore((s) => s.lastContextStatus);
+  const lastErrorCategory = useStore((s) => s.lastErrorCategory);
+  const audioChannelStatus = useStore((s) => s.audioChannelStatus);
   const error = useStore((s) => s.error);
   const previousAnswers = useStore((s) => s.previousAnswers);
   const activeInterviewSession = useStore((s) => s.activeInterviewSession);
@@ -370,16 +416,31 @@ export function LivePanel({
   const interviewError = useStore((s) => s.interviewError);
   const interviewConsentRequired = useStore((s) => s.interviewConsentRequired);
 
+  const pendingContinueLiveSession = useStore((s) => s.pendingContinueLiveSession);
+  const setPendingContinueLiveSession = useStore((s) => s.setPendingContinueLiveSession);
+  const setLiveInterviewRetentionMode = useStore((s) => s.setLiveInterviewRetentionMode);
+  const setActiveLiveSessionRecordId = useStore((s) => s.setActiveLiveSessionRecordId);
+  const [recapDialogOpen, setRecapDialogOpen] = useState(false);
+  const [recapNotes, setRecapNotes] = useState("");
+  const [savingRecap, setSavingRecap] = useState(false);
+  const proposingInsightRef = useRef(false);
   const micEnabled = settings?.capture?.micEnabled ?? false;
   const systemEnabled = settings?.capture?.systemEnabled ?? false;
 
   const [manualInput, setManualInput] = useState("");
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [summaryOpenSessionId, setSummaryOpenSessionId] = useState<string | null>(null);
+  const [inspectContextOpen, setInspectContextOpen] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [narrowPane, setNarrowPane] = useState<"answer" | "conversation">("answer");
   const [quickInterviewPickerOpen, setQuickInterviewPickerOpen] = useState(false);
+  const [interviewLeftTab, setInterviewLeftTab] = useState<"progress" | "dialogue">("progress");
+  const [inspectedQuestionId, setInspectedQuestionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInspectedQuestionId(null);
+  }, [activeInterviewSession?.id, activeInterviewSession?.currentQuestionId]);
 
   const summaryOpen = Boolean(
     rollingSummary && sessionState === "active" && summaryOpenSessionId === sessionId,
@@ -488,7 +549,8 @@ export function LivePanel({
         keywords: ["career", "memory", "insight", "propose", "save"],
         section: "Career",
         action: async () => {
-          if (!answer) return;
+          if (!answer || proposingInsightRef.current) return;
+          proposingInsightRef.current = true;
           try {
             const current = await window.keet.career.get();
             const proposed = proposeCareerMemorySuggestion(current as CareerProfileUnion, {
@@ -499,13 +561,19 @@ export function LivePanel({
               sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
             });
             if (proposed.suggestion) {
-              await window.keet.career.save(proposed.profile);
+              const saved = await window.keet.career.save(proposed.profile);
+              onCareerProfileUpdated?.(saved);
               feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
             } else {
               feedback.toast("Already queued or contains restricted tokens", { tone: "warning" });
             }
-          } catch {
-            feedback.toast("Could not propose career insight", { tone: "error" });
+          } catch (err) {
+            feedback.toast(
+              err instanceof Error ? err.message : "Could not propose career insight",
+              { tone: "error" },
+            );
+          } finally {
+            proposingInsightRef.current = false;
           }
         },
         disabled: !answer,
@@ -540,6 +608,7 @@ export function LivePanel({
       onClear,
       onOpenSettings,
       onOpenCareer,
+      onCareerProfileUpdated,
       copyTranscript,
     ],
   );
@@ -548,6 +617,7 @@ export function LivePanel({
   const feedStickRef = useRef(true);
   const answerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const prevAnsweringRef = useRef(false);
 
   const handleFeedScroll = (): void => {
@@ -632,10 +702,177 @@ export function LivePanel({
   };
 
   const isInterviewMode = Boolean(activeInterviewSession);
+  const isLiveInterviewMode = settings?.context.persona === "interview" && !isInterviewMode;
+  const lockedLiveContext =
+    sessionContext.liveInterviewContext?.locked ? sessionContext.liveInterviewContext : null;
+  const liveSetupRequired = isLiveInterviewMode && !lockedLiveContext;
+
   const interviewAnswerBlocked =
     isInterviewMode &&
     (interviewBusy || activeInterviewSession?.status !== "active");
-  const isBusyComposing = isInterviewMode ? interviewAnswerBlocked : answering;
+  const isBusyComposing = isInterviewMode
+    ? interviewAnswerBlocked
+    : answering || liveSetupRequired;
+
+  const displayedDraftIndex =
+    activeDraftIndex !== null &&
+    activeDraftIndex >= 0 &&
+    activeDraftIndex < activeAnswerDrafts.length
+      ? activeDraftIndex
+      : Math.max(0, activeAnswerDrafts.length - 1);
+  const displayedAnswerText =
+    !answering && activeAnswerDrafts.length > 0
+      ? (activeAnswerDrafts[displayedDraftIndex]?.text ?? answer)
+      : answer;
+
+  const handleLockLiveSnapshot = useCallback(
+    (
+      snapshot: LiveInterviewContextSnapshot,
+      startAudio: boolean,
+      retentionMode: LiveInterviewRetentionMode,
+      parentSessionId?: string,
+    ): void => {
+      const recordId = `lisess_${snapshot.snapshotId.replace(/^lis_/, "")}`;
+      setLiveInterviewRetentionMode(retentionMode);
+      setActiveLiveSessionRecordId(recordId);
+      setPendingContinueLiveSession(null);
+      setSessionContext({
+        focus: snapshot.company
+          ? `${snapshot.roleTitle} at ${snapshot.company}`
+          : snapshot.roleTitle,
+        instructions: snapshot.instructions ?? "",
+        sourceCvVersionId: snapshot.cvVersionId,
+        sourceCvName: snapshot.cvVersionName,
+        sourcePrepId: snapshot.prepPackId ?? "",
+        liveInterviewContext: snapshot,
+      });
+      void persistLiveInterviewSessionState({
+        snapshot,
+        status: "active",
+        parentSessionId,
+        overrideRecordId: recordId,
+        overrideRetentionMode: retentionMode,
+      }).then((updated) => {
+        if (updated) onCareerProfileUpdated?.(updated);
+      });
+      setInspectContextOpen(false);
+      feedback.success(
+        `Locked Live Interview context: ${snapshot.roleTitle} (${snapshot.cvVersionName})`,
+        "live-interview:locked",
+      );
+      if (startAudio) {
+        void onStartLiveInterview?.();
+      }
+    },
+    [
+      onStartLiveInterview,
+      setSessionContext,
+      setLiveInterviewRetentionMode,
+      setActiveLiveSessionRecordId,
+      setPendingContinueLiveSession,
+      onCareerProfileUpdated,
+    ],
+  );
+
+  const handleSaveRecap = useCallback(async (): Promise<void> => {
+    const snapshot = sessionContext.liveInterviewContext;
+    if (!snapshot?.locked) return;
+    setSavingRecap(true);
+    try {
+      const st = useStore.getState();
+      const questions = st.transcript
+        .filter((t) => t.speaker === "them" || t.source === "manual")
+        .slice(-10)
+        .map((q) => q.text.slice(0, 280));
+      const talkingPoints = st.previousAnswers
+        .slice(0, 6)
+        .map((a) => a.text.split(/\r?\n/)[0]?.trim() || "")
+        .filter(Boolean)
+        .slice(0, 6);
+      const updated = await persistLiveInterviewSessionState({
+        snapshot,
+        status: listening ? "active" : "completed",
+        overrideRetentionMode:
+          st.liveInterviewRetentionMode === "full-transcript"
+            ? "full-transcript"
+            : "recap-and-summary",
+        savedRecap: {
+          objective: snapshot.company
+            ? `${snapshot.roleTitle} @ ${snapshot.company}`
+            : snapshot.roleTitle,
+          keyQuestions: questions,
+          suggestedTalkingPoints: talkingPoints,
+          followUpNotes: recapNotes.trim().slice(0, 2_000),
+          ...(st.rollingSummary?.sections.objective
+            ? { rollingSummary: st.rollingSummary.sections.objective }
+            : {}),
+          savedAt: Date.now(),
+        },
+      });
+      if (updated) onCareerProfileUpdated?.(updated);
+      setRecapDialogOpen(false);
+      feedback.success("Saved post-interview recap to Interview Prep history", "live-interview:recap");
+    } finally {
+      setSavingRecap(false);
+    }
+  }, [sessionContext.liveInterviewContext, listening, recapNotes, onCareerProfileUpdated]);
+
+  const handleResumeInterruptedPractice = useCallback(
+    async (sessionId: string): Promise<void> => {
+      const gen = useStore.getState().sessionGeneration;
+      const res = await window.keet.interview.resume({
+        sessionId,
+        sessionGeneration: gen,
+      });
+      if (res.ok && res.session) {
+        if (res.career) onCareerProfileUpdated?.(res.career);
+        useStore.getState().setActiveInterviewSession(res.session);
+        feedback.info(`Resumed practice interview: ${res.session.roleTitle}`, "interview:resumed");
+      } else {
+        feedback.error(res.message || "Could not resume interrupted practice session.");
+      }
+    },
+    [onCareerProfileUpdated],
+  );
+
+  const handleContinueLiveFromRecovery = useCallback(
+    (record: LiveInterviewSessionRecord): void => {
+      setPendingContinueLiveSession(record);
+      unlockLiveInterviewContext();
+      if (settings?.context.persona !== "interview") {
+        void window.keet.settings.set({ context: { persona: "interview" } });
+      }
+    },
+    [setPendingContinueLiveSession, unlockLiveInterviewContext, settings?.context.persona],
+  );
+
+  const handleConsentRetry = useCallback((): void => {
+    if (!activeQuestion && !latestCandidateText) return;
+    if (sessionContext.liveInterviewContext) {
+      setSessionContext({
+        liveInterviewContext: {
+          ...sessionContext.liveInterviewContext,
+          externalAiConsented: true,
+        },
+      });
+    }
+    const q = activeQuestion || focusQuestion || latestCandidateText;
+    onAnswerText(q, {
+      focusRole: activeFocusRole,
+      focusSource: activeFocusSource,
+      action: "answer",
+      userConfirmedExternalSend: true,
+    });
+  }, [
+    activeFocusRole,
+    activeFocusSource,
+    activeQuestion,
+    focusQuestion,
+    latestCandidateText,
+    onAnswerText,
+    sessionContext.liveInterviewContext,
+    setSessionContext,
+  ]);
 
   const activeQuestionIndex = findHighlightedQuestionIndex(
     transcript,
@@ -675,18 +912,35 @@ export function LivePanel({
       <TranscriptRow
         entry={entry}
         isActiveQuestion={idx === activeQuestionIndex}
+        isLiveInterview={isLiveInterviewMode}
         answering={answering}
         modKey={modKey}
         onAnswerText={onAnswerText}
       />
     ),
-    [activeQuestionIndex, answering, modKey, onAnswerText],
+    [activeQuestionIndex, isLiveInterviewMode, answering, modKey, onAnswerText],
   );
   const transcriptItemKey = useCallback((entry: TranscriptEntry) => entry.id, []);
 
   return (
     <div className="flex h-full flex-col bg-bg-app">
       <BannerStack onAction={onBannerAction} />
+
+      <StartupRecoveryBanner
+        career={careerProfile}
+        onContinueLiveSession={handleContinueLiveFromRecovery}
+        onResumePracticeSession={handleResumeInterruptedPractice}
+        onOpenInterviewHistory={() => {
+          if (onOpenInterviewPrep) onOpenInterviewPrep();
+          else onOpenCareer();
+        }}
+        onOpenCvStudio={(draftId) => {
+          if (onOpenCvStudio) onOpenCvStudio(draftId);
+          else onOpenCareer();
+        }}
+        onRetryCvImport={onRetryCvImport}
+        onCareerUpdated={(next) => onCareerProfileUpdated?.(next)}
+      />
 
       {activeInterviewSession && (
         <InterviewHeaderBar
@@ -746,9 +1000,22 @@ export function LivePanel({
         >
           <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3.5">
             <div className="flex min-w-0 items-center gap-2">
-              <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
-                {isInterviewMode ? "Interview Dialogue" : "Conversation"}
-              </h2>
+              {isInterviewMode ? (
+                <SegmentedControl
+                  ariaLabel="Interview panel view"
+                  size="sm"
+                  value={interviewLeftTab}
+                  onChange={(v) => setInterviewLeftTab(v === "dialogue" ? "dialogue" : "progress")}
+                  options={[
+                    { value: "progress", label: "Progress" },
+                    { value: "dialogue", label: "Dialogue" },
+                  ]}
+                />
+              ) : (
+                <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
+                  Conversation
+                </h2>
+              )}
               {!isInterviewMode && (
                 <LiveStatusCompound
                   sessionState={sessionState}
@@ -807,7 +1074,106 @@ export function LivePanel({
             </div>
           </div>
 
-          {hasSessionFocus && (
+          {!isInterviewMode && isLiveInterviewMode && lockedLiveContext && (
+            <div className="mx-4 mb-2 rounded-md border border-accent-border/40 bg-bg-subtle px-2.5 py-2 font-caption2 text-ink-secondary">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded bg-accent-tint px-1.5 py-0.5 font-medium text-accent-text">
+                      <ShieldCheck size={11} strokeWidth={ICON_STROKE} />
+                      <span>Locked</span>
+                    </span>
+                    <span className="truncate font-medium text-ink-primary">
+                      {lockedLiveContext.roleTitle}
+                      {lockedLiveContext.company ? ` @ ${lockedLiveContext.company}` : ""}
+                    </span>
+                    <span className="truncate rounded bg-bg-elevated px-1.5 py-0.5 text-ink-secondary">
+                      CV: {lockedLiveContext.cvVersionName}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-ink-muted">
+                    <span>
+                      {lockedLiveContext.verifiedCandidateFacts.length} verified records
+                      {lockedLiveContext.excludedUnverifiedCount > 0
+                        ? ` · ${lockedLiveContext.excludedUnverifiedCount} unverified excluded`
+                        : ""}
+                    </span>
+                    {listening && audioChannelStatus && !audioChannelStatus.systemActive && (
+                      <span className="text-state-warning">
+                        · Call audio off (mic/manual only)
+                      </span>
+                    )}
+                    {lastContextStatus &&
+                      (lastContextStatus.careerReducedOrOmitted ||
+                        lastContextStatus.truncatedSections.length > 0) && (
+                        <span
+                          className="text-state-warning"
+                          title={lastContextStatus.warnings.join(" ")}
+                        >
+                          · Budget trimmed ({lastContextStatus.truncatedSections.join(", ") || "context"})
+                        </span>
+                      )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setRecapDialogOpen(true)}
+                    title="Save post-interview recap notes locally (no audio saved)"
+                  >
+                    <span>Save Recap</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setInspectContextOpen((v) => !v)}
+                  >
+                    <Eye size={12} strokeWidth={ICON_STROKE} />
+                    <span>{inspectContextOpen ? "Hide" : "Inspect"}</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={answering}
+                    onClick={() => {
+                      setInspectContextOpen(false);
+                      unlockLiveInterviewContext();
+                      if (sessionState === "active") {
+                        onClear();
+                      }
+                    }}
+                    title="Unlock Live Interview setup to change CV, role, or job description"
+                  >
+                    <Edit size={12} strokeWidth={ICON_STROKE} />
+                    <span>Edit setup</span>
+                  </Button>
+                </div>
+              </div>
+              {inspectContextOpen && (
+                <div className="mt-2 space-y-1 border-t border-line-subtle pt-2 font-caption2 text-ink-secondary">
+                  <div>
+                    <span className="font-medium text-ink-primary">Format:</span>{" "}
+                    {lockedLiveContext.cvContentFormat === "markdown-text"
+                      ? `Markdown/extracted text (${lockedLiveContext.cvExtractionQuality})`
+                      : "Verified Career Memory only"}
+                  </div>
+                  {lockedLiveContext.assessmentAreas.length > 0 && (
+                    <div>
+                      <span className="font-medium text-ink-primary">Focus areas:</span>{" "}
+                      {lockedLiveContext.assessmentAreas.join(", ")}
+                    </div>
+                  )}
+                  <div className="line-clamp-3">
+                    <span className="font-medium text-ink-primary">JD excerpt:</span>{" "}
+                    {lockedLiveContext.jobDescription}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isInterviewMode && !lockedLiveContext && hasSessionFocus && (
             <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-subtle px-2.5 py-1.5 font-caption2 text-ink-secondary">
               <span className="truncate" title={sessionContext.focus || sessionContext.sourceCvName}>
                 {sessionContext.sourceCvName && (
@@ -890,57 +1256,65 @@ export function LivePanel({
             className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-2"
           >
             {isInterviewMode && activeInterviewSession ? (
-              <div role="feed" aria-label="Interview conversation" className="space-y-3 py-1">
-                {activeInterviewSession.messages.map((msg) => {
-                  const isActiveQ =
-                    msg.role === "interviewer" &&
-                    msg.questionId &&
-                    msg.questionId === activeInterviewSession.currentQuestionId;
-                  const speakerTitle =
-                    msg.role === "candidate"
-                      ? "You"
-                      : msg.role === "feedback"
-                        ? "Scored Feedback"
-                        : msg.role === "system"
-                          ? "Session Update"
-                          : activeInterviewSession.interviewerName || "Interviewer";
-                  return (
-                    <article key={msg.id} className="transcript-item">
-                      <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
-                        <span className="font-body-strong text-ink-secondary">{speakerTitle}</span>
-                        <span className="tabular-nums opacity-80">{formatTime(msg.createdAt)}</span>
-                        {typeof msg.score === "number" && (
-                          <span className="rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-semibold text-accent-text tabular-nums">
-                            {msg.score}/10
-                          </span>
-                        )}
-                      </div>
-                      {isActiveQ ? (
-                        <div className="rounded-lg bg-accent-tint px-3 py-2.5">
-                          <div className="mb-0.5 font-caption2 font-medium text-accent-text">
-                            Current question
+              interviewLeftTab === "progress" ? (
+                <InterviewProgressRail
+                  session={activeInterviewSession}
+                  inspectedQuestionId={inspectedQuestionId}
+                  onSelectQuestion={(qid) => setInspectedQuestionId(qid)}
+                />
+              ) : (
+                <div role="feed" aria-label="Interview conversation" className="space-y-3 py-1">
+                  {activeInterviewSession.messages.map((msg) => {
+                    const isActiveQ =
+                      msg.role === "interviewer" &&
+                      msg.questionId &&
+                      msg.questionId === activeInterviewSession.currentQuestionId;
+                    const speakerTitle =
+                      msg.role === "candidate"
+                        ? "You"
+                        : msg.role === "feedback"
+                          ? "Scored Feedback"
+                          : msg.role === "system"
+                            ? "Session Update"
+                            : activeInterviewSession.interviewerName || "Interviewer";
+                    return (
+                      <article key={msg.id} className="transcript-item">
+                        <div className="mb-1 flex items-center gap-2 font-caption1 text-ink-muted">
+                          <span className="font-body-strong text-ink-secondary">{speakerTitle}</span>
+                          <span className="tabular-nums opacity-80">{formatTime(msg.createdAt)}</span>
+                          {typeof msg.score === "number" && (
+                            <span className="rounded-full bg-accent-tint px-2 py-0.5 font-caption2 font-semibold text-accent-text tabular-nums">
+                              {msg.score}/10
+                            </span>
+                          )}
+                        </div>
+                        {isActiveQ ? (
+                          <div className="rounded-lg bg-accent-tint px-3 py-2.5">
+                            <div className="mb-0.5 font-caption2 font-medium text-accent-text">
+                              Current question
+                            </div>
+                            <p className="break-words font-body leading-[1.55] text-ink-primary">
+                              {msg.text}
+                            </p>
                           </div>
-                          <p className="break-words font-body leading-[1.55] text-ink-primary">
+                        ) : msg.role === "feedback" ? (
+                          <p className="break-words font-caption1 leading-relaxed text-ink-secondary border-l-2 border-accent-border pl-2.5">
+                            {msg.feedback || msg.text}
+                          </p>
+                        ) : (
+                          <p
+                            className={`break-words font-body leading-[1.55] ${
+                              msg.role === "candidate" ? "text-ink-primary" : "text-ink-secondary"
+                            }`}
+                          >
                             {msg.text}
                           </p>
-                        </div>
-                      ) : msg.role === "feedback" ? (
-                        <p className="break-words font-caption1 leading-relaxed text-ink-secondary border-l-2 border-accent-border pl-2.5">
-                          {msg.feedback || msg.text}
-                        </p>
-                      ) : (
-                        <p
-                          className={`break-words font-body leading-[1.55] ${
-                            msg.role === "candidate" ? "text-ink-primary" : "text-ink-secondary"
-                          }`}
-                        >
-                          {msg.text}
-                        </p>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )
             ) : transcript.length === 0 ? (
               <p className="pt-0.5 font-body leading-relaxed text-ink-muted">
                 Your conversation will appear here.
@@ -1002,37 +1376,64 @@ export function LivePanel({
                 </Button>
               </div>
             )}
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3.5 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
+            <div
+              className={`flex gap-2 rounded-lg border border-line bg-bg-surface pl-3.5 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft ${
+                isInterviewMode ? "items-end py-2" : "items-center py-1"
+              }`}
+            >
               <label htmlFor="prompt-input" className="visually-hidden">
                 {isInterviewMode ? "Type your interview answer" : "Ask Eave a question"}
               </label>
-              <input
-                ref={composerRef}
-                id="prompt-input"
-                name="prompt"
-                type="text"
-                autoComplete="off"
-                value={manualInput}
-                onChange={(e) => setManualInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    submitManual();
-                  }
-                }}
-                disabled={isBusyComposing}
-                placeholder={
-                  isInterviewMode
-                    ? activeInterviewSession?.status === "paused" ||
-                      activeInterviewSession?.status === "interrupted"
+              {isInterviewMode ? (
+                <textarea
+                  ref={composerTextareaRef}
+                  id="prompt-input"
+                  name="prompt"
+                  rows={3}
+                  autoComplete="off"
+                  value={manualInput}
+                  onChange={(e) => setManualInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submitManual();
+                    }
+                  }}
+                  disabled={isBusyComposing}
+                  placeholder={
+                    activeInterviewSession?.status === "paused" ||
+                    activeInterviewSession?.status === "interrupted"
                       ? "Interview paused — click Resume to answer…"
                       : activeInterviewSession?.status === "completed"
                         ? "Interview completed"
                         : "Type your interview answer…"
-                    : "Ask a question…"
-                }
-                className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-              />
+                  }
+                  className="min-h-[68px] max-h-40 min-w-0 flex-1 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                />
+              ) : (
+                <input
+                  ref={composerRef}
+                  id="prompt-input"
+                  name="prompt"
+                  type="text"
+                  autoComplete="off"
+                  value={manualInput}
+                  onChange={(e) => setManualInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submitManual();
+                    }
+                  }}
+                  disabled={isBusyComposing}
+                  placeholder={
+                    liveSetupRequired
+                      ? "Complete Live Interview setup to ask questions…"
+                      : "Ask a question…"
+                  }
+                  className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                />
+              )}
               <IconButton
                 size="xs"
                 variant="primary"
@@ -1151,6 +1552,8 @@ export function LivePanel({
               busy={interviewBusy}
               error={interviewError}
               consentRequired={interviewConsentRequired}
+              inspectedQuestionId={inspectedQuestionId}
+              onClearInspect={() => setInspectedQuestionId(null)}
               onOpenInterviewPrep={() => {
                 if (onOpenInterviewPrep) onOpenInterviewPrep();
                 else onOpenCareer();
@@ -1190,20 +1593,52 @@ export function LivePanel({
                       <Skeleton className="h-3 w-[70%]" />
                     </div>
                   </div>
-                ) : answer ? (
+                ) : displayedAnswerText ? (
                   <div>
                     <AnswerMarkdown
-                      content={answer}
+                      content={displayedAnswerText}
                       streaming={answering}
                       className="font-body"
                     />
+
+                    {!answering && activeAnswerDrafts.length > 1 && (
+                      <div
+                        className="mt-3 flex flex-wrap items-center gap-1.5"
+                        aria-label="Answer draft versions"
+                      >
+                        <span className="font-caption2 text-ink-muted">Drafts:</span>
+                        {activeAnswerDrafts.map((d, idx) => {
+                          const selected = idx === displayedDraftIndex;
+                          const label =
+                            d.action === "shorter"
+                              ? "Shorter"
+                              : d.action === "regenerate"
+                                ? "Regenerated"
+                                : "Initial";
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => setActiveDraftIndex(idx)}
+                              className={`rounded-full px-2 py-0.5 font-caption2 transition-colors ${FOCUS_RING} ${
+                                selected
+                                  ? "bg-accent-tint font-medium text-accent-text"
+                                  : "bg-bg-subtle text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                              }`}
+                            >
+                              v{idx + 1} · {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {!answering && (
                       <div className="mt-5 flex flex-wrap items-center gap-1.5">
                         <Button
                           variant="secondary"
                           size="sm"
-                          onClick={() => void copyText(answer, "Copied")}
+                          onClick={() => void copyText(displayedAnswerText, "Copied")}
                           title="Copy suggested answer"
                         >
                           <Copy size={14} strokeWidth={ICON_STROKE} />
@@ -1218,7 +1653,7 @@ export function LivePanel({
                               className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
                               onClick={() =>
                                 onShorterAnswer(activeQuestionText, {
-                                  previousAnswer: answer,
+                                  previousAnswer: displayedAnswerText,
                                   sourceSessionId: sessionId,
                                   focusRole: activeFocusRole,
                                   focusSource: activeFocusSource,
@@ -1237,7 +1672,7 @@ export function LivePanel({
                                 onAnswerText(activeQuestionText, {
                                   regenerate: true,
                                   action: "regenerate",
-                                  previousAnswer: answer,
+                                  previousAnswer: displayedAnswerText,
                                   sourceSessionId: sessionId,
                                   focusRole: activeFocusRole,
                                   focusSource: activeFocusSource,
@@ -1253,6 +1688,8 @@ export function LivePanel({
                               size="sm"
                               className="border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary"
                               onClick={async () => {
+                                if (proposingInsightRef.current) return;
+                                proposingInsightRef.current = true;
                                 try {
                                   const current = await window.keet.career.get();
                                   const proposed = proposeCareerMemorySuggestion(
@@ -1260,13 +1697,14 @@ export function LivePanel({
                                     {
                                       category: "achievement",
                                       title: activeQuestionText.slice(0, 120),
-                                      content: answer.slice(0, 1200),
+                                      content: displayedAnswerText.slice(0, 1200),
                                       sourceType: "conversation",
                                       sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
                                     },
                                   );
                                   if (proposed.suggestion) {
-                                    await window.keet.career.save(proposed.profile);
+                                    const saved = await window.keet.career.save(proposed.profile);
+                                    onCareerProfileUpdated?.(saved);
                                     feedback.toast("Proposed for Career Memory review (not auto-saved)", {
                                       tone: "info",
                                     });
@@ -1275,8 +1713,13 @@ export function LivePanel({
                                       tone: "warning",
                                     });
                                   }
-                                } catch {
-                                  feedback.toast("Could not propose career insight", { tone: "error" });
+                                } catch (err) {
+                                  feedback.toast(
+                                    err instanceof Error ? err.message : "Could not propose career insight",
+                                    { tone: "error" },
+                                  );
+                                } finally {
+                                  proposingInsightRef.current = false;
                                 }
                               }}
                               title="Queue insight for explicit approval in Career Memory (never auto-saved)"
@@ -1318,8 +1761,12 @@ export function LivePanel({
                     compact
                     message={error}
                     action={
-                      <div className="flex items-center gap-1.5">
-                        {activeQuestionText && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {lastErrorCategory === "consent-required" && activeQuestionText ? (
+                          <Button variant="primary" size="sm" onClick={handleConsentRetry}>
+                            Allow for this session &amp; retry
+                          </Button>
+                        ) : activeQuestionText ? (
                           <Button
                             variant="secondary"
                             size="sm"
@@ -1333,7 +1780,7 @@ export function LivePanel({
                           >
                             Retry
                           </Button>
-                        )}
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1380,6 +1827,17 @@ export function LivePanel({
                   </div>
                 )}
               </div>
+            ) : liveSetupRequired && settings ? (
+              <LiveInterviewSetupPanel
+                settings={settings}
+                aiConfigured={aiConfigured}
+                continueSession={pendingContinueLiveSession}
+                onDismissContinueSession={() => setPendingContinueLiveSession(null)}
+                onLockSnapshot={handleLockLiveSnapshot}
+                onOpenCareer={onOpenCareer}
+                onOpenSettings={onOpenSettings}
+                onStartQuickPractice={() => setQuickInterviewPickerOpen(true)}
+              />
             ) : (
               /* Calm minimal empty state — no hardcoded example questions or repeated status pills */
               <div className="mx-auto flex h-full w-full max-w-[420px] flex-col justify-center pb-8">
@@ -1426,8 +1884,12 @@ export function LivePanel({
                     compact
                     message={error}
                     action={
-                      <div className="flex items-center gap-1.5">
-                        {activeQuestionText && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {lastErrorCategory === "consent-required" && activeQuestionText ? (
+                          <Button variant="primary" size="sm" onClick={handleConsentRetry}>
+                            Allow for this session &amp; retry
+                          </Button>
+                        ) : activeQuestionText ? (
                           <Button
                             variant="secondary"
                             size="sm"
@@ -1441,7 +1903,7 @@ export function LivePanel({
                           >
                             Retry
                           </Button>
-                        )}
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1497,15 +1959,21 @@ export function LivePanel({
                     submitManual();
                   }
                 }}
-                disabled={answering}
-                placeholder="Ask a question…"
+                disabled={isBusyComposing}
+                placeholder={
+                  isInterviewMode
+                    ? "Type your interview answer…"
+                    : liveSetupRequired
+                      ? "Complete Live Interview setup first…"
+                      : "Ask a question…"
+                }
                 className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
               />
               <IconButton
                 size="xs"
                 variant="primary"
                 rounded="full"
-                disabled={!manualInput.trim() || answering}
+                disabled={!manualInput.trim() || isBusyComposing}
                 onClick={submitManual}
                 aria-label="Send question"
                 title="Send question (Enter)"
@@ -1569,6 +2037,49 @@ export function LivePanel({
           else onOpenCareer();
         }}
       />
+
+      {recapDialogOpen && lockedLiveContext && (
+        <Dialog
+          open={recapDialogOpen}
+          onClose={() => setRecapDialogOpen(false)}
+          title={`Save Recap — ${lockedLiveContext.roleTitle}${lockedLiveContext.company ? ` @ ${lockedLiveContext.company}` : ""}`}
+          description={`CV: ${lockedLiveContext.cvVersionName}. Audio is never saved; recap notes are stored locally in Interview Prep history.`}
+          footer={
+            <>
+              <Button
+                data-dialog-safe="true"
+                variant="ghost"
+                size="sm"
+                onClick={() => setRecapDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={savingRecap}
+                onClick={() => void handleSaveRecap()}
+              >
+                Save Recap Notes
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-2 py-1">
+            <label htmlFor="live-recap-notes" className="block font-caption1 font-medium text-ink-primary">
+              Follow-up notes &amp; takeaways (optional)
+            </label>
+            <textarea
+              id="live-recap-notes"
+              rows={4}
+              value={recapNotes}
+              onChange={(e) => setRecapNotes(e.target.value)}
+              placeholder="Key interviewer questions, feedback received, next round expectations…"
+              className="w-full rounded-md border border-line bg-bg-surface px-3 py-2 font-body text-ink-primary outline-none focus:border-accent"
+            />
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

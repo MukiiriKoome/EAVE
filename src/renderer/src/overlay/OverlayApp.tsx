@@ -63,6 +63,17 @@ export function OverlayApp(): JSX.Element {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedPrevId, setExpandedPrevId] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : document.visibilityState === "visible",
+  );
+
+  useEffect(() => {
+    const handleVisibility = (): void => {
+      setIsDocumentVisible(document.visibilityState === "visible");
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, []);
 
   // Determine modifier key label early for use in callbacks and UI
   const isMac = navigator.platform.toLowerCase().includes("mac");
@@ -284,13 +295,13 @@ export function OverlayApp(): JSX.Element {
   }, [state.answering, state.answer, clickThrough, modKey, setClickThroughMode, copyText]);
 
   const statusMeta: { label: string; tone: StatusTone; pulse: boolean } = state.answering
-    ? { label: "Writing answer…", tone: "accent", pulse: true }
+    ? { label: "Writing answer…", tone: "accent", pulse: isDocumentVisible }
     : state.transcribing
-      ? { label: "Transcribing speech…", tone: "accent", pulse: true }
+      ? { label: "Transcribing speech…", tone: "accent", pulse: isDocumentVisible }
       : state.answer
         ? { label: "Suggested answer ready", tone: "success", pulse: false }
         : state.listening
-          ? { label: "Listening", tone: "success", pulse: true }
+          ? { label: "Listening", tone: "success", pulse: isDocumentVisible }
           : state.sessionState === "active"
             ? { label: "Paused", tone: "neutral", pulse: false }
             : { label: "Ready", tone: "neutral", pulse: false };
@@ -300,7 +311,9 @@ export function OverlayApp(): JSX.Element {
   return (
     <div className="h-screen w-screen p-2.5 select-none">
       <div
-        className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-line text-ink-primary backdrop-blur-xl"
+        className={`relative flex h-full flex-col overflow-hidden rounded-2xl border border-line text-ink-primary ${
+          isDocumentVisible ? "backdrop-blur-xl" : ""
+        }`}
         style={{
           backgroundColor: `rgba(var(--overlay-rgb), ${surfaceOpacity})`,
           boxShadow: "var(--shadow-overlay)",

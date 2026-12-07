@@ -44,6 +44,105 @@ function formatVerificationTag(verification: CareerVerificationState): string {
   return verification === "user-estimate" ? " [User estimate]" : "";
 }
 
+export interface CareerMemoryReadinessSummary {
+  globalEnabled: boolean;
+  modeEnabled: boolean;
+  totalVerifiedCount: number;
+  pendingReviewCount: number;
+  matchedForQueryCount: number;
+  externalAiAllowed: boolean;
+}
+
+export function summarizeCareerMemoryReadiness(
+  careerProfile: CareerProfileUnion | null | undefined,
+  mode: PersonaId,
+  queryText = "",
+): CareerMemoryReadinessSummary {
+  if (!careerProfile) {
+    return {
+      globalEnabled: false,
+      modeEnabled: false,
+      totalVerifiedCount: 0,
+      pendingReviewCount: 0,
+      matchedForQueryCount: 0,
+      externalAiAllowed: false,
+    };
+  }
+
+  const globalEnabled = Boolean(careerProfile.contextSettings.enabled);
+  const modeEnabled = Boolean(careerProfile.contextSettings.allowedModes[mode]);
+  const externalAiAllowed = Boolean(careerProfile.contextSettings.allowExternalAiProcessing);
+
+  const verifiedSummaries = careerProfile.summaries.filter((s) =>
+    isApprovedForContext(s.provenance),
+  ).length;
+  const verifiedSkills = careerProfile.skills.filter((s) =>
+    isApprovedForContext(s.provenance),
+  ).length;
+  const verifiedExp = careerProfile.experience.filter((e) =>
+    isApprovedForContext(e.provenance),
+  ).length;
+  const verifiedMetrics = careerProfile.verifiedMetrics.filter((m) =>
+    isApprovedForContext(m.provenance),
+  ).length;
+  const verifiedProjects = careerProfile.projects.filter((p) =>
+    isApprovedForContext(p.provenance),
+  ).length;
+  const verifiedEducation = careerProfile.education.filter((ed) =>
+    isApprovedForContext(ed.provenance),
+  ).length;
+  const verifiedCerts = careerProfile.certifications.filter((c) =>
+    isApprovedForContext(c.provenance),
+  ).length;
+  const v1ExtraVerified = isCareerProfile(careerProfile)
+    ? careerProfile.achievements.filter((a) => isApprovedForContext(a.provenance)).length +
+      careerProfile.careerFacts.filter((f) => isApprovedForContext(f.provenance)).length
+    : 0;
+
+  const totalVerifiedCount =
+    verifiedSummaries +
+    verifiedSkills +
+    verifiedExp +
+    verifiedMetrics +
+    verifiedProjects +
+    verifiedEducation +
+    verifiedCerts +
+    v1ExtraVerified;
+
+  const pendingReviewCount =
+    (careerProfile.pendingSuggestions?.length ?? 0) +
+    careerProfile.summaries.filter((s) => s.provenance.verification === "ai-suggested").length +
+    careerProfile.skills.filter((s) => s.provenance.verification === "ai-suggested").length +
+    careerProfile.experience.filter((e) => e.provenance.verification === "ai-suggested").length +
+    careerProfile.verifiedMetrics.filter((m) => m.provenance.verification === "ai-suggested")
+      .length +
+    careerProfile.projects.filter((p) => p.provenance.verification === "ai-suggested").length +
+    careerProfile.education.filter((ed) => ed.provenance.verification === "ai-suggested").length +
+    careerProfile.certifications.filter((c) => c.provenance.verification === "ai-suggested").length +
+    careerProfile.languages.filter(
+      (l) => typeof l !== "string" && l.provenance.verification === "ai-suggested",
+    ).length;
+
+  const matchedForQueryCount =
+    globalEnabled && modeEnabled && totalVerifiedCount > 0
+      ? selectCareerContextBlocks({
+          careerProfile,
+          mode,
+          focusText: queryText,
+          excludeActiveCvExcerpt: true,
+        }).reduce((sum, b) => sum + b.selectedItemCount, 0)
+      : 0;
+
+  return {
+    globalEnabled,
+    modeEnabled,
+    totalVerifiedCount,
+    pendingReviewCount,
+    matchedForQueryCount,
+    externalAiAllowed,
+  };
+}
+
 /**
  * Selects relevance-ranked, token-budget-bounded Career Memory blocks for the active mode.
  * Excluded by default in `lecture` mode or whenever the user disables career injection,
@@ -55,8 +154,16 @@ export function selectCareerContextBlocks(params: {
   focusText?: string;
   historyText?: string;
   sessionContext?: SessionContext | null;
+  excludeActiveCvExcerpt?: boolean;
 }): CareerContextBlockOutput[] {
-  const { careerProfile, mode, focusText = "", historyText = "", sessionContext } = params;
+  const {
+    careerProfile,
+    mode,
+    focusText = "",
+    historyText = "",
+    sessionContext,
+    excludeActiveCvExcerpt = false,
+  } = params;
   if (!careerProfile || !careerProfile.contextSettings.enabled) {
     return [];
   }
@@ -68,7 +175,10 @@ export function selectCareerContextBlocks(params: {
 
   // Resolve optional selected CV version (`sourceCvVersionId`) so tailored versions
   // actively inform live interview relevance and provide bounded role-specific grounding.
-  const requestedCvId = sessionContext?.sourceCvVersionId?.trim();
+  const requestedCvId =
+    typeof sessionContext?.sourceCvVersionId === "string"
+      ? sessionContext.sourceCvVersionId.trim()
+      : undefined;
   const drafts = isCareerProfile(careerProfile)
     ? careerProfile.resumeVersions
     : careerProfile.cvDrafts;
@@ -99,7 +209,7 @@ export function selectCareerContextBlocks(params: {
 
   const candidates: RankedSnippet[] = [];
 
-  if (activeDraft && activeDraft.contentMarkdown.trim()) {
+  if (!excludeActiveCvExcerpt && activeDraft && activeDraft.contentMarkdown.trim()) {
     const cleanExcerpt = activeDraft.contentMarkdown
       .replace(/\s+/g, " ")
       .trim()

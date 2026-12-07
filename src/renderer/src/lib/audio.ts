@@ -6,6 +6,13 @@ import {
 } from "../../../shared/feedback";
 import { concatFloat32, resampleTo16k, rms } from "./audioUtils";
 
+export interface AudioChannelStatus {
+  micActive: boolean;
+  systemActive: boolean;
+  micError?: string;
+  systemError?: string;
+}
+
 export interface AudioEngineOptions {
   micEnabled: boolean;
   systemEnabled: boolean;
@@ -17,6 +24,7 @@ export interface AudioEngineOptions {
   onLevel?: (speaker: Speaker, level: number) => void;
   onError?: (message: string) => void;
   onFeedback?: (fb: FormattedFeedback) => void;
+  onChannelStatus?: (status: AudioChannelStatus) => void;
 }
 
 const MIN_UTTERANCE_SEC = 0.35;
@@ -202,6 +210,7 @@ export class AudioEngine {
   private stopping = false;
   private startSeq = 0;
   private onDeviceChange: (() => void) | null = null;
+  private channelStatus: AudioChannelStatus = { micActive: false, systemActive: false };
 
   constructor(private opts: AudioEngineOptions) {}
 
@@ -210,6 +219,13 @@ export class AudioEngine {
     if (ch?.reportedEnded) return;
     if (ch) ch.reportedEnded = true;
     const fb = formatAudioFeedback(speaker === "you" ? "mic-disconnected" : "system-disconnected");
+    this.channelStatus = {
+      ...this.channelStatus,
+      ...(speaker === "you"
+        ? { micActive: false, micError: fb.message }
+        : { systemActive: false, systemError: fb.message }),
+    };
+    this.opts.onChannelStatus?.({ ...this.channelStatus });
     this.opts.onFeedback?.(fb);
     this.opts.onError?.(fb.message);
   }
@@ -218,6 +234,7 @@ export class AudioEngine {
     this.stop();
     const seq = ++this.startSeq;
     this.stopping = false;
+    this.channelStatus = { micActive: false, systemActive: false };
 
     const releaseStream = (stream: MediaStream): void => {
       stream.getTracks().forEach((t) => {
@@ -254,9 +271,11 @@ export class AudioEngine {
             ch.trackRef = tracks[0];
             tracks[0].onended = () => this.notifyDisconnect("you", ch);
           }
+          if (ch) this.channelStatus.micActive = true;
         } catch (err) {
           if (this.stopping || seq !== this.startSeq) return;
           const fb = formatAudioFeedback(classifyAudioError("microphone", err));
+          this.channelStatus.micError = fb.message;
           this.opts.onFeedback?.(fb);
           this.opts.onError?.(fb.message);
         }
@@ -277,9 +296,11 @@ export class AudioEngine {
             ch.trackRef = tracks[0];
             tracks[0].onended = () => this.notifyDisconnect("them", ch);
           }
+          if (ch) this.channelStatus.systemActive = true;
         } catch (err) {
           if (this.stopping || seq !== this.startSeq) return;
           const fb = formatAudioFeedback(classifyAudioError("system", err));
+          this.channelStatus.systemError = fb.message;
           this.opts.onFeedback?.(fb);
           this.opts.onError?.(fb.message);
         }
@@ -289,9 +310,12 @@ export class AudioEngine {
 
       if (this.channels.length === 0) {
         const fb = formatAudioFeedback("no-audio-sources");
+        this.opts.onChannelStatus?.({ ...this.channelStatus });
         this.opts.onFeedback?.(fb);
         throw new Error(fb.message);
       }
+
+      this.opts.onChannelStatus?.({ ...this.channelStatus });
 
       if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
         this.onDeviceChange = (): void => {
@@ -409,6 +433,8 @@ export class AudioEngine {
       }
     }
     this.channels = [];
+    this.channelStatus = { micActive: false, systemActive: false };
+    this.opts.onChannelStatus?.({ micActive: false, systemActive: false });
     this.opts.onLevel?.("you", 0);
     this.opts.onLevel?.("them", 0);
     if (this.ctx) {

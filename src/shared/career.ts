@@ -188,6 +188,9 @@ export interface ResumeVersion {
   jobAnalysisId?: string;
   sourceVersionId?: string;
   sourceVersionUpdatedAt?: number;
+  sourceDocumentId?: string;
+  sourceDocumentName?: string;
+  reviewStatus?: "unreviewed" | "reviewed";
   jobDescription?: string;
   targetCountryOrMarket?: string;
   lastSyncedFromMasterAt?: number;
@@ -398,6 +401,9 @@ export interface MasterCVDraft {
   jobAnalysisId?: string;
   sourceVersionId?: string;
   sourceVersionUpdatedAt?: number;
+  sourceDocumentId?: string;
+  sourceDocumentName?: string;
+  reviewStatus?: "unreviewed" | "reviewed";
   jobDescription?: string;
   targetCountryOrMarket?: string;
   lastSyncedFromMasterAt?: number;
@@ -412,6 +418,67 @@ export interface MasterCVDraft {
     note: string;
     contentMarkdown: string;
   }>;
+}
+
+export type LiveInterviewRetentionMode =
+  | "metadata-only"
+  | "recap-and-summary"
+  | "full-transcript";
+
+export type LiveInterviewSessionStatus =
+  | "active"
+  | "paused"
+  | "interrupted"
+  | "completed"
+  | "discarded";
+
+export interface LiveInterviewRecap {
+  objective: string;
+  keyQuestions: string[];
+  suggestedTalkingPoints: string[];
+  followUpNotes: string;
+  rollingSummary?: string;
+  savedAt: number;
+}
+
+export interface LiveInterviewTranscriptSnippet {
+  id: string;
+  speaker: "them" | "me";
+  text: string;
+  createdAt: number;
+}
+
+export interface LiveInterviewSessionRecord {
+  id: string;
+  snapshotId: string;
+  parentSessionId?: string;
+  status: LiveInterviewSessionStatus;
+  roleTitle: string;
+  company: string;
+  interviewerName?: string;
+  jobDescriptionExcerpt: string;
+  assessmentAreas: string[];
+  instructions?: string;
+  cvSourceKind: "cv-draft" | "career-memory-only";
+  selectedCvVersionId: string;
+  selectedCvName: string;
+  selectedCvKind?: ResumeVersionKind;
+  selectedCvUpdatedAt?: number;
+  cvSnapshotExcerpt?: string;
+  cvSnapshotPurgedAt?: number;
+  sourceCvDeletedAt?: number;
+  sourceCvDeletedName?: string;
+  prepPackId?: string;
+  prepPackTitle?: string;
+  retentionMode: LiveInterviewRetentionMode;
+  savedRecap?: LiveInterviewRecap;
+  savedTranscript?: LiveInterviewTranscriptSnippet[];
+  questionCount: number;
+  answerCount: number;
+  startedAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  interruptedAt?: number;
 }
 
 export interface MasterJobAnalysis {
@@ -501,6 +568,7 @@ export interface MasterProfile {
   legacySettingsMigration?: LegacySettingsMigrationRecord;
   interviewConfigs?: InterviewConfig[];
   interviewSessions?: InterviewSession[];
+  liveInterviewSessions?: LiveInterviewSessionRecord[];
   contextSettings: CareerContextSettings;
 }
 
@@ -1065,6 +1133,7 @@ export const MASTER_ALLOWED_TOP_KEYS = new Set<string>([
   "legacySettingsMigration",
   "interviewConfigs",
   "interviewSessions",
+  "liveInterviewSessions",
   ...MASTER_ARRAY_KEYS,
 ]);
 
@@ -1118,6 +1187,12 @@ export function validateMasterProfile(profile: unknown): profile is MasterProfil
     return false;
   }
   if (profile.interviewSessions !== undefined && !Array.isArray(profile.interviewSessions)) {
+    return false;
+  }
+  if (
+    profile.liveInterviewSessions !== undefined &&
+    !Array.isArray(profile.liveInterviewSessions)
+  ) {
     return false;
   }
 
@@ -1764,6 +1839,13 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
         typeof v.sourceVersionUpdatedAt === "number" && Number.isFinite(v.sourceVersionUpdatedAt)
           ? v.sourceVersionUpdatedAt
           : undefined,
+      ...(str(v.sourceDocumentId, 64) ? { sourceDocumentId: str(v.sourceDocumentId, 64) } : {}),
+      ...(str(v.sourceDocumentName, 200)
+        ? { sourceDocumentName: str(v.sourceDocumentName, 200) }
+        : {}),
+      ...(v.reviewStatus === "unreviewed" || v.reviewStatus === "reviewed"
+        ? { reviewStatus: v.reviewStatus }
+        : {}),
       jobDescription: str(v.jobDescription, 30_000) || undefined,
       targetCountryOrMarket: str(v.targetCountryOrMarket, 120) || undefined,
       lastSyncedFromMasterAt:
@@ -2105,6 +2187,13 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       ...(typeof v.sourceVersionUpdatedAt === "number" && Number.isFinite(v.sourceVersionUpdatedAt)
         ? { sourceVersionUpdatedAt: v.sourceVersionUpdatedAt }
         : {}),
+      ...(str(v.sourceDocumentId, 64) ? { sourceDocumentId: str(v.sourceDocumentId, 64) } : {}),
+      ...(str(v.sourceDocumentName, 200)
+        ? { sourceDocumentName: str(v.sourceDocumentName, 200) }
+        : {}),
+      ...(v.reviewStatus === "unreviewed" || v.reviewStatus === "reviewed"
+        ? { reviewStatus: v.reviewStatus }
+        : {}),
       ...(str(v.jobDescription, 30_000) ? { jobDescription: str(v.jobDescription, 30_000) } : {}),
       ...(str(v.targetCountryOrMarket, 120)
         ? { targetCountryOrMarket: str(v.targetCountryOrMarket, 120) }
@@ -2268,6 +2357,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
 
   const interviewConfigs = normalizeInterviewConfigs(input.interviewConfigs, now);
   const interviewSessions = normalizeInterviewSessions(input.interviewSessions, now);
+  const liveInterviewSessions = normalizeLiveInterviewSessions(input.liveInterviewSessions, now);
 
   return {
     schemaVersion: CAREER_SCHEMA_VERSION,
@@ -2290,8 +2380,147 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     ...(legacySettingsMigration ? { legacySettingsMigration } : {}),
     ...(interviewConfigs.length > 0 ? { interviewConfigs } : {}),
     ...(interviewSessions.length > 0 ? { interviewSessions } : {}),
+    ...(liveInterviewSessions.length > 0 ? { liveInterviewSessions } : {}),
     contextSettings,
   };
+}
+
+export function normalizeLiveInterviewSessionRecord(
+  raw: unknown,
+  now = Date.now(),
+): LiveInterviewSessionRecord | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = str(raw.id, 80);
+  const snapshotId = str(raw.snapshotId, 80);
+  const roleTitle = str(raw.roleTitle, 200);
+  if (!id || !snapshotId || !roleTitle) return null;
+
+  const status: LiveInterviewSessionStatus =
+    raw.status === "active" ||
+    raw.status === "paused" ||
+    raw.status === "interrupted" ||
+    raw.status === "completed" ||
+    raw.status === "discarded"
+      ? raw.status
+      : "completed";
+
+  const retentionMode: LiveInterviewRetentionMode =
+    raw.retentionMode === "recap-and-summary" || raw.retentionMode === "full-transcript"
+      ? raw.retentionMode
+      : "metadata-only";
+
+  const cvSourceKind: "cv-draft" | "career-memory-only" =
+    raw.cvSourceKind === "career-memory-only" ? "career-memory-only" : "cv-draft";
+
+  let savedRecap: LiveInterviewRecap | undefined;
+  if (isPlainRecord(raw.savedRecap)) {
+    const objective = str(raw.savedRecap.objective, 800);
+    const keyQuestions = strList(raw.savedRecap.keyQuestions, 15, 300);
+    const suggestedTalkingPoints = strList(raw.savedRecap.suggestedTalkingPoints, 15, 360);
+    const followUpNotes = str(raw.savedRecap.followUpNotes, 2_000);
+    const rollingSummary = str(raw.savedRecap.rollingSummary, 3_000) || undefined;
+    if (
+      objective ||
+      keyQuestions.length > 0 ||
+      suggestedTalkingPoints.length > 0 ||
+      followUpNotes ||
+      rollingSummary
+    ) {
+      savedRecap = {
+        objective,
+        keyQuestions,
+        suggestedTalkingPoints,
+        followUpNotes,
+        ...(rollingSummary ? { rollingSummary } : {}),
+        savedAt: num(raw.savedRecap.savedAt, now),
+      };
+    }
+  }
+
+  let savedTranscript: LiveInterviewTranscriptSnippet[] | undefined;
+  if (retentionMode === "full-transcript" && Array.isArray(raw.savedTranscript)) {
+    const items: LiveInterviewTranscriptSnippet[] = [];
+    for (const item of raw.savedTranscript.slice(-80)) {
+      if (!isPlainRecord(item)) continue;
+      const text = str(item.text, 1_500);
+      if (!text) continue;
+      items.push({
+        id: str(item.id, 64) || createCareerId("tr"),
+        speaker: item.speaker === "me" ? "me" : "them",
+        text,
+        createdAt: num(item.createdAt, now),
+      });
+    }
+    if (items.length > 0) savedTranscript = items;
+  }
+
+  return {
+    id,
+    snapshotId,
+    ...(str(raw.parentSessionId, 80) ? { parentSessionId: str(raw.parentSessionId, 80) } : {}),
+    status,
+    roleTitle,
+    company: str(raw.company, 160),
+    ...(str(raw.interviewerName, 120) ? { interviewerName: str(raw.interviewerName, 120) } : {}),
+    jobDescriptionExcerpt: str(raw.jobDescriptionExcerpt, 12_000),
+    assessmentAreas: strList(raw.assessmentAreas, 10, 100),
+    ...(str(raw.instructions, 2_000) ? { instructions: str(raw.instructions, 2_000) } : {}),
+    cvSourceKind,
+    selectedCvVersionId: str(raw.selectedCvVersionId, 80) || "career-memory",
+    selectedCvName: str(raw.selectedCvName, 140) || "CV",
+    ...(raw.selectedCvKind === "master" ||
+    raw.selectedCvKind === "tailored" ||
+    raw.selectedCvKind === "specialized"
+      ? { selectedCvKind: raw.selectedCvKind }
+      : {}),
+    ...(typeof raw.selectedCvUpdatedAt === "number" && Number.isFinite(raw.selectedCvUpdatedAt)
+      ? { selectedCvUpdatedAt: raw.selectedCvUpdatedAt }
+      : {}),
+    ...(str(raw.cvSnapshotExcerpt, 24_000)
+      ? { cvSnapshotExcerpt: str(raw.cvSnapshotExcerpt, 24_000) }
+      : {}),
+    ...(typeof raw.cvSnapshotPurgedAt === "number" && Number.isFinite(raw.cvSnapshotPurgedAt)
+      ? { cvSnapshotPurgedAt: raw.cvSnapshotPurgedAt }
+      : {}),
+    ...(typeof raw.sourceCvDeletedAt === "number" && Number.isFinite(raw.sourceCvDeletedAt)
+      ? { sourceCvDeletedAt: raw.sourceCvDeletedAt }
+      : {}),
+    ...(str(raw.sourceCvDeletedName, 140)
+      ? { sourceCvDeletedName: str(raw.sourceCvDeletedName, 140) }
+      : {}),
+    ...(str(raw.prepPackId, 80) ? { prepPackId: str(raw.prepPackId, 80) } : {}),
+    ...(str(raw.prepPackTitle, 160) ? { prepPackTitle: str(raw.prepPackTitle, 160) } : {}),
+    retentionMode,
+    ...(savedRecap ? { savedRecap } : {}),
+    ...(savedTranscript ? { savedTranscript } : {}),
+    questionCount: Math.max(0, Math.min(500, Math.round(num(raw.questionCount, 0)))),
+    answerCount: Math.max(0, Math.min(500, Math.round(num(raw.answerCount, 0)))),
+    startedAt: num(raw.startedAt, now),
+    updatedAt: num(raw.updatedAt, now),
+    ...(typeof raw.endedAt === "number" && Number.isFinite(raw.endedAt)
+      ? { endedAt: raw.endedAt }
+      : {}),
+    ...(typeof raw.interruptedAt === "number" && Number.isFinite(raw.interruptedAt)
+      ? { interruptedAt: raw.interruptedAt }
+      : {}),
+  };
+}
+
+export function normalizeLiveInterviewSessions(
+  raw: unknown,
+  now = Date.now(),
+): LiveInterviewSessionRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LiveInterviewSessionRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const rec = normalizeLiveInterviewSessionRecord(item, now);
+    if (!rec || seen.has(rec.id)) continue;
+    seen.add(rec.id);
+    out.push(rec);
+    if (out.length >= 50) break;
+  }
+  return out;
 }
 
 function normalizeMasterProvenance(raw: unknown, now: number): MasterProvenance {
@@ -2678,7 +2907,17 @@ export function applyCareerImportPreview(
       ? [preview.targetRoleCandidate, ...existing.targetRoles]
       : existing.targetRoles;
 
-  const nextDocs = [preview.sourceDocument, ...existing.sourceDocuments].slice(0, 15);
+  const nextDocs = [
+    preview.sourceDocument,
+    ...existing.sourceDocuments.filter(
+      (doc) =>
+        !(preview.sourceDocument.sha256 && doc.sha256 === preview.sourceDocument.sha256) &&
+        !(
+          preview.sourceDocument.storedFileId &&
+          doc.storedFileId === preview.sourceDocument.storedFileId
+        ),
+    ),
+  ].slice(0, 15);
 
   if (isMasterProfile(existing)) {
     const importedPubCerts: MasterCertification[] = includeOther
@@ -3359,6 +3598,9 @@ export function createResumeVersion(
     jobAnalysisId?: string;
     sourceVersionId?: string;
     sourceVersionUpdatedAt?: number;
+    sourceDocumentId?: string;
+    sourceDocumentName?: string;
+    reviewStatus?: "unreviewed" | "reviewed";
     jobDescription?: string;
     targetCountryOrMarket?: string;
     status?: ResumeVersionStatus;
@@ -3380,6 +3622,9 @@ export function createResumeVersion(
     ...(input.sourceVersionUpdatedAt !== undefined
       ? { sourceVersionUpdatedAt: input.sourceVersionUpdatedAt }
       : {}),
+    ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),
+    ...(input.sourceDocumentName ? { sourceDocumentName: input.sourceDocumentName.slice(0, 200) } : {}),
+    ...(input.reviewStatus ? { reviewStatus: input.reviewStatus } : {}),
     ...(input.jobDescription ? { jobDescription: input.jobDescription.slice(0, 30_000) } : {}),
     ...(input.targetCountryOrMarket
       ? { targetCountryOrMarket: input.targetCountryOrMarket.slice(0, 120) }

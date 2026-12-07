@@ -1,9 +1,15 @@
-import type { LlmRequest, RollingSummaryRequest, RollingSummaryResult } from "@shared/types";
+import type {
+  LiveContextDeliveryStatus,
+  LlmErrorCategory,
+  LlmRequest,
+  RollingSummaryRequest,
+  RollingSummaryResult,
+} from "@shared/types";
 
 export interface AnswerHandlers {
   onToken: (delta: string) => void;
-  onDone: () => void;
-  onError: (message: string) => void;
+  onDone: (meta?: { contextStatus?: LiveContextDeliveryStatus }) => void;
+  onError: (message: string, meta?: { errorCategory?: LlmErrorCategory }) => void;
 }
 
 /**
@@ -18,8 +24,11 @@ export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
     if (e.requestId !== req.requestId) return;
     offToken();
     offEnd();
-    if (e.error) h.onError(e.error);
-    else h.onDone();
+    if (e.error) {
+      h.onError(e.error, e.errorCategory ? { errorCategory: e.errorCategory } : undefined);
+    } else {
+      h.onDone(e.contextStatus ? { contextStatus: e.contextStatus } : undefined);
+    }
   });
   window.keet.llm.start(req);
   return () => {

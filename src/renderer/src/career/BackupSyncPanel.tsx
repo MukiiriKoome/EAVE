@@ -5,6 +5,7 @@ import {
   isMasterProfile,
   type CareerProfileUnion,
 } from "@shared/career";
+import { clearCareerMemoryOnly, clearInterviewHistory } from "@shared/careerLifecycle";
 import { feedback } from "../lib/feedbackService";
 import { Archive, Check, Download, FileText, RotateCcw, ShieldCheck, Upload } from "../components/icons";
 import { Button, Card, Dialog, Notice } from "../components/ui";
@@ -14,6 +15,7 @@ interface Props {
   career: CareerProfileUnion;
   saving: boolean;
   onBackupRestored: (restored: CareerProfileUnion, toastMsg?: string) => void;
+  onSaveCareer?: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onResetCareer: () => Promise<void>;
   onNavigateToMemory?: () => void;
 }
@@ -23,14 +25,19 @@ export function BackupSyncPanel({
   career,
   saving,
   onBackupRestored,
+  onSaveCareer,
   onResetCareer,
   onNavigateToMemory,
 }: Props): JSX.Element {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const restoringRef = useRef(false);
   const [inspecting, setInspecting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [exportingArchive, setExportingArchive] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [clearHistoryOpen, setClearHistoryOpen] = useState(false);
+  const [clearHistoryScope, setClearHistoryScope] = useState<"all" | "practice" | "live">("all");
+  const [clearMemoryOpen, setClearMemoryOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [stagedBackup, setStagedBackup] = useState<{
     inspectionId: string;
@@ -43,6 +50,14 @@ export function BackupSyncPanel({
     : career.resumeVersions.length;
   const originalsCount = career.sourceDocuments.length;
   const preservedOriginalsCount = career.sourceDocuments.filter((d) => d.binaryPreserved).length;
+  const practiceCount = isMasterProfile(career) ? (career.interviewSessions?.length ?? 0) : 0;
+  const liveCount = isMasterProfile(career) ? (career.liveInterviewSessions?.length ?? 0) : 0;
+  const memoryCount =
+    career.experience.length +
+    career.skills.length +
+    career.summaries.length +
+    career.verifiedMetrics.length +
+    (career.pendingSuggestions?.length ?? 0);
   const legacyMigration = isMasterProfile(career) ? career.legacySettingsMigration : undefined;
 
   const handleExportJson = async (): Promise<void> => {
@@ -139,7 +154,8 @@ export function BackupSyncPanel({
   };
 
   const handleConfirmRestore = async (): Promise<void> => {
-    if (!stagedBackup) return;
+    if (!stagedBackup || restoringRef.current || restoring) return;
+    restoringRef.current = true;
     setRestoring(true);
     setRestoreError(null);
     try {
@@ -152,6 +168,7 @@ export function BackupSyncPanel({
     } catch (err) {
       setRestoreError(err instanceof Error ? err.message : "Could not restore selected backup.");
     } finally {
+      restoringRef.current = false;
       setRestoring(false);
     }
   };
@@ -174,8 +191,7 @@ export function BackupSyncPanel({
           Career Backup, Archive &amp; Reset
         </h2>
         <p className="font-caption1 leading-relaxed text-ink-secondary">
-          All Career data lives locally on your device (<code className="font-mono font-caption2">career-profile.json</code> and{" "}
-          <code className="font-mono font-caption2">career/originals/</code>). Settings preferences and API keys are stored separately and are never mixed into Career backups.
+          All Career data stays locally on this device. App preferences and API keys are stored separately and are never included in Career backups.
         </p>
       </div>
 
@@ -190,10 +206,10 @@ export function BackupSyncPanel({
               </h3>
             </div>
             <p className="font-caption1 text-ink-secondary leading-relaxed">
-              Lightweight text backup containing your Master Profile, Master CV &amp; {draftCount} tailored version{draftCount === 1 ? "" : "s"}, Career Memory provenance, and original-document <strong>metadata &amp; hashes only</strong>.
+              Lightweight text backup containing your Master CV &amp; {draftCount} tailored version{draftCount === 1 ? "" : "s"}, Career Memory history, and interview records.
             </p>
             <p className="font-caption2 text-ink-muted">
-              Does <strong>not</strong> include actual binary PDF/DOCX files stored in originals/.
+              Does <strong>not</strong> include original uploaded PDF/DOCX files.
             </p>
           </div>
           <div className="pt-1">
@@ -213,7 +229,7 @@ export function BackupSyncPanel({
               </h3>
             </div>
             <p className="font-caption1 text-ink-secondary leading-relaxed">
-              Complete verifiable bundle including everything in Portable JSON <strong>plus {preservedOriginalsCount} preserved original file{preservedOriginalsCount === 1 ? "" : "s"}</strong> ({originalsCount} metadata record{originalsCount === 1 ? "" : "s"}) and a SHA-256 integrity manifest.
+              Full verifiable backup including everything in Portable JSON <strong>plus {preservedOriginalsCount} preserved original file{preservedOriginalsCount === 1 ? "" : "s"}</strong> ({originalsCount} document record{originalsCount === 1 ? "" : "s"}).
             </p>
             <p className="font-caption2 text-ink-muted">
               Recommended before switching computers or resetting Career storage.
@@ -242,7 +258,7 @@ export function BackupSyncPanel({
               Validate &amp; Restore Backup (.zip or .json)
             </h3>
             <p className="font-caption1 text-ink-secondary">
-              Every restore verifies schema integrity, secret safety, path safety, and SHA-256 checksums before previewing changes. A local <code className="font-mono font-caption2">.bak</code> copy is always saved first.
+              Every backup is checked for data format, file integrity, and secret safety before showing a preview. A local safety copy of your current workspace is saved first.
             </p>
           </div>
         </div>
@@ -290,6 +306,11 @@ export function BackupSyncPanel({
               {stagedBackup.inspection.profileSummary.skillsCount} skills,{" "}
               {stagedBackup.inspection.profileSummary.draftCount} CV version
               {stagedBackup.inspection.profileSummary.draftCount === 1 ? "" : "s"},{" "}
+              {stagedBackup.inspection.profileSummary.practiceSessionCount ?? 0} Practice &amp;{" "}
+              {stagedBackup.inspection.profileSummary.liveSessionCount ?? 0} Live interview record
+              {(stagedBackup.inspection.profileSummary.liveSessionCount ?? 0) === 1 ? "" : "s"} (
+              {stagedBackup.inspection.profileSummary.liveRecapCount ?? 0} saved recap
+              {(stagedBackup.inspection.profileSummary.liveRecapCount ?? 0) === 1 ? "" : "s"}),{" "}
               {stagedBackup.inspection.profileSummary.originalsBundledCount} /{" "}
               {stagedBackup.inspection.profileSummary.originalsMetadataCount} original binaries included.
               {" "}Saved {formatShortDate(stagedBackup.inspection.profileSummary.updatedAt)}.
@@ -352,15 +373,66 @@ export function BackupSyncPanel({
         </Card>
       )}
 
-      {/* Explicit Reset Career & Documents (strictly isolated from Settings) */}
-      <Card variant="borderless" className="p-4 space-y-2.5 border border-line-subtle">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Explicit Scoped Reset Controls (strictly isolated from Settings) */}
+      <Card variant="borderless" className="p-4 space-y-3 border border-line-subtle">
+        <div>
+          <h3 className="font-body-strong font-semibold text-ink-primary">
+            Scoped Data Cleanup &amp; Reset
+          </h3>
+          <p className="font-caption1 text-ink-secondary mt-0.5">
+            Each action only removes its stated scope. Settings preferences and API keys are stored separately and are never altered here.
+          </p>
+        </div>
+
+        {onSaveCareer && isMasterProfile(career) && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line-subtle">
+              <div>
+                <div className="font-body font-medium text-ink-primary">
+                  Clear Interview History ({practiceCount} Practice · {liveCount} Live)
+                </div>
+                <p className="font-caption2 text-ink-secondary">
+                  Removes Interview Practice sessions and/or Live Interview session records &amp; recaps while keeping all CVs, originals, and Career Memory intact.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={practiceCount === 0 && liveCount === 0}
+                onClick={() => setClearHistoryOpen(true)}
+              >
+                <span>Clear Interview History</span>
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line-subtle">
+              <div>
+                <div className="font-body font-medium text-ink-primary">
+                  Clear Career Memory ({memoryCount} records)
+                </div>
+                <p className="font-caption2 text-ink-secondary">
+                  Removes structured Career Memory items and pending review suggestions while preserving your CV Studio documents, originals, and interview history.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={memoryCount === 0}
+                onClick={() => setClearMemoryOpen(true)}
+              >
+                <span>Clear Career Memory</span>
+              </Button>
+            </div>
+          </>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line-subtle">
           <div>
-            <h3 className="font-body-strong font-semibold text-ink-primary">
-              Reset Career &amp; Documents
-            </h3>
-            <p className="font-caption1 text-ink-secondary mt-0.5">
-              Permanently deletes Master Profile, Master CV, tailored CV versions, Career Memory, Interview Prep packs, and preserved original files. App preferences and API keys stay intact.
+            <div className="font-body font-medium text-ink-primary">
+              Reset All Career &amp; Documents ({draftCount} CVs · {originalsCount} originals · {practiceCount + liveCount} sessions)
+            </div>
+            <p className="font-caption2 text-ink-secondary">
+              Permanently deletes Master Profile, all CV versions, Career Memory, Interview Prep &amp; Live session records, and preserved original files.
             </p>
           </div>
           <Button variant="secondary" size="sm" onClick={() => setResetDialogOpen(true)}>
@@ -370,11 +442,110 @@ export function BackupSyncPanel({
         </div>
       </Card>
 
+      {onSaveCareer && isMasterProfile(career) && (
+        <>
+          <Dialog
+            open={clearHistoryOpen}
+            onClose={() => setClearHistoryOpen(false)}
+            title="Clear Interview History?"
+            description="Choose which interview records to remove. Your CVs, original files, and Career Memory remain untouched."
+            footer={
+              <>
+                <Button
+                  data-dialog-safe="true"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setClearHistoryOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  loading={saving}
+                  onClick={() => {
+                    void onSaveCareer(
+                      clearInterviewHistory(career, clearHistoryScope),
+                      "Cleared selected interview history",
+                    ).then((ok) => {
+                      if (ok !== false) setClearHistoryOpen(false);
+                    });
+                  }}
+                >
+                  Clear selected history
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-2 py-1">
+              <label className="flex items-center gap-2 font-caption1 text-ink-primary cursor-pointer">
+                <input
+                  type="radio"
+                  checked={clearHistoryScope === "all"}
+                  onChange={() => setClearHistoryScope("all")}
+                />
+                <span>All interview history ({practiceCount} Practice, {liveCount} Live)</span>
+              </label>
+              <label className="flex items-center gap-2 font-caption1 text-ink-primary cursor-pointer">
+                <input
+                  type="radio"
+                  checked={clearHistoryScope === "live"}
+                  onChange={() => setClearHistoryScope("live")}
+                />
+                <span>Live Interview records &amp; saved recaps only ({liveCount})</span>
+              </label>
+              <label className="flex items-center gap-2 font-caption1 text-ink-primary cursor-pointer">
+                <input
+                  type="radio"
+                  checked={clearHistoryScope === "practice"}
+                  onChange={() => setClearHistoryScope("practice")}
+                />
+                <span>Interview Practice sessions only ({practiceCount})</span>
+              </label>
+            </div>
+          </Dialog>
+
+          <Dialog
+            open={clearMemoryOpen}
+            onClose={() => setClearMemoryOpen(false)}
+            title="Clear Career Memory?"
+            description={`This clears ${memoryCount} structured Career Memory records and pending suggestions. Your Master CV, tailored CV versions, original documents, and interview session history stay intact.`}
+            footer={
+              <>
+                <Button
+                  data-dialog-safe="true"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setClearMemoryOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  loading={saving}
+                  onClick={() => {
+                    void onSaveCareer(
+                      clearCareerMemoryOnly(career),
+                      "Cleared Career Memory records (CV Studio & interview history kept)",
+                    ).then((ok) => {
+                      if (ok !== false) setClearMemoryOpen(false);
+                    });
+                  }}
+                >
+                  Clear Career Memory
+                </Button>
+              </>
+            }
+          />
+        </>
+      )}
+
       <Dialog
         open={resetDialogOpen}
         onClose={() => setResetDialogOpen(false)}
         title="Reset Career & Documents?"
-        description="This permanently removes your Master CV, tailored CV versions, Career Memory, provenance, original uploaded documents, and Interview Prep history. Your Settings preferences, communication style, non-career notes, and API keys will NOT be changed."
+        description={`This permanently removes ${draftCount} CV version(s), ${memoryCount} Career Memory records, ${originalsCount} original document record(s), and ${practiceCount + liveCount} interview session(s). Your Settings preferences, communication style, non-career notes, and API keys will NOT be changed.`}
         footer={
           <>
             <Button

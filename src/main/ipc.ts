@@ -18,7 +18,7 @@ import { isMasterProfile, normalizeMasterProfile } from "@shared/career";
 import { createInterviewConfig, type InterviewConfig } from "@shared/interview";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
-import { sanitizeErrorText } from "@shared/feedback";
+import { CategorizedStreamError, sanitizeErrorText } from "@shared/feedback";
 import {
   isAllowedExternalUrl,
   isValidLlmProvider,
@@ -30,27 +30,23 @@ import {
   validateCareerWorkflowPayload,
   validateCvBufferPayload,
   validateInterviewConfigPayload,
-  validateInterviewEndPayload,
-  validateInterviewStartPayload,
-  validateInterviewSubmitPayload,
+  validateLiveInterviewSessionRecordPayload,
   validateLlmRequest,
   validateOpenOriginalPayload,
+  validateOptionalDraftIdPayload,
   validateOverlaySyncPayload,
+  validatePendingCvImportPayload,
   validatePreserveOriginalPayload,
   validateRollingSummaryRequest,
   validateSessionGeneration,
+  validateSessionRecordIdPayload,
+  validateStagingIdPayload,
   validateStoredOriginalId,
   validateSttRequest,
+  validateUnsavedCvDraftPayload,
 } from "@shared/ipcValidation";
 import { extractResumeDocument } from "./documents/extractDocument";
-import {
-  finishInterviewSessionWithTransport,
-  pauseInterviewSessionInCareer,
-  recoverInterruptedInterviewSessions,
-  resumeInterviewSessionInCareer,
-  startInterviewSessionWithTransport,
-  submitInterviewAnswerWithTransport,
-} from "./interviewEngine";
+import { createInterviewIpcCoordinator } from "./interviewEngine";
 import {
   buildCompleteCareerArchive,
   commitStagedBackupRestore,
@@ -62,17 +58,31 @@ import {
   deleteOriginalDocument,
   readOriginalDocumentPreviewPayload,
   readOriginalDocumentPreviewText,
+  readStagedOriginalDocument,
   registerOriginalDocumentsUserDataDirResolver,
   resolveSafeOriginalDocumentPath,
   stageOriginalDocument,
 } from "./documents/originalDocuments";
 import {
+  clearAllCareerRecoveryInStore,
+  clearPendingCvImportInStore,
+  clearUnsavedCvDraftInStore,
+  readCareerRecoveryState,
+  registerCareerRecoveryUserDataDirResolver,
+  savePendingCvImportInStore,
+  saveUnsavedCvDraftInStore,
+} from "./careerRecoveryStore";
+import {
+  deleteLiveInterviewSessionInStore,
+  deletePracticeSessionInStore,
   getCareerProfile,
   migrateLegacySettingsIntoCareerStore,
+  recoverActiveSessionsInStore,
   registerCareerControlWindowResolver,
   registerCareerUserDataDirResolver,
   resetCareerProfile,
   saveCareerProfile,
+  upsertLiveInterviewSessionInStore,
 } from "./careerStore";
 import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
 import { safeSendToWebContents } from "./safeIpc";
@@ -169,35 +179,67 @@ const activeLlm = new Map<
 >();
 const activeSummaries = new Map<number, AbortController>();
 const activeCareerWorkflows = new Map<string, AbortController>();
-const activeInterviewRequests = new Map<string, AbortController>();
 let latestCareerRequestId = "";
 const senderSessionGeneration = new Map<number, number>();
+const knownSenders = new Map<number, WebContents>();
 const trackedSenders = new Set<number>();
 const sttCoordinator = createCloudSttCoordinator({
   getSenderGeneration: (senderId) => senderSessionGeneration.get(senderId) ?? 0,
   runTranscribe: (req, signal) => transcribeCloud(req, signal),
 });
 
-function trackSenderGeneration(sender: WebContents, generation: number): void {
-  const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
-  senderSessionGeneration.set(sender.id, Math.max(currentGen, generation));
+function ensureSenderLifecycle(sender: WebContents): void {
+  knownSenders.set(sender.id, sender);
   if (!trackedSenders.has(sender.id)) {
     trackedSenders.add(sender.id);
     sender.once("destroyed", () => {
       sttCoordinator.invalidateSender(sender.id);
+      interviewCoordinator.invalidateSender(sender.id);
       senderSessionGeneration.delete(sender.id);
+      knownSenders.delete(sender.id);
       trackedSenders.delete(sender.id);
     });
   }
 }
+
+function trackSenderGeneration(sender: WebContents, generation: number): void {
+  ensureSenderLifecycle(sender);
+  const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+  senderSessionGeneration.set(sender.id, Math.max(currentGen, generation));
+}
+
+const interviewCoordinator = createInterviewIpcCoordinator({
+  getSenderGeneration: (senderId) => senderSessionGeneration.get(senderId) ?? 0,
+  trackSenderGeneration: (senderId, generation) => {
+    const sender = knownSenders.get(senderId);
+    if (sender) {
+      trackSenderGeneration(sender, generation);
+    } else {
+      const currentGen = senderSessionGeneration.get(senderId) ?? 0;
+      senderSessionGeneration.set(senderId, Math.max(currentGen, generation));
+    }
+  },
+  getCareerProfile,
+  saveCareerProfile,
+  getSettings,
+  getModelInfo: getCachedModelInfo,
+  runTransport: (s, conv, maxTok, sig, meta) =>
+    runProviderCompletion(s, conv, maxTok, sig, 36_000, {
+      requestId: meta.requestId,
+      kind: "career",
+      idleTimeoutMs: 35_000,
+      totalTimeoutMs: meta.totalTimeoutMs,
+    }),
+});
 let benchmarkController: AbortController | null = null;
 let lastOverlayPayload: OverlaySyncPayload | null = null;
 let latestOverlayGeneration = 0;
 let ipcRegistered = false;
 
-/** Aborts all active LLM streams, summary requests, cloud STT jobs, and benchmarks cleanly (e.g., on app shutdown). */
+/** Aborts all active LLM streams, summary requests, cloud STT jobs, interview requests, and benchmarks cleanly (e.g., on app shutdown). */
 export function abortAllActiveLlmStreams(): void {
   sttCoordinator.abortAll();
+  interviewCoordinator.abortAll();
   for (const [, entry] of activeLlm.entries()) {
     entry.controller.abort();
   }
@@ -210,10 +252,6 @@ export function abortAllActiveLlmStreams(): void {
     controller.abort();
   }
   activeCareerWorkflows.clear();
-  for (const [, controller] of activeInterviewRequests.entries()) {
-    controller.abort();
-  }
-  activeInterviewRequests.clear();
   benchmarkController?.abort();
   benchmarkController = null;
 }
@@ -224,6 +262,7 @@ export function registerIpc(): void {
   registerOverlayWindowResolver(getOverlayWindow);
   registerCareerControlWindowResolver(getControlWindow);
   registerCareerUserDataDirResolver(() => app.getPath("userData"));
+  registerCareerRecoveryUserDataDirResolver(() => app.getPath("userData"));
   registerOriginalDocumentsUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
@@ -438,7 +477,7 @@ export function registerIpc(): void {
     const onDestroyed = (): void => controller.abort();
     sender.once("destroyed", onDestroyed);
     try {
-      await streamAnswer(
+      const contextStatus = await streamAnswer(
         getSettings(),
         validReq,
         (delta) => {
@@ -450,15 +489,20 @@ export function registerIpc(): void {
         isSessionValid,
       );
       if (isSessionValid()) {
-        safeSendToWebContents(sender, IPC.llmEnd, { requestId: validReq.requestId });
+        safeSendToWebContents(sender, IPC.llmEnd, {
+          requestId: validReq.requestId,
+          contextStatus,
+        });
       }
     } catch (err) {
       const message = sanitizeErrorText(err);
+      const errorCategory = err instanceof CategorizedStreamError ? err.category : undefined;
       const suppressed = controller.signal.aborted || !isSessionValid();
       if (!sender.isDestroyed()) {
         safeSendToWebContents(sender, IPC.llmEnd, {
           requestId: validReq.requestId,
           error: suppressed ? undefined : message,
+          ...(suppressed || !errorCategory ? {} : { errorCategory }),
         });
       }
     } finally {
@@ -485,6 +529,7 @@ export function registerIpc(): void {
     if (validGen === null) return;
     trackSenderGeneration(e.sender, validGen);
     sttCoordinator.invalidateSender(e.sender.id);
+    interviewCoordinator.invalidateSender(e.sender.id);
     for (const [id, entry] of activeLlm.entries()) {
       if (entry.senderId === e.sender.id) {
         entry.controller.abort();
@@ -868,14 +913,50 @@ export function registerIpc(): void {
     return { ok: true };
   });
 
+  ipcMain.handle(IPC.documentsResumeStagedImport, async (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    try {
+      const stagingId = validateStagingIdPayload(raw);
+      const staged = readStagedOriginalDocument(stagingId);
+      if (!staged) {
+        return {
+          ok: false,
+          fileName: "resume",
+          format: "unknown",
+          errorCode: "extraction-failed",
+          message:
+            "The staged file for that interrupted import is no longer available on disk. Select the file again to continue.",
+        };
+      }
+      const result = await extractResumeDocument({
+        fileName: staged.fileName,
+        buffer: staged.buffer,
+      });
+      if (result.ok) {
+        return {
+          ...result,
+          stagingId: staged.stagingId,
+          sha256: staged.sha256,
+          byteSize: staged.byteSize,
+        };
+      }
+      return result;
+    } catch (err) {
+      return {
+        ok: false,
+        fileName: "resume",
+        format: "unknown",
+        errorCode: "extraction-failed",
+        message: sanitizeErrorText(err) || "Could not resume the staged CV import.",
+      };
+    }
+  });
+
   // ---- career intelligence (control window ONLY — never exposed to overlay) ----
   // Run safe, idempotent additive migration once on startup so live interviews immediately see legacy profile records.
   try {
     migrateLegacySettingsIntoCareerStore(getSettings());
-    const recovered = recoverInterruptedInterviewSessions(getCareerProfile());
-    if (recovered.changed) {
-      saveCareerProfile(recovered.career);
-    }
+    recoverActiveSessionsInStore();
   } catch (err) {
     console.warn(
       "[career] Startup legacy settings migration skipped:",
@@ -902,7 +983,36 @@ export function registerIpc(): void {
 
   ipcMain.handle(IPC.careerReset, (e) => {
     assertTrustedSender(e, ["control"]);
+    clearAllCareerRecoveryInStore();
     return resetCareerProfile();
+  });
+
+  ipcMain.handle(IPC.careerGetRecovery, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return readCareerRecoveryState();
+  });
+
+  ipcMain.handle(IPC.careerSaveUnsavedDraft, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateUnsavedCvDraftPayload(raw);
+    return saveUnsavedCvDraftInStore(valid);
+  });
+
+  ipcMain.handle(IPC.careerClearUnsavedDraft, (e, rawDraftId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const expectedDraftId = validateOptionalDraftIdPayload(rawDraftId);
+    return clearUnsavedCvDraftInStore(expectedDraftId);
+  });
+
+  ipcMain.handle(IPC.careerSavePendingImport, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validatePendingCvImportPayload(raw);
+    return savePendingCvImportInStore(valid);
+  });
+
+  ipcMain.handle(IPC.careerClearPendingImport, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return clearPendingCvImportInStore();
   });
 
   ipcMain.handle(IPC.careerExportArchive, async (e) => {
@@ -1061,7 +1171,11 @@ export function registerIpc(): void {
     if (typeof inspectionId !== "string" || !inspectionId.trim()) {
       throw new Error("Missing backup review handle.");
     }
-    return commitStagedBackupRestore(inspectionId.trim(), (next) => saveCareerProfile(next));
+    const restored = commitStagedBackupRestore(inspectionId.trim(), (next) =>
+      saveCareerProfile(next),
+    );
+    clearAllCareerRecoveryInStore();
+    return restored;
   });
 
   ipcMain.handle(IPC.careerRunWorkflow, async (e, raw: unknown) => {
@@ -1166,154 +1280,58 @@ export function registerIpc(): void {
     return saveCareerProfile(next);
   });
 
+  ipcMain.handle(IPC.interviewDeleteSession, (e, rawId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const sessionId = validateSessionRecordIdPayload(rawId);
+    return deletePracticeSessionInStore(sessionId);
+  });
+
+  ipcMain.handle(IPC.liveInterviewUpsertSession, (e, rawRecord: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const record = validateLiveInterviewSessionRecordPayload(rawRecord);
+    return upsertLiveInterviewSessionInStore(record);
+  });
+
+  ipcMain.handle(IPC.liveInterviewDeleteSession, (e, rawId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const sessionId = validateSessionRecordIdPayload(rawId);
+    return deleteLiveInterviewSessionInStore(sessionId);
+  });
+
   ipcMain.handle(IPC.interviewStart, async (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
-    const valid = validateInterviewStartPayload(raw);
-    const prev = activeInterviewRequests.get(valid.requestId);
-    if (prev) prev.abort();
-    const controller = new AbortController();
-    activeInterviewRequests.set(valid.requestId, controller);
-    const onDestroyed = (): void => controller.abort();
-    e.sender.once("destroyed", onDestroyed);
-    try {
-      const res = await startInterviewSessionWithTransport({
-        career: getCareerProfile(),
-        settings: getSettings(),
-        configId: valid.configId,
-        inlineConfig: valid.inlineConfig as Partial<InterviewConfig> | undefined,
-        conversationId: valid.conversationId,
-        userConfirmedExternalSend: valid.userConfirmedExternalSend,
-        callerSignal: controller.signal,
-        getModelInfo: getCachedModelInfo,
-        transport: (s, conv, maxTok, sig) =>
-          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
-            requestId: valid.requestId,
-            kind: "career",
-            idleTimeoutMs: 35_000,
-            totalTimeoutMs: 62_000,
-          }),
-      });
-      if (res.ok && res.career) {
-        const saved = saveCareerProfile(res.career);
-        return { ok: true, session: res.session, career: saved };
-      }
-      return res;
-    } finally {
-      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
-      if (activeInterviewRequests.get(valid.requestId) === controller) {
-        activeInterviewRequests.delete(valid.requestId);
-      }
-    }
+    ensureSenderLifecycle(e.sender);
+    return interviewCoordinator.start(e.sender.id, raw, () => !e.sender.isDestroyed());
   });
 
   ipcMain.handle(IPC.interviewSubmitAnswer, async (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
-    const valid = validateInterviewSubmitPayload(raw);
-    const prev = activeInterviewRequests.get(valid.requestId);
-    if (prev) prev.abort();
-    const controller = new AbortController();
-    activeInterviewRequests.set(valid.requestId, controller);
-    const onDestroyed = (): void => controller.abort();
-    e.sender.once("destroyed", onDestroyed);
-    try {
-      const res = await submitInterviewAnswerWithTransport({
-        career: getCareerProfile(),
-        settings: getSettings(),
-        sessionId: valid.sessionId,
-        answerText: valid.answerText,
-        submissionKey: valid.submissionKey,
-        inputSource: valid.inputSource,
-        userConfirmedExternalSend: valid.userConfirmedExternalSend,
-        callerSignal: controller.signal,
-        getModelInfo: getCachedModelInfo,
-        transport: (s, conv, maxTok, sig) =>
-          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
-            requestId: valid.requestId,
-            kind: "career",
-            idleTimeoutMs: 35_000,
-            totalTimeoutMs: 62_000,
-          }),
-      });
-      if (res.career) {
-        const saved = saveCareerProfile(res.career);
-        return { ...res, career: saved };
-      }
-      return res;
-    } finally {
-      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
-      if (activeInterviewRequests.get(valid.requestId) === controller) {
-        activeInterviewRequests.delete(valid.requestId);
-      }
-    }
+    ensureSenderLifecycle(e.sender);
+    return interviewCoordinator.submitAnswer(e.sender.id, raw, () => !e.sender.isDestroyed());
   });
 
-  ipcMain.handle(IPC.interviewPause, (e, rawSessionId: unknown) => {
+  ipcMain.handle(IPC.interviewPause, (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
-    if (typeof rawSessionId !== "string" || !rawSessionId.trim()) {
-      throw new Error("Invalid interview session ID.");
-    }
-    const paused = pauseInterviewSessionInCareer(getCareerProfile(), rawSessionId.trim(), "paused");
-    if (!paused) return { ok: false };
-    const saved = saveCareerProfile(paused.career);
-    return { ok: true, session: paused.session, career: saved };
+    ensureSenderLifecycle(e.sender);
+    return interviewCoordinator.pause(e.sender.id, raw);
   });
 
-  ipcMain.handle(IPC.interviewResume, (e, rawSessionId: unknown) => {
+  ipcMain.handle(IPC.interviewResume, (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
-    if (typeof rawSessionId !== "string" || !rawSessionId.trim()) {
-      throw new Error("Invalid interview session ID.");
-    }
-    const resumed = resumeInterviewSessionInCareer(getCareerProfile(), rawSessionId.trim());
-    if (!resumed) return { ok: false };
-    const saved = saveCareerProfile(resumed.career);
-    return { ok: true, session: resumed.session, career: saved };
+    ensureSenderLifecycle(e.sender);
+    return interviewCoordinator.resume(e.sender.id, raw);
   });
 
   ipcMain.handle(IPC.interviewEnd, async (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
-    const valid = validateInterviewEndPayload(raw);
-    const prev = activeInterviewRequests.get(valid.requestId);
-    if (prev) prev.abort();
-    const controller = new AbortController();
-    activeInterviewRequests.set(valid.requestId, controller);
-    const onDestroyed = (): void => controller.abort();
-    e.sender.once("destroyed", onDestroyed);
-    try {
-      const res = await finishInterviewSessionWithTransport({
-        career: getCareerProfile(),
-        settings: getSettings(),
-        sessionId: valid.sessionId,
-        callerSignal: controller.signal,
-        getModelInfo: getCachedModelInfo,
-        transport: (s, conv, maxTok, sig) =>
-          runProviderCompletion(s, conv, maxTok, sig, 36_000, {
-            requestId: valid.requestId,
-            kind: "career",
-            idleTimeoutMs: 35_000,
-            totalTimeoutMs: 35_000,
-          }),
-      });
-      if (res.ok && res.career) {
-        const saved = saveCareerProfile(res.career);
-        return { ok: true, session: res.session, career: saved };
-      }
-      return res;
-    } finally {
-      if (!e.sender.isDestroyed()) e.sender.removeListener("destroyed", onDestroyed);
-      if (activeInterviewRequests.get(valid.requestId) === controller) {
-        activeInterviewRequests.delete(valid.requestId);
-      }
-    }
+    ensureSenderLifecycle(e.sender);
+    return interviewCoordinator.end(e.sender.id, raw, () => !e.sender.isDestroyed());
   });
 
   ipcMain.on(IPC.interviewCancel, (e, rawRequestId: unknown) => {
     if (!isTrustedSender(e, ["control"])) return;
     if (typeof rawRequestId !== "string" || !rawRequestId.trim()) return;
-    const ctrl = activeInterviewRequests.get(rawRequestId.trim());
-    if (ctrl) {
-      ctrl.abort();
-      activeInterviewRequests.delete(rawRequestId.trim());
-    }
+    interviewCoordinator.cancel(e.sender.id, rawRequestId.trim());
   });
 
   ipcMain.handle(IPC.careerExportFile, async (e, raw: unknown) => {
@@ -1335,9 +1353,10 @@ export function registerIpc(): void {
         return { cancelled: true };
       }
 
+      let pdfWindow: BrowserWindow | null = null;
       try {
         // Create a hidden window to render the content for PDF generation
-        const pdfWindow = new BrowserWindow({
+        pdfWindow = new BrowserWindow({
           show: false,
           webPreferences: {
             nodeIntegration: false,
@@ -1395,21 +1414,30 @@ export function registerIpc(): void {
         await pdfWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullHtml)}`);
         await new Promise((resolve) => setTimeout(resolve, 120));
 
+        // Electron `printToPDF` expects margins in inches; CSS `@page { margin: 18mm; size: A4; }`
+        // defines the print margins when `preferCSSPageSize: true` is enabled.
         const pdfBuffer = await pdfWindow.webContents.printToPDF({
           pageSize: "A4",
-          margins: { top: 20, bottom: 20, left: 20, right: 20 },
+          margins: { top: 0, bottom: 0, left: 0, right: 0 },
           printBackground: true,
           preferCSSPageSize: true,
         });
 
-        pdfWindow.destroy();
         writeFileSync(chosen.filePath, pdfBuffer);
         return { cancelled: false, fileName: basename(chosen.filePath) };
       } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
         return {
           cancelled: false,
-          error: sanitizeErrorText(err) || "Could not export PDF.",
+          error:
+            code === "EACCES" || code === "EROFS" || code === "EPERM"
+              ? "Cannot write the PDF to that folder because the location is read-only. Choose a writable folder."
+              : "Could not generate or save the PDF file. Try another destination folder or export as HTML/Markdown.",
         };
+      } finally {
+        if (pdfWindow && !pdfWindow.isDestroyed()) {
+          pdfWindow.destroy();
+        }
       }
     }
 

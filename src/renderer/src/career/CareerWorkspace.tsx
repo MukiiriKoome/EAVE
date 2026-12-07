@@ -8,10 +8,18 @@ import {
   restoreResumeVersion,
   updateResumeVersionWithHistory,
   type CareerProfileUnion,
+  type LiveInterviewSessionRecord,
   type MasterCVDraft,
   type MasterProfile,
   type MasterSourceDocument,
 } from "@shared/career";
+import {
+  applyCvDeletion,
+  duplicateCvDraft,
+  inspectCvDeletionImpact,
+  renameCvDraft,
+  type CvDeletionImpactReport,
+} from "@shared/careerLifecycle";
 import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "@shared/cvMarkdown";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
@@ -22,12 +30,14 @@ import {
   Archive,
   Check,
   ChevronDown,
+  Copy,
   Download,
   Edit,
   ExternalLink,
   Eye,
   FileText,
   ICON_STROKE,
+  MoreHorizontal,
   Plus,
   Printer,
   RefreshCw,
@@ -38,7 +48,15 @@ import {
   Trash2,
   Upload,
 } from "../components/icons";
-import { Button, Dialog, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
+import { Button, Card, Dialog, Input, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
+import {
+  clearUnsavedCvDraft,
+  flushUnsavedCvDraft,
+  readDurableCareerRecovery,
+  readSelectedCvVersionId,
+  writeSelectedCvVersionId,
+  writeUnsavedCvDraft,
+} from "./unsavedCvDraft";
 import { CareerMemoryPanel } from "./CareerMemoryPanel";
 import { InterviewPrepWorkspace } from "./InterviewPrepWorkspace";
 import { CVRenderer, CvDocumentBody, getMasterProfile } from "./CVRenderer";
@@ -83,12 +101,16 @@ const CAREER_TABS: Array<{ id: CareerSection; label: string }> = [
 export interface CareerNavigationTarget {
   section?: CareerSection;
   openImportSeq?: number;
+  resumeImportStagingId?: string;
+  resumeImportMode?: "local" | "ai";
+  draftId?: string;
 }
 
 interface Props {
   initialNavigation?: CareerNavigationTarget;
   onOpenAiSettings: () => void;
   onBackToSession: () => void;
+  onContinueLiveSession?: (record: LiveInterviewSessionRecord) => void;
   onLoadIntoSessionContext: (
     focus: string,
     instructions: string,
@@ -101,6 +123,7 @@ export function CareerWorkspace({
   initialNavigation,
   onOpenAiSettings,
   onBackToSession,
+  onContinueLiveSession,
   onLoadIntoSessionContext,
   onResetCareer,
 }: Props): JSX.Element {
@@ -110,9 +133,23 @@ export function CareerWorkspace({
   const [career, setCareer] = useState<CareerProfileUnion | null>(null);
   const [section, setSection] = useState<CareerSection>(initialNavigation?.section ?? "cv");
   const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const savingRef = useRef(false);
 
-  // CV Studio state: explicit separation of selection, hover preview, editing, and AI proposal
-  const [selectedTarget, setSelectedTarget] = useState<StudioDocumentTarget>({ kind: "master" });
+  // CV Studio state: explicit separation of selection (persisted), hover preview, editing, and AI proposal
+  const [selectedTarget, setSelectedTarget] = useState<StudioDocumentTarget>(() => {
+    const navDraftId = initialNavigation?.draftId;
+    if (navDraftId) {
+      return navDraftId === "master"
+        ? { kind: "master" }
+        : { kind: "tailored", versionId: navDraftId };
+    }
+    const savedId = readSelectedCvVersionId();
+    if (savedId && savedId !== "master") {
+      return { kind: "tailored", versionId: savedId };
+    }
+    return { kind: "master" };
+  });
   const [hoveredTarget, setHoveredTarget] = useState<StudioDocumentTarget | null>(null);
   const [pendingSwitchTarget, setPendingSwitchTarget] = useState<StudioDocumentTarget | null>(null);
   const [studioMode, setStudioMode] = useState<"preview" | "markdown">("preview");
@@ -122,6 +159,7 @@ export function CareerWorkspace({
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [showProvenance, setShowProvenance] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [explicitPrepCvId, setExplicitPrepCvId] = useState<string | undefined>(undefined);
 
   // Embedded original document preview cache (revoked on eviction/unmount, never re-parses PDFs on hover)
   const originalPreviewCacheRef = useRef<Map<string, CachedOriginalPreview>>(new Map());
@@ -133,11 +171,14 @@ export function CareerWorkspace({
   const [proposedRefinement, setProposedRefinement] = useState<CvRefinementProposal | null>(null);
   const [proposalViewMode, setProposalViewMode] = useState<"preview" | "diff">("preview");
 
-  // Backward-compatible string helper for existing downstream components (e.g. Interview Prep)
+  // Backward-compatible string helper for existing downstream components
   const selectedVersionId =
     selectedTarget.kind === "tailored" ? selectedTarget.versionId : "master";
   const setSelectedVersionId = useCallback((id: string): void => {
-    setSelectedTarget(id === "master" ? { kind: "master" } : { kind: "tailored", versionId: id });
+    const nextTarget: StudioDocumentTarget =
+      id === "master" ? { kind: "master" } : { kind: "tailored", versionId: id };
+    setSelectedTarget(nextTarget);
+    writeSelectedCvVersionId(id);
   }, []);
 
   // Modals / Popovers
@@ -145,15 +186,56 @@ export function CareerWorkspace({
   const [importModalOpen, setImportModalOpen] = useState(
     Boolean(initialNavigation?.openImportSeq),
   );
+  const [resumeImport, setResumeImport] = useState<{
+    stagingId?: string;
+    mode?: "local" | "ai";
+  }>(() => ({
+    stagingId: initialNavigation?.resumeImportStagingId,
+    mode: initialNavigation?.resumeImportMode,
+  }));
   const [createVersionOpen, setCreateVersionOpen] = useState(false);
   const [improveAIOpen, setImproveAIOpen] = useState(false);
   const [syncMasterOpen, setSyncMasterOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const [selectedHistoryIdx, setSelectedHistoryIdx] = useState(0);
+  const [historyViewMode, setHistoryViewMode] = useState<"preview" | "diff">("preview");
+
+  const liveInterviewSnapshot = useStore((s) => s.liveInterviewSnapshot);
+  const [renameTargetDraft, setRenameTargetDraft] = useState<MasterCVDraft | null>(null);
+  const [renameDraftValue, setRenameDraftValue] = useState("");
+  const [deleteCvModal, setDeleteCvModal] = useState<{
+    draft: MasterCVDraft;
+    impact: CvDeletionImpactReport;
+  } | null>(null);
+  const [purgeSnapshotsOnDelete, setPurgeSnapshotsOnDelete] = useState(true);
+  const [removeOrigModal, setRemoveOrigModal] = useState<{
+    doc: MasterSourceDocument;
+    impact: CvDeletionImpactReport;
+  } | null>(null);
+  const [recoverableLocalDraft, setRecoverableLocalDraft] = useState<{
+    draftId: string;
+    draftName: string;
+    contentMarkdown: string;
+    savedAt: number;
+  } | null>(null);
+  const [showRecoveredDraftDiff, setShowRecoveredDraftDiff] = useState(false);
+  const dirtyDraftRef = useRef<{
+    draftId: string;
+    draftName: string;
+    contentMarkdown: string;
+    baseUpdatedAt: number;
+    savedAt: number;
+  } | null>(null);
 
   const lastHandledImportSeqRef = useRef<number>(initialNavigation?.openImportSeq ?? 0);
   useEffect(() => {
     if (initialNavigation?.section) {
       setSection(initialNavigation.section);
+    }
+    if (initialNavigation?.draftId) {
+      setSelectedVersionId(initialNavigation.draftId);
     }
     if (
       initialNavigation?.openImportSeq &&
@@ -161,9 +243,13 @@ export function CareerWorkspace({
     ) {
       lastHandledImportSeqRef.current = initialNavigation.openImportSeq;
       setSection("cv");
+      setResumeImport({
+        stagingId: initialNavigation.resumeImportStagingId,
+        mode: initialNavigation.resumeImportMode,
+      });
       setImportModalOpen(true);
     }
-  }, [initialNavigation]);
+  }, [initialNavigation, setSelectedVersionId]);
 
   // Shared workflow runner state
   const [running, setRunning] = useState(false);
@@ -192,20 +278,30 @@ export function CareerWorkspace({
   }, []);
 
   const saveCareer = useCallback(
-    async (next: CareerProfileUnion, toastMsg?: string): Promise<void> => {
+    async (next: CareerProfileUnion, toastMsg?: string): Promise<boolean> => {
+      if (savingRef.current) {
+        return false;
+      }
+      savingRef.current = true;
       setSaving(true);
+      setSaveFailed(false);
       try {
         const persisted = await window.keet.career.save(next);
         setCareer(persisted);
+        setSaveFailed(false);
         if (toastMsg) {
           feedback.toast(toastMsg, { tone: "success", dedupeKey: `career:${toastMsg}` });
         }
+        return true;
       } catch (err) {
+        setSaveFailed(true);
         feedback.toast(
-          err instanceof Error ? err.message : "Could not save career records locally.",
+          err instanceof Error ? err.message : "Could not save changes locally. Your edits are preserved here.",
           { tone: "error" },
         );
+        return false;
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },
@@ -216,6 +312,7 @@ export function CareerWorkspace({
     (restored: CareerProfileUnion, toastMsg?: string): void => {
       setCareer(restored);
       setMarkdownDirty(false);
+      setSaveFailed(false);
       setSelectedVersionId("master");
       if (toastMsg) {
         feedback.toast(toastMsg, { tone: "success", dedupeKey: "career:backup-restored" });
@@ -284,7 +381,12 @@ export function CareerWorkspace({
     void saveCareer({
       ...career,
       contextSettings: { ...career.contextSettings, allowExternalAiProcessing: true },
-    } as CareerProfileUnion).then(() => executeWorkflow({ ...pending, userConfirmedExternalSend: true }));
+    } as CareerProfileUnion).then((ok) => {
+      if (ok) {
+        return executeWorkflow({ ...pending, userConfirmedExternalSend: true });
+      }
+      return null;
+    });
   }, [career, saveCareer, executeWorkflow]);
 
   const masterProfile = useMemo(() => (career ? getMasterProfile(career) : null), [career]);
@@ -331,6 +433,16 @@ export function CareerWorkspace({
         : null,
     [selectedTarget, tailoredDrafts],
   );
+
+  // If persisted selected CV ID no longer exists in non-archived CVs, fall back cleanly to Master CV
+  useEffect(() => {
+    if (!career || selectedTarget.kind !== "tailored") return;
+    const exists = tailoredDrafts.some((v) => v.id === selectedTarget.versionId);
+    if (!exists) {
+      setSelectedTarget({ kind: "master" });
+      writeSelectedCvVersionId("master");
+    }
+  }, [career, selectedTarget, tailoredDrafts]);
 
   const previewTarget = hoveredTarget ?? selectedTarget;
   const isHoverPreviewing =
@@ -379,6 +491,108 @@ export function CareerWorkspace({
       setMarkdownDraft(activeCvMarkdown);
     }
   }, [activeCvMarkdown, markdownDirty, selectedTarget.kind]);
+
+  // Recoverable durable draft persistence + accidental close/reload guard
+  useEffect(() => {
+    if (!markdownDirty || selectedTarget.kind === "original") {
+      dirtyDraftRef.current = null;
+      return;
+    }
+    const targetDraft = currentTailoredDraft ?? masterDraft;
+    const draftId = targetDraft?.id ?? "master";
+    const draftName = targetDraft?.name ?? "Master CV";
+    const baseUpdatedAt = targetDraft?.updatedAt ?? career?.updatedAt ?? 0;
+    const snapshot = {
+      draftId,
+      draftName,
+      contentMarkdown: markdownDraft,
+      baseUpdatedAt,
+      savedAt: Date.now(),
+    };
+    dirtyDraftRef.current = snapshot;
+    const timer = window.setTimeout(() => {
+      void flushUnsavedCvDraft(snapshot);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    markdownDirty,
+    markdownDraft,
+    selectedTarget.kind,
+    currentTailoredDraft,
+    masterDraft,
+    career?.updatedAt,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (dirtyDraftRef.current) {
+        writeUnsavedCvDraft(dirtyDraftRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!markdownDirty || selectedTarget.kind === "original") return;
+    const handler = (e: BeforeUnloadEvent): void => {
+      if (dirtyDraftRef.current) {
+        writeUnsavedCvDraft(dirtyDraftRef.current);
+      }
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [markdownDirty, selectedTarget.kind]);
+
+  useEffect(() => {
+    let active = true;
+    if (!career || selectedTarget.kind === "original" || markdownDirty) {
+      setRecoverableLocalDraft(null);
+      setShowRecoveredDraftDiff(false);
+      return;
+    }
+    const currentId = currentTailoredDraft?.id ?? masterDraft?.id ?? "master";
+    const currentUpdated = currentTailoredDraft?.updatedAt ?? masterDraft?.updatedAt ?? career.updatedAt;
+    void readDurableCareerRecovery().then((rec) => {
+      if (!active) return;
+      const stored = rec.unsavedCvDraft;
+      if (!stored) {
+        setRecoverableLocalDraft(null);
+        setShowRecoveredDraftDiff(false);
+        return;
+      }
+      const matchesCurrent =
+        stored.draftId === currentId ||
+        (stored.draftId === "master" && isViewingMaster);
+      if (
+        matchesCurrent &&
+        stored.savedAt >= currentUpdated &&
+        stored.contentMarkdown.trim() &&
+        stored.contentMarkdown !== activeCvMarkdown
+      ) {
+        setRecoverableLocalDraft({
+          draftId: stored.draftId,
+          draftName: stored.draftName,
+          contentMarkdown: stored.contentMarkdown,
+          savedAt: stored.savedAt,
+        });
+      } else {
+        setRecoverableLocalDraft(null);
+        setShowRecoveredDraftDiff(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    career,
+    selectedTarget.kind,
+    markdownDirty,
+    currentTailoredDraft,
+    masterDraft,
+    isViewingMaster,
+    activeCvMarkdown,
+  ]);
 
   // Clean up object URLs and hover timers on unmount
   useEffect(() => {
@@ -475,7 +689,11 @@ export function CareerWorkspace({
       clearHoverPreview();
       setPendingSwitchTarget(null);
       setSelectedTarget(target);
-      if (target.kind === "original") {
+      if (target.kind === "master") {
+        writeSelectedCvVersionId("master");
+      } else if (target.kind === "tailored") {
+        writeSelectedCvVersionId(target.versionId);
+      } else {
         setStudioMode("preview");
       }
       setMarkdownDirty(false);
@@ -554,31 +772,34 @@ export function CareerWorkspace({
   );
 
   // Save inline Markdown edits (for Master CV: parse + merge preserving provenance; for Tailored: independent draft)
-  const handleSaveMarkdown = useCallback(async (): Promise<void> => {
-    if (!career || !isMasterProfile(career)) return;
+  const handleSaveMarkdown = useCallback(async (): Promise<boolean> => {
+    if (!career || !isMasterProfile(career)) return false;
     const now = Date.now();
     if (isViewingMaster) {
       const parsed = parseCvMarkdown(markdownDraft);
       const merged = mergeParsedCvIntoMasterProfile(career, parsed, { now });
-      setParseWarnings(merged.warnings);
       const existingMaster = merged.profile.cvDrafts.find(
         (v) => v.kind === "master" && v.status !== "archived",
       );
       const nextMasterDraft: MasterCVDraft = existingMaster
-        ? updateResumeVersionWithHistory(existingMaster, markdownDraft, "Edited Master CV Markdown")
+        ? {
+            ...updateResumeVersionWithHistory(existingMaster, markdownDraft, "Edited Master CV Markdown"),
+            reviewStatus: "reviewed",
+          }
         : createResumeVersion(
             {
               name: "Master CV",
               kind: "master",
               targetRole: merged.profile.identity.headline || merged.profile.targetRoles[0] || "General",
               status: "ready",
+              reviewStatus: "reviewed",
               contentMarkdown: markdownDraft,
               note: "Created Master CV Markdown",
             },
             now,
           );
       const remaining = merged.profile.cvDrafts.filter((v) => v.id !== nextMasterDraft.id);
-      await saveCareer(
+      const ok = await saveCareer(
         {
           ...merged.profile,
           cvDrafts: [nextMasterDraft, ...remaining],
@@ -587,25 +808,41 @@ export function CareerWorkspace({
           ? "Saved Master CV Markdown (structured records kept intact)"
           : "Saved Master CV & updated structured records",
       );
+      if (!ok) return false;
+      setParseWarnings(merged.warnings);
+      dirtyDraftRef.current = null;
+      clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
+      setShowRecoveredDraftDiff(false);
       setMarkdownDirty(false);
-      return;
+      return true;
     }
 
     if (currentTailoredDraft) {
-      const updatedTailored = updateResumeVersionWithHistory(
-        currentTailoredDraft,
-        markdownDraft,
-        "Edited tailored version Markdown",
-      );
+      const updatedTailored: MasterCVDraft = {
+        ...updateResumeVersionWithHistory(
+          currentTailoredDraft,
+          markdownDraft,
+          "Edited tailored version Markdown",
+        ),
+        reviewStatus: "reviewed",
+      };
       const drafts = career.cvDrafts.map((v) =>
         v.id === updatedTailored.id ? updatedTailored : v,
       );
-      await saveCareer(
+      const ok = await saveCareer(
         { ...career, cvDrafts: drafts },
         `Saved "${updatedTailored.name}"`,
       );
+      if (!ok) return false;
+      dirtyDraftRef.current = null;
+      clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
+      setShowRecoveredDraftDiff(false);
       setMarkdownDirty(false);
+      return true;
     }
+    return false;
   }, [career, isViewingMaster, markdownDraft, currentTailoredDraft, saveCareer]);
 
   // Save from structured EditCVPanel (preserves unapproved ai-suggested entries intact!)
@@ -625,24 +862,29 @@ export function CareerWorkspace({
         | "languages"
         | "verifiedMetrics"
       >,
-    ) => {
-      if (!career || !isMasterProfile(career)) return;
+    ): Promise<boolean> => {
+      if (!career || !isMasterProfile(career)) return false;
+      let ok = false;
       if (updatedDraft === "master" || updatedDraft.kind === "master") {
         const existingMaster = career.cvDrafts.find(
           (v) => v.kind === "master" && v.status !== "archived",
         );
         const nextMasterDraft: MasterCVDraft = existingMaster
-          ? updateResumeVersionWithHistory(existingMaster, markdown, "Updated in section editor")
+          ? {
+              ...updateResumeVersionWithHistory(existingMaster, markdown, "Updated in section editor"),
+              reviewStatus: "reviewed",
+            }
           : updatedDraft === "master"
             ? createResumeVersion({
                 name: "Master CV",
                 kind: "master",
                 targetRole: masterFields?.identity.headline || career.identity.headline || "General",
                 status: "ready",
+                reviewStatus: "reviewed",
                 contentMarkdown: markdown,
                 note: "Created in section editor",
               })
-            : updatedDraft;
+            : { ...updatedDraft, reviewStatus: "reviewed" };
 
         const keepAiSuggested = <T extends { provenance: { verification: string } }>(
           edited: T[],
@@ -667,7 +909,7 @@ export function CareerWorkspace({
           : {};
 
         const otherDrafts = career.cvDrafts.filter((v) => v.id !== nextMasterDraft.id);
-        await saveCareer(
+        ok = await saveCareer(
           {
             ...career,
             ...mergedMasterFields,
@@ -678,26 +920,36 @@ export function CareerWorkspace({
       } else {
         const drafts = career.cvDrafts.some((v) => v.id === updatedDraft.id)
           ? career.cvDrafts.map((v) =>
-              v.id === updatedDraft.id ? { ...updatedDraft, contentMarkdown: markdown } : v,
+              v.id === updatedDraft.id
+                ? { ...updatedDraft, contentMarkdown: markdown, reviewStatus: "reviewed" as const }
+                : v,
             )
-          : [updatedDraft, ...career.cvDrafts];
-        setSelectedVersionId(updatedDraft.id);
-        await saveCareer({ ...career, cvDrafts: drafts }, `Saved "${updatedDraft.name}"`);
+          : [{ ...updatedDraft, reviewStatus: "reviewed" as const }, ...career.cvDrafts];
+        ok = await saveCareer({ ...career, cvDrafts: drafts }, `Saved "${updatedDraft.name}"`);
+        if (ok) {
+          setSelectedVersionId(updatedDraft.id);
+        }
       }
+      if (!ok) return false;
+      clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
       setMarkdownDirty(false);
       setEditCVOpen(false);
+      return true;
     },
     [career, saveCareer, setSelectedVersionId],
   );
 
   const handleCreateVersionSave = useCallback(
-    async (next: CareerProfileUnion, toastMsg?: string) => {
-      await saveCareer(next, toastMsg);
+    async (next: CareerProfileUnion, toastMsg?: string): Promise<boolean> => {
+      const ok = await saveCareer(next, toastMsg);
+      if (!ok) return false;
       if (isMasterProfile(next) && next.cvDrafts.length > 0) {
         const newestTailored = next.cvDrafts.find((v) => v.kind !== "master" && v.status !== "archived");
         if (newestTailored) setSelectedVersionId(newestTailored.id);
       }
       setCreateVersionOpen(false);
+      return true;
     },
     [saveCareer, setSelectedVersionId],
   );
@@ -707,10 +959,10 @@ export function CareerWorkspace({
       if (!career || !isMasterProfile(career)) return;
       const archived = archiveResumeVersion(draft);
       const nextDrafts = career.cvDrafts.map((d) => (d.id === draft.id ? archived : d));
-      if (selectedVersionId === draft.id) {
+      const ok = await saveCareer({ ...career, cvDrafts: nextDrafts }, `Archived "${draft.name}"`);
+      if (ok && selectedVersionId === draft.id) {
         setSelectedVersionId("master");
       }
-      await saveCareer({ ...career, cvDrafts: nextDrafts }, `Archived "${draft.name}"`);
     },
     [career, selectedVersionId, saveCareer, setSelectedVersionId],
   );
@@ -720,8 +972,10 @@ export function CareerWorkspace({
       if (!career || !isMasterProfile(career)) return;
       const restored = restoreResumeVersion(draft);
       const nextDrafts = career.cvDrafts.map((d) => (d.id === draft.id ? restored : d));
-      setSelectedVersionId(restored.id);
-      await saveCareer({ ...career, cvDrafts: nextDrafts }, `Restored "${draft.name}"`);
+      const ok = await saveCareer({ ...career, cvDrafts: nextDrafts }, `Restored "${draft.name}"`);
+      if (ok) {
+        setSelectedVersionId(restored.id);
+      }
     },
     [career, saveCareer, setSelectedVersionId],
   );
@@ -738,9 +992,28 @@ export function CareerWorkspace({
     }
   }, []);
 
+  const requestRemoveOriginalDocument = useCallback(
+    (doc: MasterSourceDocument) => {
+      if (!career) return;
+      const impact = inspectCvDeletionImpact(
+        career,
+        { kind: "original-doc", docId: doc.id },
+        liveInterviewSnapshot,
+      );
+      setRemoveOrigModal({ doc, impact });
+    },
+    [career, liveInterviewSnapshot],
+  );
+
   const handleRemoveOriginalDocument = useCallback(
     async (doc: MasterSourceDocument) => {
       if (!career) return;
+      const nextDocs = career.sourceDocuments.filter((d) => d.id !== doc.id);
+      const ok = await saveCareer(
+        { ...career, sourceDocuments: nextDocs } as CareerProfileUnion,
+        `Removed "${doc.fileName}"`,
+      );
+      if (!ok) return;
       if (doc.storedFileId) {
         try {
           await window.keet.documents.deleteOriginal(doc.storedFileId);
@@ -756,14 +1029,134 @@ export function CareerWorkspace({
       originalPreviewCacheRef.current.delete(cacheKey);
       if (selectedTarget.kind === "original" && selectedTarget.docId === doc.id) {
         setSelectedTarget({ kind: "master" });
+        writeSelectedCvVersionId("master");
       }
-      const nextDocs = career.sourceDocuments.filter((d) => d.id !== doc.id);
-      await saveCareer(
-        { ...career, sourceDocuments: nextDocs } as CareerProfileUnion,
-        `Removed "${doc.fileName}"`,
-      );
+      setRemoveOrigModal(null);
     },
     [career, selectedTarget, saveCareer],
+  );
+
+  const handleDuplicateDraft = useCallback(
+    async (draft: MasterCVDraft) => {
+      if (!career || !isMasterProfile(career)) return;
+      const { career: nextCareer, created } = duplicateCvDraft(career, draft.id);
+      const ok = await saveCareer(nextCareer, `Duplicated "${draft.name}"`);
+      if (ok) {
+        setSelectedVersionId(created.id);
+      }
+    },
+    [career, saveCareer, setSelectedVersionId],
+  );
+
+  const openRenameDialog = useCallback((draft: MasterCVDraft) => {
+    setRenameTargetDraft(draft);
+    setRenameDraftValue(draft.name);
+  }, []);
+
+  const handleConfirmRename = useCallback(async () => {
+    if (!career || !isMasterProfile(career) || !renameTargetDraft) return;
+    const trimmed = renameDraftValue.trim();
+    if (!trimmed) return;
+    const next = renameCvDraft(career, renameTargetDraft.id, trimmed);
+    const ok = await saveCareer(next, `Renamed CV to "${trimmed}"`);
+    if (ok) {
+      setRenameTargetDraft(null);
+    }
+  }, [career, renameTargetDraft, renameDraftValue, saveCareer]);
+
+  const openDeleteCvDialog = useCallback(
+    (draft: MasterCVDraft) => {
+      if (!career) return;
+      const impact = inspectCvDeletionImpact(
+        career,
+        { kind: "cv-draft", draftId: draft.id },
+        liveInterviewSnapshot,
+      );
+      setPurgeSnapshotsOnDelete(true);
+      setDeleteCvModal({ draft, impact });
+    },
+    [career, liveInterviewSnapshot],
+  );
+
+  const handleConfirmDeleteCv = useCallback(async () => {
+    if (!career || !isMasterProfile(career) || !deleteCvModal) return;
+    const { draft, impact } = deleteCvModal;
+    if (!impact.canDeleteSafely) return;
+    const next = applyCvDeletion(career, draft.id, {
+      purgeHistoricalCvSnapshots: purgeSnapshotsOnDelete,
+    });
+    const ok = await saveCareer(next, `Deleted "${draft.name}"`);
+    if (!ok) return;
+    if (selectedTarget.kind === "tailored" && selectedTarget.versionId === draft.id) {
+      setSelectedVersionId("master");
+    }
+    if (
+      (selectedTarget.kind === "master" && draft.kind === "master") ||
+      (currentTailoredDraft?.id === draft.id)
+    ) {
+      clearUnsavedCvDraft();
+      setMarkdownDirty(false);
+    }
+    setDeleteCvModal(null);
+  }, [
+    career,
+    deleteCvModal,
+    purgeSnapshotsOnDelete,
+    selectedTarget,
+    currentTailoredDraft,
+    setSelectedVersionId,
+    saveCareer,
+  ]);
+
+  const handleMarkDraftReviewed = useCallback(
+    async (draft: MasterCVDraft) => {
+      if (!career || !isMasterProfile(career)) return;
+      const nextDrafts = career.cvDrafts.map((d) =>
+        d.id === draft.id ? { ...d, reviewStatus: "reviewed" as const, updatedAt: Date.now() } : d,
+      );
+      await saveCareer({ ...career, cvDrafts: nextDrafts }, `Marked "${draft.name}" as reviewed`);
+    },
+    [career, saveCareer],
+  );
+
+  const handleRestoreHistorySnapshot = useCallback(
+    async (draft: MasterCVDraft, contentMarkdown: string, savedAt: number) => {
+      if (!career || !isMasterProfile(career)) return;
+      const now = Date.now();
+      const note = `Restored earlier version from ${formatShortDate(savedAt)}`;
+      if (draft.kind === "master") {
+        const parsed = parseCvMarkdown(contentMarkdown);
+        const merged = mergeParsedCvIntoMasterProfile(career, parsed, { now });
+        const nextMaster: MasterCVDraft = {
+          ...updateResumeVersionWithHistory(draft, contentMarkdown, note),
+          reviewStatus: "reviewed",
+        };
+        const remaining = merged.profile.cvDrafts.filter((v) => v.id !== nextMaster.id);
+        const ok = await saveCareer(
+          { ...merged.profile, cvDrafts: [nextMaster, ...remaining] },
+          "Restored earlier Master CV version (previous copy kept in history)",
+        );
+        if (!ok) return;
+      } else {
+        const updatedDraft: MasterCVDraft = {
+          ...updateResumeVersionWithHistory(draft, contentMarkdown, note),
+          reviewStatus: "reviewed",
+        };
+        const ok = await saveCareer(
+          {
+            ...career,
+            cvDrafts: career.cvDrafts.map((v) => (v.id === updatedDraft.id ? updatedDraft : v)),
+          },
+          `Restored earlier version of "${draft.name}"`,
+        );
+        if (!ok) return;
+      }
+      clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
+      setMarkdownDirty(false);
+      setVersionHistoryOpen(false);
+    },
+    [career, saveCareer],
   );
 
   const handleApplyStagedProposalToSelected = useCallback(async () => {
@@ -791,10 +1184,13 @@ export function CareerWorkspace({
             now,
           );
       const remaining = career.cvDrafts.filter((v) => v.id !== nextMaster.id);
-      await saveCareer(
+      const ok = await saveCareer(
         { ...career, cvDrafts: [nextMaster, ...remaining] },
         "Applied AI refinements to Master CV",
       );
+      if (!ok) return;
+      clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
       setMarkdownDirty(false);
       setProposedRefinement(null);
       return;
@@ -807,10 +1203,13 @@ export function CareerWorkspace({
       proposedRefinement.proposedMarkdown,
       `Applied ${proposedRefinement.workflowLabel}`,
     );
-    await saveCareer(
+    const ok = await saveCareer(
       { ...career, cvDrafts: career.cvDrafts.map((v) => (v.id === updated.id ? updated : v)) },
       `Applied AI refinements to "${updated.name}"`,
     );
+    if (!ok) return;
+    clearUnsavedCvDraft();
+    setRecoverableLocalDraft(null);
     setMarkdownDirty(false);
     setProposedRefinement(null);
   }, [proposedRefinement, career, saveCareer]);
@@ -832,19 +1231,23 @@ export function CareerWorkspace({
         sourceVersionUpdatedAt: masterDraft?.updatedAt ?? career.updatedAt,
         jobDescription: proposedRefinement.jobDescriptionText,
         status: "draft",
+        reviewStatus: "unreviewed",
         contentMarkdown: proposedRefinement.proposedMarkdown,
         note: `Refined from ${proposedRefinement.targetVersionName} (${proposedRefinement.workflowLabel})`,
       },
       now,
     );
-    await saveCareer(
+    const ok = await saveCareer(
       { ...career, cvDrafts: [created, ...career.cvDrafts] },
       `Saved refined CV as "${created.name}"`,
     );
-    setSelectedTarget({ kind: "tailored", versionId: created.id });
+    if (!ok) return;
+    setSelectedVersionId(created.id);
+    clearUnsavedCvDraft();
+    setRecoverableLocalDraft(null);
     setMarkdownDirty(false);
     setProposedRefinement(null);
-  }, [proposedRefinement, career, masterDraft, saveCareer]);
+  }, [proposedRefinement, career, masterDraft, saveCareer, setSelectedVersionId]);
 
   const handleExportFormat = useCallback(
     async (format: "pdf" | "md" | "html") => {
@@ -978,14 +1381,17 @@ export function CareerWorkspace({
               id={`career-tab-${tab.id}`}
               variant="ghost"
               size="sm"
-              className={`h-[36px] px-2.5 border-b-2 border-transparent rounded-t-[var(--radius-sm)] transition-all duration-150 ${
+              className={`h-[34px] px-3 rounded-[var(--radius-sm)] border transition-colors duration-150 ${
                 section === tab.id
-                  ? "text-[var(--color-text-primary)] font-medium border-[var(--color-accent)] bg-[var(--color-bg-surface)] shadow-sm"
-                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]"
+                  ? "text-[var(--color-text-primary)] font-medium border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] shadow-sm"
+                  : "border-transparent text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]"
               }`}
               onClick={() => {
                 setResult(null);
                 setPendingConsent(false);
+                if (tab.id !== "interview-prep") {
+                  setExplicitPrepCvId(undefined);
+                }
                 setSection(tab.id);
               }}
             >
@@ -1052,23 +1458,35 @@ export function CareerWorkspace({
                   </span>
                   {saving ? (
                     <span className="font-caption2 text-ink-muted">Saving…</span>
-                  ) : markdownDirty && selectedTarget.kind !== "original" ? (
-                    <span className="font-caption2 text-state-warning">Unsaved Markdown edits</span>
-                  ) : !previewOriginalDoc ? (
-                    <span className="font-caption2 text-ink-muted">
-                      Saved {formatShortDate((previewTailoredDraft?.updatedAt ?? masterUpdatedAt))}
-                    </span>
                   ) : (
-                    <span className="font-caption2 text-ink-muted">
-                      Imported {formatShortDate(previewOriginalDoc.importedAt)}
-                    </span>
+                    <>
+                      {saveFailed && (
+                        <span className="font-caption2 font-medium text-state-error">Save failed</span>
+                      )}
+                      {markdownDirty && selectedTarget.kind !== "original" ? (
+                        <span className="font-caption2 text-state-warning">Unsaved Markdown edits</span>
+                      ) : !previewOriginalDoc ? (
+                        <span className="font-caption2 text-ink-muted">
+                          Ready to use · Saved {formatShortDate((previewTailoredDraft?.updatedAt ?? masterUpdatedAt))}
+                        </span>
+                      ) : (
+                        <span className="font-caption2 text-ink-muted">
+                          {previewOriginalDoc.binaryPreserved ? "Original preserved" : "Text copy only"}
+                          {(previewOriginalDoc.extractionStatus === "poor" ||
+                            previewOriginalDoc.extractionStatus === "needs-review") &&
+                            " · Needs review"}
+                          {" · Imported "}
+                          {formatShortDate(previewOriginalDoc.importedAt)}
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
-                {previewTailoredDraft && (previewTailoredDraft.targetRole || previewTailoredDraft.company) && (
-                  <p className="font-caption1 text-[var(--color-text-secondary)] mt-0.5 truncate">
-                    Target: {[previewTailoredDraft.targetRole, previewTailoredDraft.company].filter(Boolean).join(" @ ")}
-                  </p>
-                )}
+                <p className="font-caption1 text-[var(--color-text-secondary)] mt-0.5 truncate min-h-[18px]">
+                  {previewTailoredDraft && (previewTailoredDraft.targetRole || previewTailoredDraft.company)
+                    ? `Target: {[previewTailoredDraft.targetRole, previewTailoredDraft.company].filter(Boolean).join(" @ ")}`
+                    : "\u00A0"}
+                </p>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -1087,27 +1505,15 @@ export function CareerWorkspace({
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setEditCVOpen(true)}
+                  onClick={() => {
+                    setSaveFailed(false);
+                    setEditCVOpen(true);
+                  }}
                   disabled={running || selectedTarget.kind === "original"}
                 >
                   <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                   <span>Edit sections</span>
                 </Button>
-                <Button variant="secondary" size="sm" onClick={() => setImportModalOpen(true)} disabled={running}>
-                  <Upload size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span>Import CV</span>
-                </Button>
-                {currentTailoredDraft && selectedTarget.kind === "tailored" && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setSyncMasterOpen(true)}
-                    disabled={running}
-                  >
-                    <RefreshCw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                    <span>Sync from Master</span>
-                  </Button>
-                )}
                 <Button
                   variant="secondary"
                   size="sm"
@@ -1122,7 +1528,10 @@ export function CareerWorkspace({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setExportOpen((v) => !v)}
+                    onClick={() => {
+                      setMoreActionsOpen(false);
+                      setExportOpen((v) => !v);
+                    }}
                     disabled={running || selectedTarget.kind === "original"}
                     aria-expanded={exportOpen}
                     aria-haspopup="menu"
@@ -1199,12 +1608,223 @@ export function CareerWorkspace({
                     </div>
                   </Popover>
                 </div>
-                <Button variant="primary" size="sm" onClick={() => setCreateVersionOpen(true)} disabled={running}>
-                  <Plus size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span>New version</span>
-                </Button>
+                {(() => {
+                  const activeDraft = currentTailoredDraft ?? masterDraft;
+                  if (!activeDraft || selectedTarget.kind === "original") return null;
+                  const historyCount = activeDraft.changeHistory?.length ?? 0;
+                  return (
+                    <div className="relative">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setExportOpen(false);
+                          setMoreActionsOpen((v) => !v);
+                        }}
+                        disabled={running || saving}
+                        aria-expanded={moreActionsOpen}
+                        aria-haspopup="menu"
+                        aria-label="More CV actions"
+                      >
+                        <MoreHorizontal size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                        <span>More</span>
+                      </Button>
+                      <Popover
+                        open={moreActionsOpen}
+                        onClose={() => setMoreActionsOpen(false)}
+                        align="right"
+                        widthClass="w-[216px]"
+                        ariaLabel="More CV actions"
+                        role="menu"
+                      >
+                        <div className="py-1">
+                          {currentTailoredDraft && selectedTarget.kind === "tailored" && (
+                            <Button
+                              type="button"
+                              role="menuitem"
+                              variant="ghost"
+                              size="sm"
+                              className="w-full justify-start gap-2"
+                              onClick={() => {
+                                setMoreActionsOpen(false);
+                                setSyncMasterOpen(true);
+                              }}
+                              disabled={running}
+                            >
+                              <RefreshCw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                              <span>Sync from Master</span>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              setSelectedHistoryIdx(0);
+                              setHistoryViewMode("preview");
+                              setVersionHistoryOpen(true);
+                            }}
+                          >
+                            <RotateCcw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Version history ({historyCount})</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              void handleDuplicateDraft(activeDraft);
+                            }}
+                            disabled={running || saving}
+                          >
+                            <Copy size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Duplicate</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              openRenameDialog(activeDraft);
+                            }}
+                            disabled={running || saving}
+                          >
+                            <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Rename</span>
+                          </Button>
+                          {activeDraft.kind !== "master" && (
+                            <Button
+                              type="button"
+                              role="menuitem"
+                              variant="ghost"
+                              size="sm"
+                              className="w-full justify-start gap-2"
+                              onClick={() => {
+                                setMoreActionsOpen(false);
+                                void handleArchiveDraft(activeDraft);
+                              }}
+                              disabled={running || saving}
+                            >
+                              <Archive size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                              <span>Archive</span>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2 text-ink-muted hover:text-state-error"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              openDeleteCvDialog(activeDraft);
+                            }}
+                            disabled={running || saving}
+                          >
+                            <Trash2 size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Delete</span>
+                          </Button>
+                        </div>
+                      </Popover>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
+
+            {recoverableLocalDraft && !markdownDirty && selectedTarget.kind !== "original" && (
+              <div className="mb-3 shrink-0 space-y-2">
+                <Notice
+                  tone="info"
+                  compact
+                  title={`Recovered unsaved edits for "${recoverableLocalDraft.draftName}"`}
+                  message={`Unsaved Markdown changes from ${formatShortDate(recoverableLocalDraft.savedAt)} were preserved on disk before your last close.`}
+                  action={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setShowRecoveredDraftDiff((v) => !v)}
+                      >
+                        {showRecoveredDraftDiff ? "Hide diff" : "Review diff"}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => {
+                          setMarkdownDraft(recoverableLocalDraft.contentMarkdown);
+                          setMarkdownDirty(true);
+                          setStudioMode("markdown");
+                          setRecoverableLocalDraft(null);
+                          setShowRecoveredDraftDiff(false);
+                        }}
+                      >
+                        Restore draft
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          dirtyDraftRef.current = null;
+                          clearUnsavedCvDraft();
+                          setRecoverableLocalDraft(null);
+                          setShowRecoveredDraftDiff(false);
+                        }}
+                      >
+                        Discard
+                      </Button>
+                    </div>
+                  }
+                />
+                {showRecoveredDraftDiff && (
+                  <div className="rounded-[var(--radius-md)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-3">
+                    <CareerDiffViewer
+                      before={activeCvMarkdown}
+                      after={recoverableLocalDraft.contentMarkdown}
+                      beforeLabel="Saved version"
+                      afterLabel="Recovered edits"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(() => {
+              const activeDraft = currentTailoredDraft ?? masterDraft;
+              if (!activeDraft || activeDraft.reviewStatus !== "unreviewed" || previewOriginalDoc) {
+                return null;
+              }
+              return (
+                <div className="mb-3 shrink-0">
+                  <Notice
+                    tone="warning"
+                    compact
+                    title="Imported CV awaiting review"
+                    message={`Extracted from ${activeDraft.sourceDocumentName || "uploaded document"}. Check dates, roles, and numbers before treating this CV as verified.`}
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        loading={saving}
+                        onClick={() => void handleMarkDraftReviewed(activeDraft)}
+                      >
+                        Mark as Reviewed
+                      </Button>
+                    }
+                  />
+                </div>
+              );
+            })()}
 
             {isTailoredBehindMaster && !previewOriginalDoc && (
               <div className="mb-3 shrink-0">
@@ -1240,6 +1860,29 @@ export function CareerWorkspace({
                   }
                 }}
               >
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setImportModalOpen(true)}
+                    disabled={running}
+                    className="justify-center"
+                  >
+                    <Upload size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span>Import CV</span>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setCreateVersionOpen(true)}
+                    disabled={running}
+                    className="justify-center"
+                  >
+                    <Plus size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                    <span>New version</span>
+                  </Button>
+                </div>
+
                 {/* Master CV */}
                 <div className="space-y-1.5">
                   <p className="font-caption2 font-medium uppercase tracking-wider text-[var(--color-text-muted)] px-2">
@@ -1394,7 +2037,7 @@ export function CareerWorkspace({
                             <button
                               type="button"
                               aria-label={`Remove original document ${doc.fileName}`}
-                              onClick={() => void handleRemoveOriginalDocument(doc)}
+                              onClick={() => requestRemoveOriginalDocument(doc)}
                               className="mr-1 p-1 rounded text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-state-error transition-opacity"
                             >
                               <Trash2 size={11} strokeWidth={ICON_STROKE} />
@@ -1445,7 +2088,10 @@ export function CareerWorkspace({
                     variant="secondary"
                     size="sm"
                     className="w-full justify-start gap-2"
-                    onClick={() => setSection("interview-prep")}
+                    onClick={() => {
+                      setExplicitPrepCvId(currentTailoredDraft?.id ?? masterDraft?.id ?? "master");
+                      setSection("interview-prep");
+                    }}
                     disabled={!activeCvMarkdown.trim()}
                   >
                     <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -1467,7 +2113,7 @@ export function CareerWorkspace({
                     className="w-full justify-start text-ink-muted"
                     onClick={() => setShowProvenance((v) => !v)}
                   >
-                    <span>{showProvenance ? "Hide provenance summary" : "Show provenance"}</span>
+                    <span>{showProvenance ? "Hide details" : "Show details"}</span>
                   </Button>
                 </div>
               </aside>
@@ -1505,7 +2151,7 @@ export function CareerWorkspace({
                           {proposedRefinement.skillUsed && (
                             <span className="rounded-full bg-bg-subtle border border-line-subtle px-2 py-0.5 font-caption2 text-ink-secondary">
                               {proposedRefinement.skillUsed.skillId} (
-                              {proposedRefinement.skillUsed.source === "local-skill-file" ? "SKILL.md" : "bundled spec"})
+                              {proposedRefinement.skillUsed.source === "local-skill-file" ? "Local guide" : "Built-in guide"})
                             </span>
                           )}
                         </div>
@@ -1707,7 +2353,7 @@ export function CareerWorkspace({
                     <div className="flex flex-col min-h-0 rounded-[var(--radius-lg)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-3.5 gap-2.5">
                       <div className="flex items-center justify-between gap-2 shrink-0">
                         <span className="font-caption1 font-medium text-ink-primary">
-                          {isViewingMaster ? "Master CV Markdown (canonical)" : `${currentTailoredDraft?.name} Markdown`}
+                          {isViewingMaster ? "Master CV Markdown" : `${currentTailoredDraft?.name} Markdown`}
                         </span>
                         <div className="flex items-center gap-1.5">
                           {markdownDirty && (
@@ -1715,6 +2361,10 @@ export function CareerWorkspace({
                               variant="ghost"
                               size="xs"
                               onClick={() => {
+                                dirtyDraftRef.current = null;
+                                clearUnsavedCvDraft();
+                                setRecoverableLocalDraft(null);
+                                setShowRecoveredDraftDiff(false);
                                 setMarkdownDraft(activeCvMarkdown);
                                 setMarkdownDirty(false);
                                 setParseWarnings([]);
@@ -1770,6 +2420,67 @@ export function CareerWorkspace({
                       )}
                     </div>
                   </div>
+                ) : !masterDraft &&
+                  tailoredDrafts.length === 0 &&
+                  career.sourceDocuments.length === 0 &&
+                  career.experience.length === 0 &&
+                  career.skills.length === 0 &&
+                  !activeCvMarkdown.trim() ? (
+                  <Card variant="tint" className="p-8 flex flex-col items-start justify-center gap-5">
+                    <div className="space-y-1.5 max-w-[60ch]">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2.5 py-0.5 font-caption2 font-medium text-accent-text">
+                        Welcome to Career &amp; CV Studio
+                      </span>
+                      <h3 className="font-title2 font-semibold text-ink-primary">
+                        Start with your Master CV or existing Career Backup
+                      </h3>
+                      <p className="font-body text-ink-secondary">
+                        Upload a PDF, DOCX, or TXT resume to extract your details locally while keeping the original file untouched, write your Master CV in Markdown, or restore a saved backup.
+                      </p>
+                    </div>
+                    <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
+                        <div className="font-caption1 font-medium text-ink-primary">1. Master CV &amp; Originals</div>
+                        <p className="font-caption2 text-ink-secondary">
+                          Your main editable CV. Original uploaded files remain preserved read-only on your device.
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
+                        <div className="font-caption1 font-medium text-ink-primary">2. Tailored Versions</div>
+                        <p className="font-caption2 text-ink-secondary">
+                          Create role-specific CVs without overwriting your Master CV or mixing facts across roles.
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
+                        <div className="font-caption1 font-medium text-ink-primary">3. Practice &amp; Live Help</div>
+                        <p className="font-caption2 text-ink-secondary">
+                          Rehearse with a mock interviewer in Interview Prep, or choose an exact CV for live call assistance.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="primary" size="sm" onClick={() => setImportModalOpen(true)}>
+                        <Upload size={13} strokeWidth={ICON_STROKE} />
+                        <span>Upload CV (PDF / DOCX / TXT)</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setStudioMode("markdown")}
+                      >
+                        <Edit size={13} strokeWidth={ICON_STROKE} />
+                        <span>Write Master CV</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSection("backup-sync")}
+                      >
+                        <RotateCcw size={13} strokeWidth={ICON_STROKE} />
+                        <span>Restore Backup</span>
+                      </Button>
+                    </div>
+                  </Card>
                 ) : (
                   <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0 p-4 overflow-auto">
                     <CVRenderer
@@ -1792,7 +2503,7 @@ export function CareerWorkspace({
               <div className="flex-1 min-w-0">
                 <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Interview prep</h2>
                 <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[66ch]">
-                  Select any Master or tailored CV version to capture a stable preparation snapshot, build grounded STAR stories, and push talking points into your live interview session.
+                  Choose a Master or tailored CV to prepare talking points, run simulated mock interviews with feedback, or review your Practice and Live Interview history.
                 </p>
               </div>
             </div>
@@ -1800,13 +2511,17 @@ export function CareerWorkspace({
             <InterviewPrepWorkspace
               career={career}
               settings={settings}
-              selectedCvVersionId={currentTailoredDraft?.id ?? masterDraft?.id ?? "master"}
-              onSelectCvVersionId={handleSelectVersion}
+              selectedCvVersionId={explicitPrepCvId}
+              onSelectCvVersionId={(id) => {
+                setExplicitPrepCvId(id || undefined);
+                if (id) handleSelectVersion(id);
+              }}
               onSaveCareer={saveCareer}
               onCareerUpdated={setCareer}
               onLoadIntoSessionContext={onLoadIntoSessionContext}
               onOpenAiSettings={onOpenAiSettings}
               onGoToLiveSession={onBackToSession}
+              onContinueLiveSession={onContinueLiveSession}
               workflowState={sharedWorkflowState}
             />
           </section>
@@ -1819,7 +2534,7 @@ export function CareerWorkspace({
               <div className="flex-1 min-w-0">
                 <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Career memory</h2>
                 <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[62ch]">
-                  Govern which verified career facts enter live conversations, review AI-suggested extractions, and inspect provenance.
+                  Control which confirmed career facts Eave can reference in conversations, review suggested additions, and check where each fact came from.
                 </p>
               </div>
             </div>
@@ -1841,6 +2556,7 @@ export function CareerWorkspace({
                 career={career}
                 saving={saving}
                 onBackupRestored={handleBackupRestored}
+                onSaveCareer={saveCareer}
                 onResetCareer={onResetCareer}
                 onNavigateToMemory={() => setSection("career-memory")}
               />
@@ -1859,6 +2575,7 @@ export function CareerWorkspace({
         onCancel={() => setEditCVOpen(false)}
         aiReady={readiness.ready}
         running={running}
+        saving={saving}
       />
 
       <CvImportModal
@@ -1866,7 +2583,12 @@ export function CareerWorkspace({
         career={career}
         settings={settings}
         saving={saving}
-        onClose={() => setImportModalOpen(false)}
+        resumeStagingId={resumeImport.stagingId}
+        resumeMode={resumeImport.mode}
+        onClose={() => {
+          setImportModalOpen(false);
+          setResumeImport({});
+        }}
         onSaveCareer={saveCareer}
       />
 
@@ -1874,6 +2596,7 @@ export function CareerWorkspace({
         career={career}
         masterMd={masterMd()}
         isOpen={createVersionOpen}
+        saving={saving}
         onClose={() => setCreateVersionOpen(false)}
         onSaveCareer={handleCreateVersionSave}
         workflowState={sharedWorkflowState}
@@ -1887,6 +2610,7 @@ export function CareerWorkspace({
         sourceVersionId={currentTailoredDraft?.id ?? masterDraft?.id ?? "master"}
         sourceVersionName={currentTailoredDraft?.name || "Master CV"}
         isOpen={improveAIOpen}
+        saving={saving}
         onClose={() => setImproveAIOpen(false)}
         onSaveCareer={saveCareer}
         onStageProposalInPreview={(proposal) => {
@@ -1916,6 +2640,10 @@ export function CareerWorkspace({
               variant="secondary"
               size="sm"
               onClick={() => {
+                dirtyDraftRef.current = null;
+                clearUnsavedCvDraft();
+                setRecoverableLocalDraft(null);
+                setShowRecoveredDraftDiff(false);
                 if (pendingSwitchTarget) commitTargetSelection(pendingSwitchTarget);
               }}
             >
@@ -1927,8 +2655,8 @@ export function CareerWorkspace({
               loading={saving}
               onClick={() => {
                 const target = pendingSwitchTarget;
-                void handleSaveMarkdown().then(() => {
-                  if (target) commitTargetSelection(target);
+                void handleSaveMarkdown().then((ok) => {
+                  if (ok && target) commitTargetSelection(target);
                 });
               }}
             >
@@ -1950,6 +2678,293 @@ export function CareerWorkspace({
         onClose={() => setSyncMasterOpen(false)}
         onSaveCareer={saveCareer}
       />
+
+      {/* Rename CV Dialog */}
+      <Dialog
+        open={renameTargetDraft !== null}
+        onClose={() => setRenameTargetDraft(null)}
+        title={`Rename "${renameTargetDraft?.name || "CV"}"`}
+        description="Give this CV version a clear name for Interview Prep and Live Interview selection."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setRenameTargetDraft(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={!renameDraftValue.trim()}
+              onClick={() => void handleConfirmRename()}
+            >
+              Save name
+            </Button>
+          </>
+        }
+      >
+        <div className="py-1">
+          <Input
+            label="CV name"
+            value={renameDraftValue}
+            onChange={(e) => setRenameDraftValue(e.target.value)}
+            placeholder="e.g., Master Engineering CV"
+          />
+        </div>
+      </Dialog>
+
+      {/* Safe CV Deletion & Snapshot Impact Dialog */}
+      <Dialog
+        open={deleteCvModal !== null}
+        onClose={() => setDeleteCvModal(null)}
+        title={`Delete "${deleteCvModal?.draft.name || "CV"}"?`}
+        description={
+          deleteCvModal?.impact.blockReason ||
+          "Deleting removes this CV from CV Studio. Original uploaded files and past interviews are never deleted."
+        }
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeleteCvModal(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              loading={saving}
+              disabled={!deleteCvModal?.impact.canDeleteSafely}
+              onClick={() => void handleConfirmDeleteCv()}
+            >
+              Delete CV
+            </Button>
+          </>
+        }
+      >
+        {deleteCvModal && (
+          <div className="space-y-3 py-1">
+            {deleteCvModal.impact.isLastUsableCv && (
+              <Notice
+                tone="warning"
+                compact
+                title="Last usable CV"
+                message="Deleting this leaves no usable CV in CV Studio. Future interviews will require uploading a CV or explicitly using Verified Career Memory only."
+              />
+            )}
+            <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-1 font-caption1 text-ink-secondary">
+              <div>Tailored versions based on this CV: {deleteCvModal.impact.childDraftIds.length}</div>
+              <div>Saved interview setups referencing this CV: {deleteCvModal.impact.linkedConfigIds.length}</div>
+              <div>Interview Practice sessions referencing this CV: {deleteCvModal.impact.linkedPracticeSessionIds.length}</div>
+              <div>Live Interview sessions referencing this CV: {deleteCvModal.impact.linkedLiveSessionIds.length}</div>
+            </div>
+            {(deleteCvModal.impact.historicalPracticeCount > 0 ||
+              deleteCvModal.impact.historicalLiveCount > 0) && (
+              <div className="space-y-1.5">
+                <div className="font-caption1 font-medium text-ink-primary">
+                  Saved CV text in past interview reports
+                </div>
+                <label className="flex items-start gap-2 font-caption2 text-ink-secondary cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={purgeSnapshotsOnDelete}
+                    onChange={() => setPurgeSnapshotsOnDelete(true)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-ink-primary">Delete CV &amp; remove saved CV text</strong> from past session reports (keeps role details, Q&amp;A, and scores).
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 font-caption2 text-ink-secondary cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={!purgeSnapshotsOnDelete}
+                    onChange={() => setPurgeSnapshotsOnDelete(false)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-ink-primary">Delete CV from Studio only</strong> (keep CV text readable inside past reports).
+                  </span>
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+      </Dialog>
+
+      {/* CV Version History & Snapshot Restore Dialog */}
+      {(() => {
+        const activeDraft = currentTailoredDraft ?? masterDraft;
+        const snapshots = activeDraft
+          ? [...(activeDraft.changeHistory ?? [])].slice().reverse()
+          : [];
+        const selectedSnapshot = snapshots[selectedHistoryIdx] ?? snapshots[0] ?? null;
+        return (
+          <Dialog
+            open={versionHistoryOpen && Boolean(activeDraft)}
+            onClose={() => setVersionHistoryOpen(false)}
+            title={`Version history — ${activeDraft?.name || "Master CV"}`}
+            description="Every save records a snapshot locally. Restoring an earlier copy preserves the current CV in history."
+            widthClass="max-w-4xl"
+            footer={
+              <>
+                <Button
+                  data-dialog-safe="true"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVersionHistoryOpen(false)}
+                >
+                  Close
+                </Button>
+                {activeDraft && selectedSnapshot && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={saving}
+                    disabled={selectedSnapshot.contentMarkdown === activeCvMarkdown}
+                    onClick={() =>
+                      void handleRestoreHistorySnapshot(
+                        activeDraft,
+                        selectedSnapshot.contentMarkdown,
+                        selectedSnapshot.savedAt,
+                      )
+                    }
+                  >
+                    <RotateCcw size={13} strokeWidth={ICON_STROKE} />
+                    <span>Restore this version</span>
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {snapshots.length === 0 ? (
+              <Notice
+                tone="info"
+                compact
+                message="No saved snapshots recorded yet. Edit and save this CV to start building version history."
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
+                <div className="max-h-[380px] space-y-1.5 overflow-y-auto pr-1" role="listbox" aria-label="Saved CV snapshots">
+                  {snapshots.map((snap, idx) => {
+                    const active = idx === (snapshots[selectedHistoryIdx] ? selectedHistoryIdx : 0);
+                    return (
+                      <button
+                        key={snap.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => setSelectedHistoryIdx(idx)}
+                        className={`w-full rounded-md border px-2.5 py-2 text-left transition-colors ${
+                          active
+                            ? "border-accent bg-bg-surface text-ink-primary"
+                            : "border-line-subtle bg-bg-subtle text-ink-secondary hover:text-ink-primary"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-caption1 font-medium truncate">
+                            {idx === 0 ? "Latest saved" : formatShortDate(snap.savedAt)}
+                          </span>
+                          <span className="font-caption2 text-ink-muted shrink-0">
+                            {snap.contentMarkdown.split("\n").length} lines
+                          </span>
+                        </div>
+                        <div className="truncate font-caption2 text-ink-muted">
+                          {snap.note || "Saved snapshot"} · {formatShortDate(snap.savedAt)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedSnapshot && (
+                  <div className="flex min-h-0 flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-caption1 text-ink-secondary">
+                        Saved {formatShortDate(selectedSnapshot.savedAt)} — {selectedSnapshot.note || "Saved snapshot"}
+                      </span>
+                      <SegmentedControl
+                        ariaLabel="Version snapshot view"
+                        size="sm"
+                        value={historyViewMode}
+                        onChange={(v) => setHistoryViewMode(v === "diff" ? "diff" : "preview")}
+                        options={[
+                          { value: "preview", label: "Preview" },
+                          { value: "diff", label: "Compare with current" },
+                        ]}
+                      />
+                    </div>
+                    <div className="max-h-[340px] overflow-y-auto rounded-lg border border-line-subtle bg-bg-surface p-3.5">
+                      {historyViewMode === "diff" ? (
+                        <CareerDiffViewer
+                          before={activeCvMarkdown}
+                          after={selectedSnapshot.contentMarkdown}
+                          beforeLabel="Current CV"
+                          afterLabel={`Snapshot (${formatShortDate(selectedSnapshot.savedAt)})`}
+                        />
+                      ) : (
+                        <article
+                          className="cv-document p-4 rounded-md mx-auto"
+                          style={{
+                            backgroundColor: "var(--cv-paper-bg)",
+                            color: "var(--cv-paper-ink)",
+                          }}
+                        >
+                          <CvDocumentBody markdown={selectedSnapshot.contentMarkdown} />
+                        </article>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </Dialog>
+        );
+      })()}
+
+      {/* Safe Original Document Removal Dialog */}
+      <Dialog
+        open={removeOrigModal !== null}
+        onClose={() => setRemoveOrigModal(null)}
+        title={`Remove original file "${removeOrigModal?.doc.fileName || ""}"?`}
+        description="Removing this preserved binary frees local disk storage and disables original PDF/DOCX preview. Any editable Master or tailored CV drafts already created from it remain intact in CV Studio."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              onClick={() => setRemoveOrigModal(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              loading={saving}
+              onClick={() => {
+                if (removeOrigModal) void handleRemoveOriginalDocument(removeOrigModal.doc);
+              }}
+            >
+              Remove original file
+            </Button>
+          </>
+        }
+      >
+        {removeOrigModal && removeOrigModal.impact.linkedDraftsFromOriginalNames.length > 0 && (
+          <Notice
+            tone="info"
+            compact
+            message={`Derived CV drafts kept safely: ${removeOrigModal.impact.linkedDraftsFromOriginalNames.join(", ")}`}
+          />
+        )}
+      </Dialog>
     </div>
   );
 }

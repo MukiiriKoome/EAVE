@@ -32,6 +32,7 @@ export interface SystemContextBlock {
   key: string;
   content: string;
   category?: "session" | "profile" | "career" | "summary" | "context";
+  priority?: "essential" | "normal";
 }
 
 export interface ContextBudgetInput {
@@ -527,16 +528,29 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
       : 0;
 
   let contextAllocationBudget = Math.max(0, remainingTokens - reservedForHistory);
-  const summaryBlockNeed = contextBlocks
+  const essentialContextBlocks = contextBlocks.filter(
+    (b) => b.category !== "summary" && b.priority === "essential",
+  );
+  const normalContextBlocks = contextBlocks.filter(
+    (b) => b.category !== "summary" && b.priority !== "essential",
+  );
+  const summaryContextBlocks = contextBlocks.filter((b) => b.category === "summary");
+  const orderedContextBlocks = [
+    ...essentialContextBlocks,
+    ...normalContextBlocks,
+    ...summaryContextBlocks,
+  ];
+
+  const summaryBlockNeed = orderedContextBlocks
     .filter((b) => b.category === "summary")
     .reduce((sum, b) => sum + estimateTextTokens(b.content).tokens + 2, 0);
-  const lastSummaryIdx = contextBlocks.reduce(
+  const lastSummaryIdx = orderedContextBlocks.reduce(
     (last, b, idx) => (b.category === "summary" ? idx : last),
     -1,
   );
   const hasPrecedingBlocksAndSummary =
     summaryBlockNeed > 0 &&
-    contextBlocks.some((b, idx) => idx < lastSummaryIdx && b.category !== "summary");
+    orderedContextBlocks.some((b, idx) => idx < lastSummaryIdx && b.category !== "summary");
   // Protect rolling summary against session, profile, and career context without reserving unused tokens.
   let pendingSummaryReserve = hasPrecedingBlocksAndSummary
     ? Math.min(summaryBlockNeed, Math.floor(contextAllocationBudget * 0.35))
@@ -555,11 +569,12 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
   let estimatedSummaryTokens = 0;
   let summaryReducedOrOmitted = false;
 
-  for (let idx = 0; idx < contextBlocks.length; idx++) {
-    const block = contextBlocks[idx];
+  for (let idx = 0; idx < orderedContextBlocks.length; idx++) {
+    const block = orderedContextBlocks[idx];
     const isProfile = block.category === "profile";
     const isCareer = block.category === "career";
     const isSummary = block.category === "summary";
+    const isEssentialBlock = block.priority === "essential";
     if (isSummary && idx >= lastSummaryIdx) {
       pendingSummaryReserve = 0;
     }
@@ -582,6 +597,7 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
     }
     const withFull = assembleSystemText(essentialText, [...retainedContextStrings, block.content]);
     const fullDelta = estimateTextTokens(withFull).tokens - currentSysTokens;
+    const minSliceThreshold = isEssentialBlock ? 20 : 48;
     if (fullDelta <= availableForBlock) {
       retainedContextStrings.push(block.content);
       currentSysText = withFull;
@@ -600,7 +616,7 @@ export function budgetConversation(input: ContextBudgetInput): ContextBudgetResu
         summaryIncluded = true;
         estimatedSummaryTokens += Math.max(0, fullDelta);
       }
-    } else if (availableForBlock >= 48) {
+    } else if (availableForBlock >= minSliceThreshold) {
       // Leave small 2-token margin for "\n\n" join variance
       const fitted = fitTextWithinTokens(block.content, Math.max(8, availableForBlock - 2));
       if (fitted.text) {

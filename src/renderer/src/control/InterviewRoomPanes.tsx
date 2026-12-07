@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { InterviewConfig, InterviewQuestionRecord, InterviewSession } from "@shared/interview";
 import { computeInterviewPacingPlan } from "@shared/interview";
 import { useStore } from "../store";
@@ -27,6 +27,22 @@ import {
 } from "../components/icons";
 import { InterviewReportView } from "../career/InterviewReportView";
 
+function formatElapsedClock(totalMs: number): string {
+  const secs = Math.max(0, Math.floor(totalMs / 1000));
+  const hours = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const rem = secs % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(mins)}:${pad(rem)}` : `${pad(mins)}:${pad(rem)}`;
+}
+
+function computeLiveElapsedMs(session: InterviewSession, nowMs: number): number {
+  const base = Math.max(0, session.activeDurationMs ?? 0);
+  if (session.status !== "active") return base;
+  const anchor = session.lastResumedAt || session.startedAt || nowMs;
+  return base + Math.max(0, nowMs - anchor);
+}
+
 export function InterviewHeaderBar({
   session,
   busy,
@@ -38,6 +54,25 @@ export function InterviewHeaderBar({
 }): JSX.Element {
   const currentQ = session.questions.find((q) => q.id === session.currentQuestionId);
   const pacing = computeInterviewPacingPlan(session);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (session.status !== "active") return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [session.status, session.id, session.lastResumedAt]);
+
+  const elapsedLabel = formatElapsedClock(computeLiveElapsedMs(session, nowMs));
+  const statusLabel = busy
+    ? "Evaluating…"
+    : session.status === "paused"
+      ? "Paused"
+      : session.status === "interrupted"
+        ? "Interrupted"
+        : session.status === "completed"
+          ? `Completed (${session.finalReport?.overallScore ?? 0}/10)`
+          : "Waiting for answer";
 
   return (
     <div className="shrink-0 border-b border-line-subtle bg-bg-surface/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -54,15 +89,25 @@ export function InterviewHeaderBar({
             · Interviewer: {session.interviewerName}
           </span>
         )}
-        <span className="rounded bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary tabular-nums">
-          {session.status === "completed"
-            ? `Completed (${session.finalReport?.overallScore ?? 0}/10)`
-            : currentQ
-              ? `Q${currentQ.index}${currentQ.kind === "followup" ? " Follow-up" : ""} · ${currentQ.focusArea}`
-              : "Active"}{" "}
-          · {session.durationMinutes}m · {pacing.coveredFocusAreas.length}/{session.focusAreas.length || 1} areas
+        <span
+          className={`rounded px-2 py-0.5 font-caption2 font-medium tabular-nums ${
+            busy
+              ? "bg-accent-tint text-accent-text"
+              : session.status === "paused" || session.status === "interrupted"
+                ? "bg-state-warning-soft text-state-warning border border-state-warning-border"
+                : "bg-bg-subtle text-ink-secondary"
+          }`}
+        >
+          {statusLabel}
         </span>
-        <span className="hidden sm:inline rounded bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-muted">
+        <span className="rounded bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary tabular-nums">
+          {currentQ ? `Q${currentQ.index}${currentQ.kind === "followup" ? " Follow-up" : ""}` : "Session"}
+          {" · "}
+          {elapsedLabel} / {session.durationMinutes}m
+          {" · "}
+          {pacing.coveredFocusAreas.length}/{session.focusAreas.length || 1} areas
+        </span>
+        <span className="hidden sm:inline rounded bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-muted truncate max-w-[20ch]">
           CV: {session.selectedCvName}
         </span>
       </div>
@@ -125,11 +170,175 @@ export function InterviewHeaderBar({
   );
 }
 
+export function InterviewProgressRail({
+  session,
+  inspectedQuestionId,
+  onSelectQuestion,
+}: {
+  session: InterviewSession;
+  inspectedQuestionId: string | null;
+  onSelectQuestion: (questionId: string | null) => void;
+}): JSX.Element {
+  const orderedAreas: string[] = [];
+  for (const area of session.focusAreas) {
+    if (area && !orderedAreas.includes(area)) orderedAreas.push(area);
+  }
+  for (const q of session.questions) {
+    if (q.focusArea && !orderedAreas.includes(q.focusArea)) orderedAreas.push(q.focusArea);
+  }
+  if (orderedAreas.length === 0) {
+    orderedAreas.push("General assessment");
+  }
+
+  const evalByQuestionId = new Map(session.evaluations.map((ev) => [ev.questionId, ev]));
+
+  return (
+    <div className="space-y-4 py-1" aria-label="Interview progress by focus area">
+      {orderedAreas.map((area) => {
+        const areaQuestions = session.questions.filter(
+          (q) => (q.focusArea || "General assessment") === area,
+        );
+        const mainQuestions = areaQuestions.filter((q) => q.kind !== "followup");
+        const followups = areaQuestions.filter((q) => q.kind === "followup");
+
+        return (
+          <div key={area} className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="font-caption2 font-semibold text-ink-secondary truncate">{area}</span>
+              <span className="font-caption2 text-ink-muted tabular-nums shrink-0">
+                {areaQuestions.length === 0
+                  ? "Upcoming"
+                  : `${areaQuestions.filter((q) => evalByQuestionId.has(q.id)).length}/${areaQuestions.length}`}
+              </span>
+            </div>
+
+            {mainQuestions.length === 0 && followups.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-line-subtle px-3 py-2 font-caption2 text-ink-muted">
+                Not asked yet
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {mainQuestions.map((q) => {
+                  const childFollowups = followups.filter((f) => f.parentQuestionId === q.id);
+                  const ev = evalByQuestionId.get(q.id);
+                  const isCurrent = q.id === session.currentQuestionId;
+                  const isInspected = inspectedQuestionId === q.id;
+                  return (
+                    <div key={q.id} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectQuestion(isCurrent ? null : q.id)}
+                        className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                          isInspected || (isCurrent && !inspectedQuestionId)
+                            ? "border-accent-border bg-accent-tint/60 text-ink-primary"
+                            : "border-line-subtle bg-bg-surface hover:bg-bg-hover text-ink-secondary"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-caption1">
+                          <span className="font-semibold text-ink-primary tabular-nums mr-1.5">
+                            Q{q.index}
+                          </span>
+                          {q.promptText}
+                        </span>
+                        <span className="shrink-0 font-caption2 tabular-nums">
+                          {ev ? (
+                            <span className="rounded-full bg-accent-tint px-2 py-0.5 font-semibold text-accent-text">
+                              {ev.score}/10
+                            </span>
+                          ) : isCurrent ? (
+                            <span className="text-accent-text font-medium">Current</span>
+                          ) : (
+                            <span className="text-ink-muted">Asked</span>
+                          )}
+                        </span>
+                      </button>
+
+                      {childFollowups.map((fu) => {
+                        const fuEv = evalByQuestionId.get(fu.id);
+                        const fuCurrent = fu.id === session.currentQuestionId;
+                        const fuInspected = inspectedQuestionId === fu.id;
+                        return (
+                          <button
+                            key={fu.id}
+                            type="button"
+                            onClick={() => onSelectQuestion(fuCurrent ? null : fu.id)}
+                            className={`ml-4 w-[calc(100%-1rem)] flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                              fuInspected || (fuCurrent && !inspectedQuestionId)
+                                ? "border-accent-border bg-accent-tint/50 text-ink-primary"
+                                : "border-line-subtle bg-bg-subtle/70 hover:bg-bg-hover text-ink-secondary"
+                            }`}
+                          >
+                            <span className="min-w-0 flex-1 truncate font-caption2">
+                              <span className="font-medium text-ink-muted mr-1">Follow-up:</span>
+                              {fu.promptText}
+                            </span>
+                            <span className="shrink-0 font-caption2 tabular-nums">
+                              {fuEv ? (
+                                <span className="rounded-full bg-accent-tint px-1.5 py-0.5 font-semibold text-accent-text">
+                                  {fuEv.score}/10
+                                </span>
+                              ) : fuCurrent ? (
+                                <span className="text-accent-text font-medium">Current</span>
+                              ) : (
+                                <span className="text-ink-muted">Asked</span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+
+                {followups
+                  .filter((fu) => !mainQuestions.some((mq) => mq.id === fu.parentQuestionId))
+                  .map((fu) => {
+                    const fuEv = evalByQuestionId.get(fu.id);
+                    const fuCurrent = fu.id === session.currentQuestionId;
+                    const fuInspected = inspectedQuestionId === fu.id;
+                    return (
+                      <button
+                        key={fu.id}
+                        type="button"
+                        onClick={() => onSelectQuestion(fuCurrent ? null : fu.id)}
+                        className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                          fuInspected || (fuCurrent && !inspectedQuestionId)
+                            ? "border-accent-border bg-accent-tint/50 text-ink-primary"
+                            : "border-line-subtle bg-bg-subtle/70 hover:bg-bg-hover text-ink-secondary"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-caption2">
+                          <span className="font-medium text-ink-muted mr-1">Follow-up:</span>
+                          {fu.promptText}
+                        </span>
+                        <span className="shrink-0 font-caption2 tabular-nums">
+                          {fuEv ? (
+                            <span className="rounded-full bg-accent-tint px-1.5 py-0.5 font-semibold text-accent-text">
+                              {fuEv.score}/10
+                            </span>
+                          ) : fuCurrent ? (
+                            <span className="text-accent-text font-medium">Current</span>
+                          ) : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function InterviewEvaluatorPane({
   session,
   busy,
   error,
   consentRequired,
+  inspectedQuestionId,
+  onClearInspect,
   onOpenInterviewPrep,
   onOpenSettings,
 }: {
@@ -137,6 +346,8 @@ export function InterviewEvaluatorPane({
   busy: boolean;
   error: string | null;
   consentRequired: boolean;
+  inspectedQuestionId?: string | null;
+  onClearInspect?: () => void;
   onOpenInterviewPrep: () => void;
   onOpenSettings: () => void;
 }): JSX.Element {
@@ -163,12 +374,26 @@ export function InterviewEvaluatorPane({
   }
 
   const currentQ = session.questions.find((q) => q.id === session.currentQuestionId);
+  const inspectedQ =
+    inspectedQuestionId && inspectedQuestionId !== session.currentQuestionId
+      ? session.questions.find((q) => q.id === inspectedQuestionId)
+      : undefined;
+  const inspectedAnswer = inspectedQ
+    ? [...session.answers].reverse().find((a) => a.questionId === inspectedQ.id)
+    : undefined;
+  const inspectedEval = inspectedQ
+    ? session.evaluations.find((ev) => ev.questionId === inspectedQ.id)
+    : undefined;
+
   const latestEval =
     session.evaluations.length > 0
       ? session.evaluations[session.evaluations.length - 1]
       : null;
   const latestEvalQuestion: InterviewQuestionRecord | undefined = latestEval
     ? session.questions.find((q) => q.id === latestEval.questionId)
+    : undefined;
+  const latestEvalAnswer = latestEval
+    ? [...session.answers].reverse().find((a) => a.questionId === latestEval.questionId)
     : undefined;
   const earlierEvals =
     session.evaluations.length > 1
@@ -237,85 +462,186 @@ export function InterviewEvaluatorPane({
           <Notice tone="error" compact message={error} />
         )}
 
-        {/* Current Question Card */}
-        {currentQ && (
-          <div className="rounded-xl border border-accent-border bg-accent-tint/35 p-4 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 font-caption2">
-                <span className="rounded bg-accent-tint px-2 py-0.5 font-semibold text-accent-text">
-                  {currentQ.kind === "followup" ? "Follow-up Question" : `Main Question #${currentQ.index}`}
-                </span>
-                <span className="rounded bg-bg-surface px-2 py-0.5 text-ink-secondary border border-line-subtle">
-                  Focus: {currentQ.focusArea}
-                </span>
-                <span className="text-ink-muted">· {currentQ.questionType}</span>
-              </div>
-              {busy && (
-                <span className="inline-flex items-center gap-1.5 font-caption2 text-accent-text">
-                  <Loader2 size={12} className="animate-spin" />
-                  <span>Evaluating…</span>
-                </span>
-              )}
-            </div>
-            <p className="font-title3 text-ink-primary leading-snug">{currentQ.promptText}</p>
-            <p className="font-caption2 text-ink-muted">
-              Assessing: {currentQ.targetSkill}. Choose your own concrete example and answer in the conversation box.
-            </p>
-          </div>
-        )}
-
-        {/* Latest Scored Evaluation Card */}
-        {latestEval && (
+        {inspectedQ ? (
           <div className="rounded-xl border border-line bg-bg-surface p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <span className="font-caption2 uppercase tracking-wider text-ink-muted">
-                  Latest Answer Feedback
+              <div className="flex flex-wrap items-center gap-1.5 font-caption2">
+                <span className="rounded bg-bg-subtle px-2 py-0.5 font-semibold text-ink-primary">
+                  Reviewing {inspectedQ.kind === "followup" ? "Follow-up" : `Q${inspectedQ.index}`}
                 </span>
-                {latestEvalQuestion && (
-                  <p className="font-caption1 text-ink-secondary line-clamp-1">
-                    {latestEvalQuestion.promptText}
-                  </p>
+                <span className="rounded bg-bg-subtle px-2 py-0.5 text-ink-secondary">
+                  {inspectedQ.focusArea}
+                </span>
+                {inspectedEval && (
+                  <span className="rounded-full border border-accent-border bg-accent-tint px-2.5 py-0.5 font-semibold text-accent-text tabular-nums">
+                    {inspectedEval.score} / 10
+                  </span>
                 )}
               </div>
-              <span className="rounded-full border border-accent-border bg-accent-tint px-3 py-1 font-title3 font-semibold text-accent-text tabular-nums">
-                {latestEval.score} / 10
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
-              <p className="font-body text-ink-secondary leading-relaxed">{latestEval.feedback}</p>
-              {latestEval.optionalWordingSuggestion && (
-                <p className="font-caption1 text-ink-muted">
-                  Optional wording note: {latestEval.optionalWordingSuggestion}
-                </p>
+              {onClearInspect && (
+                <Button variant="secondary" size="xs" onClick={onClearInspect}>
+                  Return to current question
+                </Button>
               )}
             </div>
 
-            <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-caption2 font-semibold text-ink-primary">
-                  10/10 Example Answer (in your voice)
-                </span>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    void copyTextToClipboard(latestEval.exampleAnswer).then((ok) => {
-                      if (ok) feedback.success("Example answer copied", "clipboard:example");
-                    });
-                  }}
-                >
-                  <Copy size={12} strokeWidth={ICON_STROKE} />
-                  <span>Copy</span>
-                </Button>
-              </div>
-              <p className="font-body text-ink-primary leading-relaxed">
-                {latestEval.exampleAnswer}
-              </p>
+            <div className="space-y-1">
+              <div className="font-caption2 font-semibold text-ink-muted">Question</div>
+              <p className="font-title3 text-ink-primary leading-snug">{inspectedQ.promptText}</p>
             </div>
+
+            {inspectedAnswer && (
+              <div className="space-y-1 border-t border-line-subtle pt-2.5">
+                <div className="font-caption2 font-semibold text-ink-muted">Your Answer</div>
+                <p className="font-body text-ink-secondary leading-relaxed whitespace-pre-wrap">
+                  {inspectedAnswer.text}
+                </p>
+              </div>
+            )}
+
+            {inspectedEval && (
+              <>
+                <div className="space-y-1 border-t border-line-subtle pt-2.5">
+                  <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                  <p className="font-body text-ink-secondary leading-relaxed">
+                    {inspectedEval.feedback}
+                  </p>
+                </div>
+                <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-caption2 font-semibold text-ink-primary">
+                      10/10 Example Answer (AI suggestion)
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        void copyTextToClipboard(inspectedEval.exampleAnswer).then((ok) => {
+                          if (ok) feedback.success("Example answer copied", "clipboard:example");
+                        });
+                      }}
+                    >
+                      <Copy size={12} strokeWidth={ICON_STROKE} />
+                      <span>Copy</span>
+                    </Button>
+                  </div>
+                  <p className="font-body text-ink-primary leading-relaxed">
+                    {inspectedEval.exampleAnswer}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
+        ) : (
+          <>
+            {/* Current Question Card */}
+            {currentQ && (() => {
+              const currentClarifications = session.clarifications.filter(
+                (c) => c.questionId === currentQ.id,
+              );
+              return (
+                <div className="rounded-xl border border-accent-border bg-accent-tint/35 p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 font-caption2">
+                      <span className="rounded bg-accent-tint px-2 py-0.5 font-semibold text-accent-text">
+                        {currentQ.kind === "followup" ? "Follow-up Question" : `Main Question #${currentQ.index}`}
+                      </span>
+                      <span className="rounded bg-bg-surface px-2 py-0.5 text-ink-secondary border border-line-subtle">
+                        Focus: {currentQ.focusArea}
+                      </span>
+                      <span className="text-ink-muted">· {currentQ.questionType}</span>
+                    </div>
+                    {busy && (
+                      <span className="inline-flex items-center gap-1.5 font-caption2 text-accent-text">
+                        <Loader2 size={12} className="animate-spin" />
+                        <span>Evaluating…</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-title3 text-ink-primary leading-snug">{currentQ.promptText}</p>
+                  <p className="font-caption2 text-ink-muted">
+                    Assessing: {currentQ.targetSkill}. Choose your own concrete example and answer below.
+                  </p>
+                  {currentClarifications.map((c) => (
+                    <div
+                      key={c.id}
+                      className="border-t border-accent-border/40 pt-2 space-y-0.5"
+                    >
+                      <div className="font-caption2 font-semibold text-accent-text">
+                        Interviewer clarification
+                      </div>
+                      <p className="font-caption1 text-ink-primary leading-relaxed">
+                        {c.rephrasedQuestion}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+
+            {/* Latest Scored Evaluation Card */}
+            {latestEval && (
+              <div className="rounded-xl border border-line bg-bg-surface p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <span className="font-caption2 font-semibold text-ink-muted">
+                      Latest Answer Feedback
+                    </span>
+                    {latestEvalQuestion && (
+                      <p className="font-caption1 text-ink-secondary line-clamp-1">
+                        {latestEvalQuestion.promptText}
+                      </p>
+                    )}
+                  </div>
+                  <span className="rounded-full border border-accent-border bg-accent-tint px-3 py-1 font-title3 font-semibold text-accent-text tabular-nums shrink-0">
+                    {latestEval.score} / 10
+                  </span>
+                </div>
+
+                {latestEvalAnswer && (
+                  <div className="space-y-1 border-t border-line-subtle pt-2.5">
+                    <div className="font-caption2 font-semibold text-ink-muted">Your Answer</div>
+                    <p className="font-caption1 text-ink-secondary line-clamp-3 whitespace-pre-wrap">
+                      {latestEvalAnswer.text}
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
+                  <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                  <p className="font-body text-ink-secondary leading-relaxed">{latestEval.feedback}</p>
+                  {latestEval.optionalWordingSuggestion && (
+                    <p className="font-caption1 text-ink-muted">
+                      Optional wording note: {latestEval.optionalWordingSuggestion}
+                    </p>
+                  )}
+                </div>
+
+                <div className="border-t border-line-subtle pt-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-caption2 font-semibold text-ink-primary">
+                      10/10 Example Answer (AI suggestion)
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        void copyTextToClipboard(latestEval.exampleAnswer).then((ok) => {
+                          if (ok) feedback.success("Example answer copied", "clipboard:example");
+                        });
+                      }}
+                    >
+                      <Copy size={12} strokeWidth={ICON_STROKE} />
+                      <span>Copy</span>
+                    </Button>
+                  </div>
+                  <p className="font-body text-ink-primary leading-relaxed">
+                    {latestEval.exampleAnswer}
+                  </p>
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {/* Earlier Question Evaluations */}

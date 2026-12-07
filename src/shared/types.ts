@@ -60,6 +60,60 @@ export interface UserProfile {
   notes: string;
 }
 
+export type LiveInterviewCvSourceKind = "cv-draft" | "career-memory-only";
+export type LiveInterviewCvQuality = "ok" | "needs-review" | "poor" | "unknown";
+
+export interface LiveInterviewEvidenceItem {
+  id: string;
+  category: "experience" | "skill" | "metric" | "project" | "summary" | "certification";
+  title: string;
+  summary: string;
+  verification: "user-confirmed" | "user-estimate";
+}
+
+export interface LiveInterviewContextSnapshot {
+  version: 1;
+  snapshotId: string;
+  createdAt: number;
+  locked: boolean;
+  cvSourceKind: LiveInterviewCvSourceKind;
+  cvVersionId: string;
+  cvVersionName: string;
+  cvVersionKind?: "master" | "tailored" | "specialized";
+  cvContentFormat: "markdown-text" | "structured-memory";
+  cvExtractionQuality: LiveInterviewCvQuality;
+  cvMarkdownSnapshot: string;
+  roleTitle: string;
+  jobDescription: string;
+  company?: string;
+  interviewerName?: string;
+  assessmentAreas: string[];
+  instructions?: string;
+  prepPackId?: string;
+  prepPackTitle?: string;
+  prepPackExcerpt?: string;
+  sourceJobAnalysisId?: string;
+  sourceInterviewConfigId?: string;
+  verifiedCandidateFacts: LiveInterviewEvidenceItem[];
+  excludedUnverifiedCount: number;
+  externalAiConsented?: boolean;
+}
+
+export interface LiveContextDeliveryStatus {
+  mode: PersonaId;
+  liveSnapshotActive: boolean;
+  careerContextRequested: boolean;
+  careerContextAttached: boolean;
+  cvVersionName?: string;
+  roleTitle?: string;
+  truncatedSections: string[];
+  careerReducedOrOmitted: boolean;
+  summaryIncluded: boolean;
+  consentBlocked?: boolean;
+  careerExcludedReason?: "external-consent-disabled" | "disabled-in-settings" | "none-available";
+  warnings: string[];
+}
+
 export interface SessionContext {
   focus: string;
   instructions: string;
@@ -69,6 +123,8 @@ export interface SessionContext {
   sourceCvName?: string;
   /** Optional Interview Prep pack ID linked to this live session. */
   sourcePrepId?: string;
+  /** Immutable, session-scoped Live Interview setup snapshot (never exported to overlay). */
+  liveInterviewContext?: LiveInterviewContextSnapshot;
 }
 
 export type ThemeMode = "dark" | "light" | "system";
@@ -240,6 +296,7 @@ export type SettingsPatch = DeepPartial<Omit<Settings, "apiKeys">>;
 
 export type LlmErrorCategory =
   | "auth"
+  | "consent-required"
   | "rate-limit"
   | "context-length"
   | "output-limit"
@@ -651,6 +708,8 @@ export interface LlmRequest {
   previousAnswer?: string;
   /** Temporary, current-session-only focus or instructions (never persisted to UserProfile). */
   sessionContext?: SessionContext;
+  /** Explicit per-request confirmation for sending career/interview context to cloud AI. */
+  userConfirmedExternalSend?: boolean;
   /** Session-scoped rolling summary covering earlier turns (historical context only). */
   rollingSummary?: RollingConversationSummary;
 }
@@ -677,6 +736,8 @@ export interface LlmStreamToken {
 export interface LlmStreamEnd {
   requestId: string;
   error?: string;
+  errorCategory?: LlmErrorCategory;
+  contextStatus?: LiveContextDeliveryStatus;
 }
 
 export interface SttTranscribeRequest {

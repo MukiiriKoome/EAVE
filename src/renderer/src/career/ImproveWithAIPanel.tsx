@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Brain,
   Check,
@@ -54,8 +54,9 @@ interface ImproveWithAIPanelProps {
   sourceVersionId: string;
   sourceVersionName: string;
   isOpen: boolean;
+  saving?: boolean;
   onClose: () => void;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onStageProposalInPreview?: (proposal: CvRefinementProposal) => void;
   workflowState: {
     running: boolean;
@@ -230,6 +231,7 @@ export function ImproveWithAIPanel({
   sourceVersionId,
   sourceVersionName,
   isOpen,
+  saving = false,
   onClose,
   onSaveCareer,
   onStageProposalInPreview,
@@ -245,7 +247,7 @@ export function ImproveWithAIPanel({
   );
   const [targetCompany, setTargetCompany] = useState(cvDraft?.company || "");
   const [targetCountry, setTargetCountry] = useState(
-    cvDraft?.targetCountryOrMarket || career.identity.targetCountry || "Kenya",
+    cvDraft?.targetCountryOrMarket || career.identity.targetCountry || "",
   );
   const [userInstructions, setUserInstructions] = useState("");
   const [improvedMarkdown, setImprovedMarkdown] = useState("");
@@ -257,6 +259,7 @@ export function ImproveWithAIPanel({
   } | null>(null);
   const [showDiff, setShowDiff] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const applyingRef = useRef(false);
 
   // Sync metadata cleanly when selected CV version changes while panel is closed or reopened
   useEffect(() => {
@@ -264,7 +267,7 @@ export function ImproveWithAIPanel({
     setJdText(cvDraft?.jobDescription || "");
     setTargetRole(cvDraft?.targetRole || career.targetRoles[0] || career.identity.headline || "");
     setTargetCompany(cvDraft?.company || "");
-    setTargetCountry(cvDraft?.targetCountryOrMarket || career.identity.targetCountry || "Kenya");
+    setTargetCountry(cvDraft?.targetCountryOrMarket || career.identity.targetCountry || "");
   }, [isOpen, cvDraft, career.targetRoles, career.identity.headline, career.identity.targetCountry]);
 
   if (!isOpen) return null;
@@ -308,102 +311,118 @@ export function ImproveWithAIPanel({
   };
 
   const handleApplyToSelected = async () => {
-    if (!improvedMarkdown.trim()) return;
+    if (!improvedMarkdown.trim() || applyingRef.current || saving) return;
+    applyingRef.current = true;
+    try {
+      if (selectedWorkflow.group === "kit") {
+        if (selectedWorkflow.materialKind && isMasterProfile(career)) {
+          const now = Date.now();
+          const nextMaterial = {
+            id: createCareerId("mat"),
+            kind: selectedWorkflow.materialKind,
+            title: targetCompany.trim()
+              ? `${selectedWorkflow.label} — ${targetCompany.trim()}`
+              : selectedWorkflow.label,
+            targetRole: targetRole.trim() || career.identity.headline || "Target Role",
+            company: targetCompany.trim(),
+            countryOrMarket: targetCountry.trim(),
+            contentMarkdown: improvedMarkdown,
+            workflowId: selectedWorkflow.workflowId,
+            sourceCvVersionId: sourceVersionId,
+            sourceCvName: sourceVersionName,
+            sourceCvSnapshot: sourceMarkdown,
+            createdAt: now,
+            updatedAt: now,
+          };
+          const ok = await onSaveCareer(
+            { ...career, materials: [nextMaterial, ...career.materials] } as CareerProfileUnion,
+            `Saved ${selectedWorkflow.label} to Career Materials`,
+          );
+          if (ok === false) return;
+        } else {
+          await copyTextToClipboard(improvedMarkdown);
+          feedback.toast(`Copied ${selectedWorkflow.label} to clipboard`, { tone: "success" });
+        }
+        onClose();
+        return;
+      }
 
-    if (selectedWorkflow.group === "kit") {
-      if (selectedWorkflow.materialKind && isMasterProfile(career)) {
+      if (!cvDraft) {
+        const existingMaster = cvDrafts?.find(v => v.kind === "master" && v.status !== "archived");
         const now = Date.now();
-        const nextMaterial = {
-          id: createCareerId("mat"),
-          kind: selectedWorkflow.materialKind,
-          title: targetCompany.trim()
-            ? `${selectedWorkflow.label} — ${targetCompany.trim()}`
-            : selectedWorkflow.label,
-          targetRole: targetRole.trim() || career.identity.headline || "Target Role",
-          company: targetCompany.trim(),
-          countryOrMarket: targetCountry.trim(),
-          contentMarkdown: improvedMarkdown,
-          workflowId: selectedWorkflow.workflowId,
-          sourceCvVersionId: sourceVersionId,
-          sourceCvName: sourceVersionName,
-          sourceCvSnapshot: sourceMarkdown,
-          createdAt: now,
-          updatedAt: now,
-        };
-        await onSaveCareer(
-          { ...career, materials: [nextMaterial, ...career.materials] } as CareerProfileUnion,
-          `Saved ${selectedWorkflow.label} to Career Materials`,
+        const nextMaster: MasterCVDraft = existingMaster
+          ? updateResumeVersionWithHistory(existingMaster, improvedMarkdown, `Applied ${selectedWorkflow.label}`)
+          : createResumeVersion(
+              {
+                name: "Master CV",
+                kind: "master",
+                targetRole: targetRole.trim() || career.identity.headline || "General",
+                company: "",
+                status: "ready",
+                reviewStatus: "unreviewed",
+                contentMarkdown: improvedMarkdown,
+                note: `Applied ${selectedWorkflow.label}`,
+              },
+              now,
+            );
+        const remaining = cvDrafts?.filter(v => v.id !== nextMaster.id) || [];
+        const ok = await onSaveCareer(
+          { ...career, cvDrafts: [nextMaster, ...remaining] } as CareerProfileUnion,
+          "Applied AI refinements to Master CV (previous snapshot kept in history)",
         );
+        if (ok === false) return;
       } else {
-        await copyTextToClipboard(improvedMarkdown);
-        feedback.toast(`Copied ${selectedWorkflow.label} to clipboard`, { tone: "success" });
+        // Updating ONLY the selected tailored/specialized version — Master CV stays untouched!
+        const updated = updateResumeVersionWithHistory(cvDraft, improvedMarkdown, `Applied ${selectedWorkflow.label}`);
+        const drafts = cvDrafts?.map(v => v.id === cvDraft.id ? updated : v) || [];
+        const ok = await onSaveCareer(
+          { ...career, cvDrafts: drafts } as CareerProfileUnion,
+          `Applied AI refinements to "${cvDraft.name}"`,
+        );
+        if (ok === false) return;
       }
       onClose();
-      return;
+    } finally {
+      applyingRef.current = false;
     }
-
-    if (!cvDraft) {
-      const existingMaster = cvDrafts?.find(v => v.kind === "master" && v.status !== "archived");
-      const now = Date.now();
-      const nextMaster: MasterCVDraft = existingMaster
-        ? updateResumeVersionWithHistory(existingMaster, improvedMarkdown, `Applied ${selectedWorkflow.label}`)
-        : createResumeVersion(
-            {
-              name: "Master CV",
-              kind: "master",
-              targetRole: targetRole.trim() || career.identity.headline || "General",
-              company: "",
-              status: "ready",
-              contentMarkdown: improvedMarkdown,
-              note: `Applied ${selectedWorkflow.label}`,
-            },
-            now,
-          );
-      const remaining = cvDrafts?.filter(v => v.id !== nextMaster.id) || [];
-      await onSaveCareer(
-        { ...career, cvDrafts: [nextMaster, ...remaining] } as CareerProfileUnion,
-        "Applied AI refinements to Master CV (previous snapshot kept in history)",
-      );
-    } else {
-      // Updating ONLY the selected tailored/specialized version — Master CV stays untouched!
-      const updated = updateResumeVersionWithHistory(cvDraft, improvedMarkdown, `Applied ${selectedWorkflow.label}`);
-      const drafts = cvDrafts?.map(v => v.id === cvDraft.id ? updated : v) || [];
-      await onSaveCareer(
-        { ...career, cvDrafts: drafts } as CareerProfileUnion,
-        `Applied AI refinements to "${cvDraft.name}"`,
-      );
-    }
-    onClose();
   };
 
   const handleSaveAsNewVersion = async () => {
-    if (!improvedMarkdown.trim() || !isMasterProfile(career)) return;
-    const now = Date.now();
-    const masterRef = cvDrafts?.find((v) => v.kind === "master" && v.status !== "archived");
-    const versionName = targetCompany.trim()
-      ? `${targetRole || selectedWorkflow.label} — ${targetCompany.trim()}`
-      : `${sourceVersionName} (${selectedWorkflow.label})`;
-    const created = createResumeVersion(
-      {
-        name: versionName.slice(0, 120),
-        kind: "tailored",
-        targetRole: targetRole.trim() || career.identity.headline || "General",
-        company: targetCompany.trim(),
-        sourceVersionId: cvDraft?.sourceVersionId ?? masterRef?.id ?? "master",
-        sourceVersionUpdatedAt: masterRef?.updatedAt ?? career.updatedAt,
-        jobDescription: jdText.trim() || cvDraft?.jobDescription,
-        targetCountryOrMarket: targetCountry.trim(),
-        status: "draft",
-        contentMarkdown: improvedMarkdown,
-        note: `Refined from ${sourceVersionName} via ${selectedWorkflow.label}`,
-      },
-      now,
-    );
-    await onSaveCareer(
-      { ...career, cvDrafts: [created, ...(cvDrafts || [])] },
-      `Saved refined draft as new version "${created.name}"`,
-    );
-    onClose();
+    if (!improvedMarkdown.trim() || !isMasterProfile(career) || applyingRef.current || saving) return;
+    applyingRef.current = true;
+    try {
+      const now = Date.now();
+      const masterRef = cvDrafts?.find((v) => v.kind === "master" && v.status !== "archived");
+      const versionName = targetCompany.trim()
+        ? `${targetRole || selectedWorkflow.label} — ${targetCompany.trim()}`
+        : `${sourceVersionName} (${selectedWorkflow.label})`;
+      const created = createResumeVersion(
+        {
+          name: versionName.slice(0, 120),
+          kind: "tailored",
+          targetRole: targetRole.trim() || career.identity.headline || "General",
+          company: targetCompany.trim(),
+          sourceVersionId: cvDraft?.sourceVersionId ?? masterRef?.id ?? "master",
+          sourceVersionUpdatedAt: masterRef?.updatedAt ?? career.updatedAt,
+          jobDescription: jdText.trim() || cvDraft?.jobDescription,
+          targetCountryOrMarket: targetCountry.trim(),
+          status: "draft",
+          reviewStatus: "unreviewed",
+          contentMarkdown: improvedMarkdown,
+          note: `Refined from ${sourceVersionName} via ${selectedWorkflow.label}`,
+        },
+        now,
+      );
+      const ok = await onSaveCareer(
+        { ...career, cvDrafts: [created, ...(cvDrafts || [])] },
+        `Saved refined draft as new version "${created.name}"`,
+      );
+      if (ok !== false) {
+        onClose();
+      }
+    } finally {
+      applyingRef.current = false;
+    }
   };
 
   const handleOpenInStudioPreview = () => {
@@ -643,8 +662,8 @@ export function ImproveWithAIPanel({
                         <h3 className="font-body-strong text-ink-primary">{selectedWorkflow.label} Ready</h3>
                         {generatedMeta?.skillUsed && (
                           <span className="rounded-full bg-bg-subtle border border-line-subtle px-2 py-0.5 font-caption2 text-ink-secondary">
-                            Skill: {generatedMeta.skillUsed.skillId} (
-                            {generatedMeta.skillUsed.source === "local-skill-file" ? "SKILL.md" : "bundled spec"})
+                            Guide: {generatedMeta.skillUsed.skillId} (
+                            {generatedMeta.skillUsed.source === "local-skill-file" ? "Local guide" : "Built-in guide"})
                           </span>
                         )}
                       </div>
@@ -679,12 +698,12 @@ export function ImproveWithAIPanel({
                       </Button>
                     )}
                     {selectedWorkflow.group === "cv" && isMasterProfile(career) && (
-                      <Button variant="secondary" size="sm" onClick={() => void handleSaveAsNewVersion()} disabled={workflowState.running}>
+                      <Button variant="secondary" size="sm" loading={saving} onClick={() => void handleSaveAsNewVersion()} disabled={workflowState.running || saving}>
                         <Plus size={13} strokeWidth={2} />
                         <span>Save as New Version</span>
                       </Button>
                     )}
-                    <Button variant="primary" size="sm" onClick={() => void handleApplyToSelected()} disabled={workflowState.running}>
+                    <Button variant="primary" size="sm" loading={saving} onClick={() => void handleApplyToSelected()} disabled={workflowState.running || saving}>
                       <Check size={13} strokeWidth={2} />
                       <span>
                         {selectedWorkflow.group === "kit"

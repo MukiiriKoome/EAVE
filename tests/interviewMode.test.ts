@@ -17,6 +17,7 @@ import {
 } from "../src/shared/interview";
 import { buildInterviewOpeningConversation, buildInterviewTurnConversation } from "../src/shared/interviewPrompt";
 import {
+  createInterviewIpcCoordinator,
   finishInterviewSessionWithTransport,
   pauseInterviewSessionInCareer,
   recoverInterruptedInterviewSessions,
@@ -24,6 +25,12 @@ import {
   startInterviewSessionWithTransport,
   submitInterviewAnswerWithTransport,
 } from "../src/main/interviewEngine";
+import {
+  validateInterviewEndPayload,
+  validateInterviewSessionActionPayload,
+  validateInterviewStartPayload,
+  validateInterviewSubmitPayload,
+} from "../src/shared/ipcValidation";
 import {
   getCareerProfile,
   resetCareerProfile,
@@ -518,6 +525,659 @@ test("Interview simulator full lifecycle: clarification without scoring, 10/10 &
     setCareerStorePathForTests(null);
     setOriginalDocumentsDirForTests(null);
     clearStagedArchiveBackupsForTests();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Interview answer retry integrity: single answer record, stale unscored cleanup, clarification idempotency, post-eval boundary, and recovery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eave-interview-retry-integrity-"));
+  const careerPath = join(dir, "career-profile.json");
+  setCareerStorePathForTests(careerPath);
+  try {
+    const career = createDefaultMasterProfile();
+    const cfg = createInterviewConfig({
+      id: "icfg-retry",
+      company: "PawaPay",
+      roleTitle: "Senior SRE",
+      interviewerName: "Njeri",
+      durationMinutes: 20,
+      jobDescription: "Operate multi-region Kubernetes clusters and zero-downtime Postgres upgrades.",
+      focusAreas: ["Incident Response", "Database Reliability"],
+    });
+    const settings = makeTestSettings("ollama");
+    const started = await startInterviewSessionWithTransport({
+      career: saveCareerProfile({ ...career, interviewConfigs: [cfg] }),
+      settings,
+      configId: "icfg-retry",
+      conversationId: "conv-retry-1",
+      callerSignal: new AbortController().signal,
+      now: 1_000,
+      transport: async () => ({
+        text: JSON.stringify({
+          introText: "Hi, I'm Njeri. Let's begin.",
+          questionText: "How did you isolate the blast radius during your worst production incident?",
+          focusArea: "Incident Response",
+          targetSkill: "Incident isolation",
+          questionType: "experience",
+        }),
+        inputTokens: 80,
+        outputTokens: 40,
+      }),
+    });
+    assert.equal(started.ok, true);
+    const sessId = started.session!.id;
+    const q1Id = started.session!.currentQuestionId!;
+    let currentCareer = saveCareerProfile(started.career!);
+
+    // A. Clarification replay with same submissionKey is idempotent (no duplicate clarification or LLM call)
+    const clarFirst = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "Do you mean database incidents specifically?",
+      submissionKey: "sub-clar-1",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 2_000,
+      transport: async () => ({
+        text: JSON.stringify({
+          intent: "clarification",
+          clarificationReply: "Any major production outage works — explain how you contained blast radius.",
+          nextAction: "wait_for_answer",
+        }),
+        inputTokens: 80,
+        outputTokens: 30,
+      }),
+    });
+    assert.equal(clarFirst.ok, true);
+    assert.equal(clarFirst.session!.clarifications.length, 1);
+    currentCareer = saveCareerProfile(clarFirst.career!);
+
+    let replayClarCalls = 0;
+    const clarReplay = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "Do you mean database incidents specifically?",
+      submissionKey: "sub-clar-1",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 2_500,
+      transport: async () => {
+        replayClarCalls += 1;
+        throw new Error("Clarification replay must not contact LLM");
+      },
+    });
+    assert.equal(clarReplay.ok, true);
+    assert.equal(replayClarCalls, 0);
+    assert.equal(clarReplay.session!.clarifications.length, 1);
+    assert.equal(clarReplay.session!.answers.filter((a) => a.submissionKey === "sub-clar-1").length, 1);
+
+    // B. Multiple consecutive failures with same submissionKey -> single preserved answer record, 0 evaluations, Q1 intact
+    const ansFail1 = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "We cordoned the failing availability zone and drained read replicas.",
+      submissionKey: "sub-q1-final",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 3_000,
+      transport: async () => {
+        throw new Error("Transient 503");
+      },
+    });
+    assert.equal(ansFail1.ok, false);
+    assert.equal(ansFail1.session!.answers.filter((a) => !a.isClarificationRequest).length, 1);
+    const preservedId = ansFail1.session!.lastFailedSubmission!.answerId;
+    currentCareer = saveCareerProfile(ansFail1.career!);
+
+    const ansFail2 = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "We cordoned the failing availability zone and drained read replicas.",
+      submissionKey: "sub-q1-final",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 4_000,
+      transport: async () => ({
+        text: "NOT_VALID_JSON",
+        inputTokens: 90,
+        outputTokens: 10,
+      }),
+    });
+    assert.equal(ansFail2.ok, false);
+    assert.equal(ansFail2.session!.answers.filter((a) => !a.isClarificationRequest).length, 1);
+    assert.equal(ansFail2.session!.answers.find((a) => a.submissionKey === "sub-q1-final")?.id, preservedId);
+    assert.equal(ansFail2.session!.messages.filter((m) => m.role === "candidate" && m.answerId === preservedId).length, 1);
+    currentCareer = saveCareerProfile(ansFail2.career!);
+
+    // C. Interrupted across failed attempt -> recover + resume -> retry same submissionKey succeeds with 1 answer, 1 eval, 1 advance
+    const recoveredAfterCrash = recoverInterruptedInterviewSessions(currentCareer, 4_500);
+    assert.equal(recoveredAfterCrash.changed, true);
+    const resumedAfterCrash = resumeInterviewSessionInCareer(recoveredAfterCrash.career, sessId, 5_000);
+    assert.ok(resumedAfterCrash);
+    currentCareer = saveCareerProfile(resumedAfterCrash.career);
+
+    const retrySucceeds = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "We cordoned the failing availability zone and drained read replicas.",
+      submissionKey: "sub-q1-final",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 6_000,
+      transport: async () => ({
+        text: JSON.stringify({
+          intent: "answer",
+          score: 8,
+          earnedMarks: "Named AZ cordoning and replica drain.",
+          mainDeductionOrWhyFullMarks: "Missing exact recovery SLA metrics.",
+          feedback: "Good isolation via AZ cordoning and replica drain.",
+          exampleAnswer: "I cordoned the unhealthy zone and drained replica traffic within [N minutes].",
+          nextAction: "ask_next_main",
+          nextQuestion: {
+            promptText: "How do you validate Postgres minor upgrades before cutover?",
+            focusArea: "Database Reliability",
+            targetSkill: "Upgrade validation",
+            questionType: "technical",
+          },
+        }),
+        inputTokens: 120,
+        outputTokens: 90,
+      }),
+    });
+    assert.equal(retrySucceeds.ok, true);
+    const q1Answers = retrySucceeds.session!.answers.filter((a) => a.questionId === q1Id && !a.isClarificationRequest);
+    assert.equal(q1Answers.length, 1);
+    assert.equal(q1Answers[0].id, preservedId);
+    assert.equal(q1Answers[0].text, "We cordoned the failing availability zone and drained read replicas.");
+    assert.equal(retrySucceeds.session!.messages.filter((m) => m.role === "candidate" && m.answerId === preservedId).length, 1);
+    assert.equal(retrySucceeds.session!.evaluations.filter((e) => e.questionId === q1Id).length, 1);
+    assert.equal(retrySucceeds.session!.evaluations[0].answerId, preservedId);
+    assert.equal(retrySucceeds.session!.questions.length, 2);
+    const q2Id = retrySucceeds.session!.currentQuestionId!;
+    assert.notEqual(q2Id, q1Id);
+    assert.equal(retrySucceeds.session!.lastFailedSubmission, undefined);
+    // Original clarification on Q1 was preserved cleanly
+    assert.equal(retrySucceeds.session!.clarifications.length, 1);
+    currentCareer = saveCareerProfile(retrySucceeds.career!);
+
+    // D. Replaying already-completed submissionKey leaves session byte-for-byte unchanged with zero LLM calls
+    let replayCalls = 0;
+    const replayDone = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "We cordoned the failing availability zone and drained read replicas.",
+      submissionKey: "sub-q1-final",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 7_000,
+      transport: async () => {
+        replayCalls += 1;
+        throw new Error("Already completed submission must not invoke LLM");
+      },
+    });
+    assert.equal(replayDone.ok, true);
+    assert.equal(replayCalls, 0);
+    assert.deepEqual(replayDone.session, currentCareer.interviewSessions![0]);
+
+    // E. Failed submission with key K_old on Q2 followed by new submission K_new replaces stale unscored K_old cleanly
+    const q2FailOld = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "Draft abandoned answer.",
+      submissionKey: "sub-q2-old",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 8_000,
+      transport: async () => {
+        throw new Error("Network drop");
+      },
+    });
+    assert.equal(q2FailOld.ok, false);
+    const oldFailedId = q2FailOld.session!.lastFailedSubmission!.answerId;
+    currentCareer = saveCareerProfile(q2FailOld.career!);
+
+    // F. Also verify post-eval completion boundary (evaluation succeeds + nextAction=complete_interview + synthesis fails -> deterministic report completes with 1 answer for Q2)
+    let callNumOnQ2 = 0;
+    const q2NewComplete = await submitInterviewAnswerWithTransport({
+      career: currentCareer,
+      settings,
+      sessionId: sessId,
+      answerText: "We run pg_upgrade --check on a restored snapshot and replay read queries.",
+      submissionKey: "sub-q2-new",
+      inputSource: "manual",
+      callerSignal: new AbortController().signal,
+      now: 9_000,
+      transport: async () => {
+        callNumOnQ2 += 1;
+        if (callNumOnQ2 === 1) {
+          return {
+            text: JSON.stringify({
+              intent: "answer",
+              score: 9,
+              earnedMarks: "Used pg_upgrade --check and shadow read replay.",
+              mainDeductionOrWhyFullMarks: "Missing rollback snapshot retention time.",
+              feedback: "Solid pre-cutover validation.",
+              exampleAnswer: "I verified schema compatibility with pg_upgrade --check and replayed production reads on a clone.",
+              nextAction: "complete_interview",
+            }),
+            inputTokens: 100,
+            outputTokens: 80,
+          };
+        }
+        // Synthesis call fails -> deterministic fallback must still finalize cleanly
+        throw new Error("Synthesis timeout");
+      },
+    });
+    assert.equal(q2NewComplete.ok, true);
+    assert.equal(q2NewComplete.session!.status, "completed");
+    assert.ok(q2NewComplete.session!.finalReport);
+    // Stale unscored sub-q2-old and its orphan candidate message must be gone; only sub-q2-new remains for Q2
+    const q2Answers = q2NewComplete.session!.answers.filter((a) => a.questionId === q2Id);
+    assert.equal(q2Answers.length, 1);
+    assert.equal(q2Answers[0].submissionKey, "sub-q2-new");
+    assert.equal(q2NewComplete.session!.answers.some((a) => a.id === oldFailedId), false);
+    assert.equal(q2NewComplete.session!.messages.some((m) => m.answerId === oldFailedId), false);
+    assert.equal(q2NewComplete.session!.evaluations.filter((e) => e.questionId === q2Id).length, 1);
+    assert.equal(q2NewComplete.session!.finalReport!.overallScore, 8.5);
+  } finally {
+    setCareerStorePathForTests(null);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Interview IPC boundary & sessionGeneration validation: rejects missing/stale/post-completion payloads, aborts mid-flight invalidations, and serializes concurrent submissions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eave-interview-ipc-gen-"));
+  const careerPath = join(dir, "career-profile.json");
+  setCareerStorePathForTests(careerPath);
+  try {
+    // 1. Payload validators block bypass attempts (missing, negative, float, string sessionGeneration)
+    assert.throws(() => validateInterviewStartPayload({ requestId: "r1", conversationId: "c1" }), /sessionGeneration/);
+    assert.throws(() => validateInterviewStartPayload({ requestId: "r1", conversationId: "c1", sessionGeneration: -1 }), /sessionGeneration/);
+    assert.throws(
+      () =>
+        validateInterviewSubmitPayload({
+          requestId: "r1",
+          sessionId: "s1",
+          answerText: "Hello",
+          submissionKey: "k1",
+          inputSource: "manual",
+        }),
+      /sessionGeneration/,
+    );
+    assert.throws(
+      () =>
+        validateInterviewSubmitPayload({
+          requestId: "r1",
+          sessionId: "s1",
+          answerText: "Hello",
+          submissionKey: "k1",
+          inputSource: "manual",
+          sessionGeneration: 1.5,
+        }),
+      /sessionGeneration/,
+    );
+    assert.throws(() => validateInterviewSessionActionPayload({ sessionId: "s1" }), /sessionGeneration/);
+    assert.throws(() => validateInterviewEndPayload({ requestId: "r1", sessionId: "s1", sessionGeneration: "2" }), /sessionGeneration/);
+
+    const validParsed = validateInterviewSubmitPayload({
+      requestId: "r1",
+      sessionId: "s1",
+      answerText: "Canary rollout",
+      submissionKey: "k1",
+      inputSource: "manual",
+      sessionGeneration: 2,
+    });
+    assert.equal(validParsed.sessionGeneration, 2);
+
+    // Setup coordinator connected to real careerStore persistence & mocked generation/transport
+    const senderId = 101;
+    let senderGeneration = 2;
+    let transportCalls = 0;
+    let nowClock = 10_000;
+    let customTransportHandler:
+      | ((meta: { requestId: string }, signal: AbortSignal) => Promise<{ text: string; inputTokens: number | null; outputTokens: number | null }>)
+      | null = null;
+
+    const cfg = createInterviewConfig({
+      id: "icfg-ipc",
+      company: "TwigaCloud",
+      roleTitle: "Principal Engineer",
+      interviewerName: "Amina",
+      durationMinutes: 20,
+      jobDescription: "Build low-latency distributed API gateways.",
+      focusAreas: ["API Architecture", "Reliability"],
+    });
+    saveCareerProfile({ ...createDefaultMasterProfile(), interviewConfigs: [cfg] });
+    const settings = makeTestSettings("ollama");
+
+    const coordinator = createInterviewIpcCoordinator({
+      getSenderGeneration: (id) => (id === senderId ? senderGeneration : 0),
+      trackSenderGeneration: (id, gen) => {
+        if (id === senderId && gen > senderGeneration) senderGeneration = gen;
+      },
+      getCareerProfile,
+      saveCareerProfile,
+      getSettings: () => settings,
+      now: () => (nowClock += 100),
+      runTransport: async (_s, _conv, _maxTok, signal, meta) => {
+        transportCalls += 1;
+        if (customTransportHandler) {
+          return customTransportHandler(meta, signal);
+        }
+        return {
+          text: JSON.stringify({
+            introText: "Welcome to TwigaCloud.",
+            questionText: "Describe how you rate-limit multi-tenant API traffic.",
+            focusArea: "API Architecture",
+            targetSkill: "Rate limiting",
+            questionType: "technical",
+          }),
+          inputTokens: 80,
+          outputTokens: 40,
+        };
+      },
+    });
+
+    // 2. Stale generation rejected BEFORE touching LLM or persisted store
+    const staleStart = await coordinator.start(
+      senderId,
+      { requestId: "st-old", configId: "icfg-ipc", conversationId: "c-old", sessionGeneration: 1 },
+      () => true,
+    );
+    assert.equal(staleStart.ok, false);
+    assert.equal(staleStart.errorCode, "stale-session");
+    assert.equal(transportCalls, 0);
+
+    // 3. Valid current-generation start succeeds
+    const started = await coordinator.start(
+      senderId,
+      { requestId: "st-2", configId: "icfg-ipc", conversationId: "c-2", sessionGeneration: 2 },
+      () => true,
+    );
+    assert.equal(started.ok, true);
+    const sessId = started.session!.id;
+
+    // 4. Stale submit / pause / resume / end rejected when senderGeneration has advanced to 3
+    senderGeneration = 3;
+    const staleSubmit = await coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-old",
+        sessionId: sessId,
+        answerText: "Token bucket in Redis",
+        submissionKey: "k-stale",
+        inputSource: "manual",
+        sessionGeneration: 2,
+      },
+      () => true,
+    );
+    assert.equal(staleSubmit.ok, false);
+    assert.equal(staleSubmit.errorCode, "stale-session");
+    assert.equal(coordinator.pause(senderId, { sessionId: sessId, sessionGeneration: 2 }).errorCode, "stale-session");
+    assert.equal(coordinator.resume(senderId, { sessionId: sessId, sessionGeneration: 2 }).errorCode, "stale-session");
+    const staleEnd = await coordinator.end(
+      senderId,
+      { requestId: "end-old", sessionId: sessId, sessionGeneration: 2 },
+      () => true,
+    );
+    assert.equal(staleEnd.ok, false);
+    assert.equal(staleEnd.errorCode, "stale-session");
+    assert.equal(transportCalls, 1);
+
+    // 5. Same-generation failure then valid retry succeeds cleanly with 1 answer record
+    customTransportHandler = async () => {
+      throw new Error("Simulated transient error");
+    };
+    const failedSub = await coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-g3-1",
+        sessionId: sessId,
+        answerText: "Token bucket backed by Redis Lua scripts.",
+        submissionKey: "k-g3-1",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    assert.equal(failedSub.ok, false);
+    assert.equal(failedSub.errorCode, "provider-error");
+
+    customTransportHandler = async () => ({
+      text: JSON.stringify({
+        intent: "answer",
+        score: 9,
+        earnedMarks: "Atomic Redis Lua token bucket.",
+        mainDeductionOrWhyFullMarks: "Omitted burst fallback when Redis is unavailable.",
+        feedback: "Strong atomic design.",
+        exampleAnswer: "We used atomic Redis Lua token buckets and fell back to [in-memory local caps].",
+        nextAction: "ask_next_main",
+        nextQuestion: {
+          promptText: "How do you prevent cascading retries upstream?",
+          focusArea: "Reliability",
+          targetSkill: "Load shedding",
+          questionType: "judgement",
+        },
+      }),
+      inputTokens: 100,
+      outputTokens: 60,
+    });
+    const retrySub = await coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-g3-retry",
+        sessionId: sessId,
+        answerText: "Token bucket backed by Redis Lua scripts.",
+        submissionKey: "k-g3-1",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    assert.equal(retrySub.ok, true);
+    assert.equal(retrySub.session!.answers.length, 1);
+    assert.equal(retrySub.session!.evaluations.length, 1);
+
+    // 6. Replay of already-processed submissionKey in current generation -> no-op, zero extra LLM calls
+    const beforeReplayCalls = transportCalls;
+    const replaySub = await coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-g3-replay",
+        sessionId: sessId,
+        answerText: "Token bucket backed by Redis Lua scripts.",
+        submissionKey: "k-g3-1",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    assert.equal(replaySub.ok, true);
+    assert.equal(transportCalls, beforeReplayCalls);
+    assert.equal(replaySub.session!.answers.length, 1);
+
+    // 7. Concurrent identical submissions serialize -> LLM called once, 1 answer, 1 evaluation for Q2
+    let resolveDelayed!: (val: { text: string; inputTokens: number | null; outputTokens: number | null }) => void;
+    let delayedHits = 0;
+    customTransportHandler = async () => {
+      delayedHits += 1;
+      return new Promise((resolve) => {
+        resolveDelayed = resolve;
+      });
+    };
+    const p1 = coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-conc-1",
+        sessionId: sessId,
+        answerText: "Jittered backoff plus circuit breakers.",
+        submissionKey: "k-g3-q2",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    const p2 = coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-conc-2",
+        sessionId: sessId,
+        answerText: "Jittered backoff plus circuit breakers.",
+        submissionKey: "k-g3-q2",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    resolveDelayed({
+      text: JSON.stringify({
+        intent: "answer",
+        score: 8,
+        earnedMarks: "Backoff with jitter and circuit breakers.",
+        mainDeductionOrWhyFullMarks: "Missing retry budget cap.",
+        feedback: "Good jittered backoff.",
+        exampleAnswer: "We paired exponential jitter with a [10%] retry budget cap.",
+        nextAction: "ask_followup",
+        nextQuestion: {
+          promptText: "Where would you enforce that retry budget?",
+          focusArea: "Reliability",
+          targetSkill: "Retry budgets",
+          questionType: "technical",
+        },
+      }),
+      inputTokens: 100,
+      outputTokens: 60,
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(delayedHits, 1);
+    assert.equal(r2.session!.answers.length, 2);
+    assert.equal(r2.session!.evaluations.length, 2);
+
+    // 8. Generation invalidation mid-flight aborts in-flight submit and discards stale write
+    customTransportHandler = async () => {
+      // Simulate slow LLM finishing even if signal wasn't awaited inside mock
+      await new Promise((r) => setTimeout(r, 25));
+      return {
+        text: JSON.stringify({
+          intent: "answer",
+          score: 10,
+          earnedMarks: "At ingress",
+          mainDeductionOrWhyFullMarks: "Full marks",
+          feedback: "Good",
+          exampleAnswer: "At the ingress gateway.",
+          nextAction: "ask_next_main",
+        }),
+        inputTokens: 50,
+        outputTokens: 40,
+      };
+    };
+    const inFlightSubmit = coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-inflight-inv",
+        sessionId: sessId,
+        answerText: "At the edge proxy.",
+        submissionKey: "k-g3-q3",
+        inputSource: "manual",
+        sessionGeneration: 3,
+      },
+      () => true,
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    senderGeneration = 4;
+    const abortedCount = coordinator.invalidateSender(senderId);
+    assert.equal(abortedCount, 1);
+    const invResult = await inFlightSubmit;
+    assert.equal(invResult.ok, false);
+    assert.equal(invResult.errorCode, "stale-session");
+    // Persisted disk state must NOT contain k-g3-q3
+    const persistedAfterInv = (getCareerProfile() as ReturnType<typeof createDefaultMasterProfile>).interviewSessions!.find(
+      (s) => s.id === sessId,
+    )!;
+    assert.equal(persistedAfterInv.answers.some((a) => a.submissionKey === "k-g3-q3"), false);
+
+    // 9. Pause racing an in-flight submission aborts the submission and keeps persisted status "paused"
+    customTransportHandler = async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        text: JSON.stringify({
+          intent: "answer",
+          score: 8,
+          earnedMarks: "Buffered",
+          mainDeductionOrWhyFullMarks: "Missing metric",
+          feedback: "Good",
+          exampleAnswer: "At ingress.",
+          nextAction: "ask_next_main",
+        }),
+        inputTokens: 50,
+        outputTokens: 40,
+      };
+    };
+    const raceSub = coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-pause-race",
+        sessionId: sessId,
+        answerText: "At ingress",
+        submissionKey: "k-pause-race",
+        inputSource: "manual",
+        sessionGeneration: 4,
+      },
+      () => true,
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    const pauseRaceRes = coordinator.pause(senderId, { sessionId: sessId, sessionGeneration: 4 });
+    assert.equal(pauseRaceRes.ok, true);
+    const raceSubRes = await raceSub;
+    assert.equal(raceSubRes.ok, false);
+    assert.equal(raceSubRes.errorCode, "cancelled");
+    const persistedAfterPauseRace = (getCareerProfile() as ReturnType<typeof createDefaultMasterProfile>).interviewSessions!.find(
+      (s) => s.id === sessId,
+    )!;
+    assert.equal(persistedAfterPauseRace.status, "paused");
+    assert.equal(persistedAfterPauseRace.answers.some((a) => a.submissionKey === "k-pause-race"), false);
+
+    // 10. Resume -> End in current generation 4, then reject submission after completion
+    assert.equal(coordinator.resume(senderId, { sessionId: sessId, sessionGeneration: 4 }).ok, true);
+    customTransportHandler = async () => {
+      throw new Error("Offline synthesis");
+    };
+    const ended = await coordinator.end(
+      senderId,
+      { requestId: "end-g4", sessionId: sessId, sessionGeneration: 4 },
+      () => true,
+    );
+    assert.equal(ended.ok, true);
+    assert.equal(ended.session!.status, "completed");
+
+    const callsBeforePostComplete = transportCalls;
+    const afterComplete = await coordinator.submitAnswer(
+      senderId,
+      {
+        requestId: "sub-after-complete",
+        sessionId: sessId,
+        answerText: "Late answer after completion",
+        submissionKey: "k-after-complete",
+        inputSource: "manual",
+        sessionGeneration: 4,
+      },
+      () => true,
+    );
+    assert.equal(afterComplete.ok, false);
+    assert.equal(afterComplete.errorCode, "invalid-state");
+    assert.equal(transportCalls, callsBeforePostComplete);
+  } finally {
+    setCareerStorePathForTests(null);
     rmSync(dir, { recursive: true, force: true });
   }
 });

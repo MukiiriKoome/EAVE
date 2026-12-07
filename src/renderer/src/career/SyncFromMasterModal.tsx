@@ -29,7 +29,7 @@ interface Props {
     cancel: () => void;
   };
   onClose: () => void;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
 }
 
 /**
@@ -99,10 +99,11 @@ export function SyncFromMasterModal({
       jobDescription: jdText.trim() || draft.jobDescription,
     };
     const nextDrafts = career.cvDrafts.map((d) => (d.id === draft.id ? updatedDraft : d));
-    await onSaveCareer(
+    const ok = await onSaveCareer(
       { ...career, cvDrafts: nextDrafts },
       `Synced "${draft.name}" from Master CV`,
     );
+    if (ok === false) return;
     setProposedMd("");
     onClose();
   };

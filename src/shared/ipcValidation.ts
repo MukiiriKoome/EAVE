@@ -25,17 +25,24 @@ import {
   VALID_COMMUNICATION_STYLES,
 } from "./profile";
 import { SUMMARY_MAX_BATCH_TURNS, validateRollingSummary } from "./summary";
+import type {
+  PendingCvImportState,
+  UnsavedCvDraftState,
+} from "./careerLifecycle";
 import {
   assertCareerProfileNoSecrets,
   assertRawCareerPayloadWithinLimit,
   MAX_CAREER_JSON_BYTES,
+  normalizeLiveInterviewSessionRecord,
   validateCareerRecordShape,
   validateMasterProfile,
   type CareerProfile,
   type CareerProfileUnion,
+  type LiveInterviewSessionRecord,
   type MasterProfile,
 } from "./career";
 import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId, type RefinementScope } from "./careerWorkflows";
+import { validateLiveInterviewSnapshotPayload } from "./liveInterviewContext";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -632,15 +639,30 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
       typeof rawSourceCvVersionId === "string" ? rawSourceCvVersionId.trim() : "";
     const sourceCvName = typeof rawSourceCvName === "string" ? rawSourceCvName.trim() : "";
     const sourcePrepId = typeof rawSourcePrepId === "string" ? rawSourcePrepId.trim() : "";
-    if (focusText || instructionsText || sourceCvVersionId) {
+    let liveInterviewContext: SessionContext["liveInterviewContext"] | undefined;
+    if (input.sessionContext.liveInterviewContext !== undefined) {
+      const validSnapshot = validateLiveInterviewSnapshotPayload(
+        input.sessionContext.liveInterviewContext,
+      );
+      if (!validSnapshot) return null;
+      liveInterviewContext = validSnapshot;
+    }
+    if (focusText || instructionsText || sourceCvVersionId || liveInterviewContext) {
       sessionContext = {
         focus: focusText,
         instructions: instructionsText,
         ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
         ...(sourceCvName ? { sourceCvName } : {}),
         ...(sourcePrepId ? { sourcePrepId } : {}),
+        ...(liveInterviewContext ? { liveInterviewContext } : {}),
       };
     }
+  }
+
+  let userConfirmedExternalSend: boolean | undefined;
+  if (input.userConfirmedExternalSend !== undefined) {
+    if (typeof input.userConfirmedExternalSend !== "boolean") return null;
+    userConfirmedExternalSend = input.userConfirmedExternalSend;
   }
 
   let rollingSummary: RollingConversationSummary | undefined;
@@ -651,10 +673,21 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     rollingSummary = validSummary;
   }
 
+  const liveSnapshotChars = sessionContext?.liveInterviewContext
+    ? sessionContext.liveInterviewContext.cvMarkdownSnapshot.length +
+      sessionContext.liveInterviewContext.jobDescription.length +
+      sessionContext.liveInterviewContext.roleTitle.length +
+      (sessionContext.liveInterviewContext.prepPackExcerpt?.length ?? 0)
+    : 0;
+
   let totalConversationChars =
     focus.length +
     (previousAnswer?.length ?? 0) +
-    (sessionContext ? sessionContext.focus.length + sessionContext.instructions.length : 0);
+    (sessionContext ? sessionContext.focus.length + sessionContext.instructions.length : 0) +
+    liveSnapshotChars;
+  if (totalConversationChars > MAX_LLM_TOTAL_CONVERSATION_CHARS) {
+    return null;
+  }
   for (const item of history) {
     totalConversationChars += item.text.length;
     if (totalConversationChars > MAX_LLM_TOTAL_CONVERSATION_CHARS) {
@@ -674,6 +707,7 @@ export function validateLlmRequest(input: unknown): LlmRequest | null {
     ...(input.shorter !== undefined ? { shorter: input.shorter } : {}),
     ...(previousAnswer !== undefined ? { previousAnswer } : {}),
     ...(sessionContext !== undefined ? { sessionContext } : {}),
+    ...(userConfirmedExternalSend !== undefined ? { userConfirmedExternalSend } : {}),
     ...(rollingSummary !== undefined ? { rollingSummary } : {}),
   };
 }
@@ -1406,6 +1440,7 @@ export function validateInterviewStartPayload(input: unknown): {
   configId?: string;
   inlineConfig?: Record<string, unknown>;
   conversationId: string;
+  sessionGeneration: number;
   userConfirmedExternalSend?: boolean;
 } {
   if (!isPlainObject(input)) {
@@ -1417,6 +1452,10 @@ export function validateInterviewStartPayload(input: unknown): {
   if (!requestId || !conversationId) {
     throw new Error("Interview start requires requestId and conversationId.");
   }
+  const sessionGeneration = validateSessionGeneration(clean.sessionGeneration);
+  if (sessionGeneration === null) {
+    throw new Error("Interview start requires a valid sessionGeneration.");
+  }
   const configId = (asBoundedString(clean.configId, 80) ?? "").trim();
   const inlineConfig = isPlainObject(clean.inlineConfig)
     ? validateInterviewConfigPayload(clean.inlineConfig)
@@ -1426,6 +1465,7 @@ export function validateInterviewStartPayload(input: unknown): {
     ...(configId ? { configId } : {}),
     ...(inlineConfig ? { inlineConfig } : {}),
     conversationId,
+    sessionGeneration,
     ...(clean.userConfirmedExternalSend === true ? { userConfirmedExternalSend: true } : {}),
   };
 }
@@ -1436,6 +1476,7 @@ export function validateInterviewSubmitPayload(input: unknown): {
   answerText: string;
   submissionKey: string;
   inputSource: "manual" | "voice";
+  sessionGeneration: number;
   userConfirmedExternalSend?: boolean;
 } {
   if (!isPlainObject(input)) {
@@ -1449,6 +1490,10 @@ export function validateInterviewSubmitPayload(input: unknown): {
   if (!requestId || !sessionId || !submissionKey || !answerText) {
     throw new Error("Missing required interview submission fields.");
   }
+  const sessionGeneration = validateSessionGeneration(clean.sessionGeneration);
+  if (sessionGeneration === null) {
+    throw new Error("Interview submission requires a valid sessionGeneration.");
+  }
   if (looksLikeSecretValue(answerText)) {
     throw new Error("Secrets or API keys cannot be submitted inside interview answers.");
   }
@@ -1458,13 +1503,34 @@ export function validateInterviewSubmitPayload(input: unknown): {
     answerText,
     submissionKey,
     inputSource: clean.inputSource === "voice" ? "voice" : "manual",
+    sessionGeneration,
     ...(clean.userConfirmedExternalSend === true ? { userConfirmedExternalSend: true } : {}),
   };
+}
+
+export function validateInterviewSessionActionPayload(input: unknown): {
+  sessionId: string;
+  sessionGeneration: number;
+} {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid interview session action payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const sessionId = (asBoundedString(clean.sessionId, 80) ?? "").trim();
+  if (!sessionId) {
+    throw new Error("Interview action requires a valid sessionId.");
+  }
+  const sessionGeneration = validateSessionGeneration(clean.sessionGeneration);
+  if (sessionGeneration === null) {
+    throw new Error("Interview action requires a valid sessionGeneration.");
+  }
+  return { sessionId, sessionGeneration };
 }
 
 export function validateInterviewEndPayload(input: unknown): {
   requestId: string;
   sessionId: string;
+  sessionGeneration: number;
 } {
   if (!isPlainObject(input)) {
     throw new Error("Invalid interview end payload.");
@@ -1475,5 +1541,128 @@ export function validateInterviewEndPayload(input: unknown): {
   if (!requestId || !sessionId) {
     throw new Error("Interview end requires requestId and sessionId.");
   }
-  return { requestId, sessionId };
+  const sessionGeneration = validateSessionGeneration(clean.sessionGeneration);
+  if (sessionGeneration === null) {
+    throw new Error("Interview end requires a valid sessionGeneration.");
+  }
+  return { requestId, sessionId, sessionGeneration };
+}
+
+export function validateLiveInterviewSessionRecordPayload(input: unknown): LiveInterviewSessionRecord {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid Live Interview session payload.");
+  }
+  assertRawCareerPayloadWithinLimit(input, 512_000);
+  const stripped = stripDangerousKeys(input);
+  assertCareerProfileNoSecrets(stripped);
+  const normalized = normalizeLiveInterviewSessionRecord(stripped);
+  if (!normalized) {
+    throw new Error("Invalid or incomplete Live Interview session record.");
+  }
+  return normalized;
+}
+
+export function validateSessionRecordIdPayload(input: unknown): string {
+  if (typeof input !== "string") {
+    throw new Error("Invalid session identifier.");
+  }
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 80) {
+    throw new Error("Invalid session identifier.");
+  }
+  return trimmed;
+}
+
+export function validateStagingIdPayload(input: unknown): string {
+  if (typeof input !== "string") {
+    throw new Error("Invalid staged document identifier.");
+  }
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 120 || !/^stg-[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    throw new Error("Invalid staged document identifier.");
+  }
+  return trimmed;
+}
+
+export function validateUnsavedCvDraftPayload(input: unknown): UnsavedCvDraftState {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid unsaved CV draft payload.");
+  }
+  assertRawCareerPayloadWithinLimit(input, 512_000);
+  const clean = stripDangerousKeys(input);
+  assertCareerProfileNoSecrets(clean);
+  const draftId = (asBoundedString(clean.draftId, 120) ?? "").trim();
+  const draftName = (asBoundedString(clean.draftName, 200) ?? "").trim() || "Untitled CV";
+  const contentMarkdown = typeof clean.contentMarkdown === "string" ? clean.contentMarkdown : "";
+  if (!draftId || !contentMarkdown.trim() || contentMarkdown.length > 250_000) {
+    throw new Error("Invalid unsaved CV draft content.");
+  }
+  const baseUpdatedAt =
+    typeof clean.baseUpdatedAt === "number" && Number.isFinite(clean.baseUpdatedAt)
+      ? clean.baseUpdatedAt
+      : 0;
+  const savedAt =
+    typeof clean.savedAt === "number" && Number.isFinite(clean.savedAt) && clean.savedAt > 0
+      ? clean.savedAt
+      : Date.now();
+  return {
+    draftId,
+    draftName,
+    contentMarkdown,
+    baseUpdatedAt,
+    savedAt,
+  };
+}
+
+export function validateOptionalDraftIdPayload(input: unknown): string | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== "string") {
+    throw new Error("Invalid draft identifier.");
+  }
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 120) {
+    throw new Error("Invalid draft identifier.");
+  }
+  return trimmed;
+}
+
+export function validatePendingCvImportPayload(input: unknown): PendingCvImportState {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid pending CV import payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  assertCareerProfileNoSecrets(clean);
+  const fileName = (asBoundedString(clean.fileName, 260) ?? "").trim();
+  const mode = clean.mode;
+  if (!fileName || (mode !== "local" && mode !== "ai")) {
+    throw new Error("Invalid pending CV import metadata.");
+  }
+  const savedAt =
+    typeof clean.savedAt === "number" && Number.isFinite(clean.savedAt) && clean.savedAt > 0
+      ? clean.savedAt
+      : Date.now();
+  const rawStagingId = asBoundedString(clean.stagingId, 120)?.trim();
+  const stagingId =
+    rawStagingId && /^stg-[a-zA-Z0-9._-]+$/.test(rawStagingId) ? rawStagingId : undefined;
+  const format =
+    clean.format === "pdf" || clean.format === "docx" || clean.format === "txt"
+      ? clean.format
+      : undefined;
+  const sha256 = asBoundedString(clean.sha256, 128)?.trim() || undefined;
+  const byteSize =
+    typeof clean.byteSize === "number" &&
+    Number.isFinite(clean.byteSize) &&
+    clean.byteSize > 0 &&
+    clean.byteSize <= 10 * 1024 * 1024
+      ? Math.round(clean.byteSize)
+      : undefined;
+  return {
+    fileName,
+    mode,
+    savedAt,
+    ...(stagingId ? { stagingId } : {}),
+    ...(format ? { format } : {}),
+    ...(sha256 ? { sha256 } : {}),
+    ...(byteSize ? { byteSize } : {}),
+  };
 }

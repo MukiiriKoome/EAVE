@@ -19,6 +19,14 @@ const STARTERS = [
   "describe",
   "explain",
   "walk me",
+  "talk me through",
+  "share an example",
+  "share a time",
+  "how would you",
+  "how did you",
+  "what would you",
+  "why do you",
+  "why did you",
   "give me",
   "write",
   "implement",
@@ -28,10 +36,14 @@ const STARTERS = [
   "how's",
 ];
 
+const BACKCHANNEL_ONLY_RE =
+  /^(?:yeah|yes|yep|ok|okay|right|sure|thanks|thank you|got it|makes sense|uh huh|mm hmm|cool|alright|i see)[.!,]*$/i;
+
 /** Cheap heuristic: does this utterance look like a question or a prompt to answer? */
 export function looksLikeQuestion(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (!t) return false;
   if (t.includes("?")) return true;
+  if (BACKCHANNEL_ONLY_RE.test(t)) return false;
   return STARTERS.some((s) => t.startsWith(s + " ") || t === s);
 }

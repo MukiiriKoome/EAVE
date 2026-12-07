@@ -157,7 +157,39 @@ function decodeXmlEntities(text: string): string {
     .replace(/&apos;/g, "'");
 }
 
-function extractParagraphText(pXml: string): { prefix: string; text: string } {
+function escapeXmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function parseHyperlinkRelationships(relsXml: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const cleaned = relsXml.replace(/<!(?:DOCTYPE|ENTITY)[\s\S]*?>/gi, "");
+  const relRegex = /<Relationship\b([^>]*)\/?>(?:<\/Relationship>)?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = relRegex.exec(cleaned)) !== null) {
+    const attrs = match[1];
+    const idMatch = /\bId=["']([^"']+)["']/i.exec(attrs);
+    const targetMatch = /\bTarget=["']([^"']+)["']/i.exec(attrs);
+    const typeMatch = /\bType=["']([^"']+)["']/i.exec(attrs);
+    const modeMatch = /\bTargetMode=["']([^"']+)["']/i.exec(attrs);
+    if (!idMatch || !targetMatch) continue;
+    const rawTarget = decodeXmlEntities(targetMatch[1]).trim();
+    const isHyperlinkType = Boolean(typeMatch && /\/hyperlink$/i.test(typeMatch[1].trim()));
+    const isExternalMode = Boolean(modeMatch && /^external$/i.test(modeMatch[1].trim()));
+    if (!isExternalMode && !isHyperlinkType) continue;
+    if (!/^(?:https?:\/\/|mailto:)/i.test(rawTarget)) continue;
+    map.set(idMatch[1], rawTarget);
+  }
+  return map;
+}
+
+function extractParagraphText(
+  pXml: string,
+  hyperlinks?: ReadonlyMap<string, string>,
+): { prefix: string; text: string } {
   const pPrMatch = /<w:pPr(?:\s+[^>]*)?>([\s\S]*?)<\/w:pPr>/i.exec(pXml);
   const pPr = pPrMatch ? pPrMatch[1] : "";
   const styleMatch = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i.exec(pPr);
@@ -175,7 +207,35 @@ function extractParagraphText(pXml: string): { prefix: string; text: string } {
     prefix = "- ";
   }
 
-  const body = pXml
+  const withResolvedLinks =
+    hyperlinks && hyperlinks.size > 0
+      ? pXml.replace(/<w:hyperlink\b([^>]*)>([\s\S]*?)<\/w:hyperlink>/gi, (full, attrs, inner) => {
+          const ridMatch = /\br:id=["']([^"']+)["']/i.exec(attrs);
+          if (!ridMatch) return full;
+          const target = hyperlinks.get(ridMatch[1]);
+          if (!target) return full;
+          const displayTarget = target.replace(/^mailto:/i, "").trim();
+          const visibleText = decodeXmlEntities(
+            inner
+              .replace(/<w:(?:pPr|rPr)[\s\S]*?<\/w:(?:pPr|rPr)>/g, "")
+              .replace(/<[^>]+>/g, ""),
+          )
+            .normalize("NFC")
+            .trim();
+          if (
+            visibleText &&
+            visibleText.toLowerCase().includes(displayTarget.toLowerCase())
+          ) {
+            return inner;
+          }
+          const resolved = visibleText
+            ? `${visibleText} (${displayTarget})`
+            : displayTarget;
+          return `<w:r><w:t>${escapeXmlText(resolved)}</w:t></w:r>`;
+        })
+      : pXml;
+
+  const body = withResolvedLinks
     .replace(/<w:(?:pPr|rPr)[\s\S]*?<\/w:(?:pPr|rPr)>/g, "")
     .replace(/<w:tab\s*\/>/g, " ")
     .replace(/<w:(?:br|cr)(?:\s+[^>]*)?\/>/g, "\n")
@@ -191,7 +251,10 @@ function extractParagraphText(pXml: string): { prefix: string; text: string } {
   return { prefix, text: decoded };
 }
 
-function extractWordXmlText(xmlRaw: string): string {
+function extractWordXmlText(
+  xmlRaw: string,
+  hyperlinks?: ReadonlyMap<string, string>,
+): string {
   // Defend against XML entity expansion / DOCTYPE tricks
   const xml = xmlRaw.replace(/<!(?:DOCTYPE|ENTITY)[\s\S]*?>/gi, "");
 
@@ -200,21 +263,23 @@ function extractWordXmlText(xmlRaw: string): string {
     const rows = Array.from(tableXml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)).map((trMatch) => {
       const cells = Array.from(trMatch[0].matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/g)).map((tcMatch) => {
         const paras = Array.from(tcMatch[0].matchAll(/<w:p(?:\s+[^>]*)?>([\s\S]*?)<\/w:p>/g))
-          .map((p) => extractParagraphText(p[0]).text.replace(/\s*\n\s*/g, " "))
+          .map((p) => extractParagraphText(p[0], hyperlinks).text.replace(/\s*\n\s*/g, " "))
           .filter(Boolean);
         return paras.join(" ");
       });
       return cells.filter(Boolean).join(" | ");
     });
     const renderedRows = rows.filter(Boolean);
-    return renderedRows.length > 0 ? `<w:p><w:r><w:t>${renderedRows.join("\n")}</w:t></w:r></w:p>` : "";
+    return renderedRows.length > 0
+      ? `<w:p><w:r><w:t>${escapeXmlText(renderedRows.join("\n"))}</w:t></w:r></w:p>`
+      : "";
   });
 
   const paragraphs: string[] = [];
   const pRegex = /<w:p(?:\s+[^>]*)?>([\s\S]*?)<\/w:p>/g;
   let match: RegExpExecArray | null;
   while ((match = pRegex.exec(withTablesNormalized)) !== null) {
-    const { prefix, text } = extractParagraphText(match[0]);
+    const { prefix, text } = extractParagraphText(match[0], hyperlinks);
     if (!text) continue;
     // Avoid doubling `# ` or `- ` if already present
     if (prefix && (text.startsWith("#") || /^[-*•]\s+/.test(text))) {
@@ -274,18 +339,38 @@ export function extractDocxBuffer(buffer: Buffer): { text: string } {
     .filter((e) => /^word\/footer\d*\.xml$/i.test(e.name))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const readHyperlinksForPart = (partPath: string): Map<string, string> | undefined => {
+    const fileName = partPath.slice("word/".length);
+    const relsEntry = entries.find((e) => e.name === `word/_rels/${fileName}.rels`);
+    if (!relsEntry) return undefined;
+    try {
+      return parseHyperlinkRelationships(readZipEntryBuffer(buffer, relsEntry).toString("utf8"));
+    } catch {
+      return undefined;
+    }
+  };
+
   const chunks: string[] = [];
 
   for (const h of headerEntries) {
-    const txt = extractWordXmlText(readZipEntryBuffer(buffer, h).toString("utf8"));
+    const txt = extractWordXmlText(
+      readZipEntryBuffer(buffer, h).toString("utf8"),
+      readHyperlinksForPart(h.name),
+    );
     if (txt) chunks.push(txt);
   }
 
-  const mainText = extractWordXmlText(readZipEntryBuffer(buffer, docEntry).toString("utf8"));
+  const mainText = extractWordXmlText(
+    readZipEntryBuffer(buffer, docEntry).toString("utf8"),
+    readHyperlinksForPart(docEntry.name),
+  );
   if (mainText) chunks.push(mainText);
 
   for (const f of footerEntries) {
-    const txt = extractWordXmlText(readZipEntryBuffer(buffer, f).toString("utf8"));
+    const txt = extractWordXmlText(
+      readZipEntryBuffer(buffer, f).toString("utf8"),
+      readHyperlinksForPart(f.name),
+    );
     if (txt) chunks.push(txt);
   }
 

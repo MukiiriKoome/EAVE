@@ -7,6 +7,7 @@ import {
   powerMonitor,
 } from "electron";
 import { abortAllActiveLlmStreams, registerIpc } from "./ipc";
+import { recoverActiveSessionsInStore } from "./careerStore";
 import {
   createControlWindow,
   createOverlayWindow,
@@ -241,6 +242,11 @@ if (!gotLock) {
   });
 
   app.on("will-quit", () => {
+    try {
+      recoverActiveSessionsInStore();
+    } catch {
+      // Best-effort interrupted-session persistence on quit.
+    }
     flushOverlayBoundsPersistence();
     abortAllActiveLlmStreams();
     powerMonitor.removeListener("resume", onPowerResumeOrUnlock);

@@ -1,8 +1,15 @@
 import { create } from "zustand";
+import type {
+  LiveInterviewRetentionMode,
+  LiveInterviewSessionRecord,
+} from "@shared/career";
 import type { InterviewSession } from "@shared/interview";
 import type {
   AnswerDraft,
   InputSource,
+  LiveContextDeliveryStatus,
+  LiveInterviewContextSnapshot,
+  LlmErrorCategory,
   LlmRequestAction,
   RendererSettings,
   RollingConversationSummary,
@@ -15,6 +22,7 @@ import type {
   TranscriptEntry,
 } from "@shared/types";
 import { createEmptySessionContext, normalizeSessionContext } from "../../shared/profile";
+import type { AudioChannelStatus } from "./lib/audio";
 import { createInitialSessionDiagnostics } from "./lib/pipeline";
 
 export type CheckStatus = "not-configured" | "checking" | "ready" | "needs-attention";
@@ -126,16 +134,30 @@ interface KeetState {
   answerDurationMs: number | null;
   /** Earlier completed answers from this session, newest first. */
   previousAnswers: AnswerEntry[];
+  /** Latest backend delivery/budget status for live context & truncation visibility. */
+  lastContextStatus: LiveContextDeliveryStatus | null;
+  lastErrorCategory: LlmErrorCategory | null;
+  audioChannelStatus: AudioChannelStatus | null;
+  /** Optional selected index into activeAnswerDrafts for viewing earlier drafts (null = latest). */
+  activeDraftIndex: number | null;
   /** Unified Practice Interview session state (owned inside Conversations when active). */
   activeInterviewSession: InterviewSession | null;
   interviewBusy: boolean;
   interviewError: string | null;
   interviewConsentRequired: boolean;
+  liveInterviewSnapshot: LiveInterviewContextSnapshot | null;
+  liveInterviewRetentionMode: LiveInterviewRetentionMode;
+  activeLiveSessionRecordId: string | null;
+  pendingContinueLiveSession: LiveInterviewSessionRecord | null;
 
   setSettings: (s: RendererSettings) => void;
   syncSession: (snap: SessionSnapshot) => void;
   setSessionContext: (patch: Partial<SessionContext>) => void;
   clearSessionContext: () => void;
+  unlockLiveInterviewContext: () => void;
+  setLiveInterviewRetentionMode: (mode: LiveInterviewRetentionMode) => void;
+  setActiveLiveSessionRecordId: (id: string | null) => void;
+  setPendingContinueLiveSession: (record: LiveInterviewSessionRecord | null) => void;
   setRollingSummary: (
     summary: RollingConversationSummary | null,
     status: RollingSummaryStatus,
@@ -144,6 +166,10 @@ interface KeetState {
   setTranscribing: (v: boolean) => void;
   setStatus: (s: string) => void;
   setError: (e: string | null) => void;
+  setLastContextStatus: (status: LiveContextDeliveryStatus | null) => void;
+  setLastErrorCategory: (category: LlmErrorCategory | null) => void;
+  setAudioChannelStatus: (status: AudioChannelStatus | null) => void;
+  setActiveDraftIndex: (idx: number | null) => void;
   setAudioLevel: (speaker: Speaker, level: number) => void;
   setMicCheck: (patch: Partial<SourceCheckState>) => void;
   setSystemCheck: (patch: Partial<SourceCheckState>) => void;
@@ -192,10 +218,18 @@ export const useStore = create<KeetState>()((set) => ({
   answerStartedAt: null,
   answerDurationMs: null,
   previousAnswers: [],
+  lastContextStatus: null,
+  lastErrorCategory: null,
+  audioChannelStatus: null,
+  activeDraftIndex: null,
   activeInterviewSession: null,
   interviewBusy: false,
   interviewError: null,
   interviewConsentRequired: false,
+  liveInterviewSnapshot: null,
+  liveInterviewRetentionMode: "metadata-only",
+  activeLiveSessionRecordId: null,
+  pendingContinueLiveSession: null,
 
   setSettings: (s) => set({ settings: s }),
   syncSession: (snap) =>
@@ -224,12 +258,22 @@ export const useStore = create<KeetState>()((set) => ({
               activeShorter: false,
               activeAction: "answer" as const,
               activeAnswerDrafts: [],
+              activeDraftIndex: null,
               activeFocusRole: "other" as const,
               activeFocusSource: "live" as const,
               answerStartedAt: null,
               answerDurationMs: null,
               previousAnswers: [],
-              sessionContext: createEmptySessionContext(),
+              lastContextStatus: null,
+              lastErrorCategory: null,
+              ...(snap.state === "ended"
+                ? {
+                    sessionContext: createEmptySessionContext(),
+                    liveInterviewSnapshot: null,
+                    activeLiveSessionRecordId: null,
+                    audioChannelStatus: null,
+                  }
+                : {}),
               rollingSummary: null,
               rollingSummaryStatus: "idle" as const,
               transcribing: false,
@@ -241,10 +285,36 @@ export const useStore = create<KeetState>()((set) => ({
       };
     }),
   setSessionContext: (patch) =>
+    set((st) => {
+      const nextCtx = normalizeSessionContext({ ...st.sessionContext, ...patch });
+      return {
+        sessionContext: nextCtx,
+        liveInterviewSnapshot: nextCtx.liveInterviewContext ?? null,
+      };
+    }),
+  clearSessionContext: () =>
+    set({
+      sessionContext: createEmptySessionContext(),
+      liveInterviewSnapshot: null,
+      activeLiveSessionRecordId: null,
+    }),
+  unlockLiveInterviewContext: () =>
     set((st) => ({
-      sessionContext: normalizeSessionContext({ ...st.sessionContext, ...patch }),
+      sessionContext: normalizeSessionContext({
+        ...st.sessionContext,
+        liveInterviewContext: undefined,
+      }),
+      liveInterviewSnapshot: null,
+      activeLiveSessionRecordId: null,
+      lastContextStatus: null,
+      lastErrorCategory: null,
     })),
-  clearSessionContext: () => set({ sessionContext: createEmptySessionContext() }),
+  setLiveInterviewRetentionMode: (liveInterviewRetentionMode) =>
+    set({ liveInterviewRetentionMode }),
+  setActiveLiveSessionRecordId: (activeLiveSessionRecordId) =>
+    set({ activeLiveSessionRecordId }),
+  setPendingContinueLiveSession: (pendingContinueLiveSession) =>
+    set({ pendingContinueLiveSession }),
   setRollingSummary: (summary, status) =>
     set((st) => {
       if (summary && st.sessionId && summary.sessionId !== st.sessionId) return st;
@@ -255,6 +325,10 @@ export const useStore = create<KeetState>()((set) => ({
   setTranscribing: (v) => set({ transcribing: v }),
   setStatus: (s) => set({ status: s }),
   setError: (e) => set({ error: e }),
+  setLastContextStatus: (lastContextStatus) => set({ lastContextStatus }),
+  setLastErrorCategory: (lastErrorCategory) => set({ lastErrorCategory }),
+  setAudioChannelStatus: (audioChannelStatus) => set({ audioChannelStatus }),
+  setActiveDraftIndex: (activeDraftIndex) => set({ activeDraftIndex }),
   setAudioLevel: (speaker, level) =>
     set(speaker === "you" ? { micLevel: level } : { systemLevel: level }),
   setMicCheck: (patch) => set((st) => ({ micCheck: { ...st.micCheck, ...patch } })),
@@ -281,14 +355,20 @@ export const useStore = create<KeetState>()((set) => ({
       activeShorter: false,
       activeAction: "answer",
       activeAnswerDrafts: [],
+      activeDraftIndex: null,
       activeFocusRole: "other",
       activeFocusSource: "live",
       answerStartedAt: null,
       answerDurationMs: null,
       previousAnswers: [],
       sessionContext: createEmptySessionContext(),
+      liveInterviewSnapshot: null,
+      activeLiveSessionRecordId: null,
       rollingSummary: null,
       rollingSummaryStatus: "idle",
+      lastContextStatus: null,
+      lastErrorCategory: null,
+      audioChannelStatus: null,
       transcribing: false,
       error: null,
     }),
@@ -359,11 +439,13 @@ export const useStore = create<KeetState>()((set) => ({
         activeShorter: Boolean(meta?.shorter),
         activeAction: nextAction,
         activeAnswerDrafts: isReplacingCurrent ? preservedCurrentDrafts : [],
+        activeDraftIndex: null,
         activeFocusRole: nextFocusRole,
         activeFocusSource: nextFocusSource,
         answerStartedAt: Date.now(),
         answerDurationMs: null,
         error: null,
+        lastErrorCategory: null,
       };
     }),
   appendAnswer: (delta, sessionGeneration) =>
@@ -396,6 +478,7 @@ export const useStore = create<KeetState>()((set) => ({
         answerCancelled: false,
         answerDurationMs: durationMs,
         activeAnswerDrafts: nextDrafts,
+        activeDraftIndex: nextDrafts.length > 0 ? nextDrafts.length - 1 : null,
       };
     }),
   cancelAnswer: (sessionGeneration) =>

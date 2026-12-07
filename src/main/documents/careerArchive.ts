@@ -345,6 +345,11 @@ function validateBackupProfilePayload(rawText: string): MasterProfile {
 
 function profileHasMeaningfulData(profile: CareerProfileUnion): boolean {
   const drafts = isMasterProfile(profile) ? profile.cvDrafts : profile.resumeVersions;
+  const hasSessions =
+    isMasterProfile(profile) &&
+    ((profile.interviewSessions?.length ?? 0) > 0 ||
+      (profile.liveInterviewSessions?.length ?? 0) > 0 ||
+      (profile.interviewConfigs?.length ?? 0) > 0);
   return Boolean(
     profile.identity.fullName.trim() ||
       profile.identity.headline.trim() ||
@@ -352,8 +357,75 @@ function profileHasMeaningfulData(profile: CareerProfileUnion): boolean {
       profile.skills.length > 0 ||
       profile.summaries.length > 0 ||
       drafts.length > 0 ||
-      profile.sourceDocuments.length > 0,
+      profile.sourceDocuments.length > 0 ||
+      hasSessions,
   );
+}
+
+function buildBackupSummaryAndConflicts(
+  profile: MasterProfile,
+  currentCareer: CareerProfileUnion,
+  verifiedOriginalsCount: number,
+  originalsBundledCount: number,
+  warnings: string[],
+): {
+  profileSummary: NonNullable<CareerBackupInspection["profileSummary"]>;
+  conflictingCvIds: string[];
+  conflictingSessionIds: string[];
+} {
+  const currentCvIds = new Set(
+    (isMasterProfile(currentCareer) ? currentCareer.cvDrafts : currentCareer.resumeVersions).map(
+      (d) => d.id,
+    ),
+  );
+  const currentSessionIds = new Set<string>(
+    isMasterProfile(currentCareer)
+      ? [
+          ...(currentCareer.interviewSessions ?? []).map((s) => s.id),
+          ...(currentCareer.liveInterviewSessions ?? []).map((s) => s.id),
+        ]
+      : [],
+  );
+
+  const conflictingCvIds = profile.cvDrafts
+    .map((d) => d.id)
+    .filter((id) => currentCvIds.has(id));
+  const conflictingSessionIds = [
+    ...(profile.interviewSessions ?? []).map((s) => s.id),
+    ...(profile.liveInterviewSessions ?? []).map((s) => s.id),
+  ].filter((id) => currentSessionIds.has(id));
+
+  if (conflictingCvIds.length > 0 || conflictingSessionIds.length > 0) {
+    warnings.push(
+      `Matching records found: restoring will replace ${conflictingCvIds.length} CV(s) and ${conflictingSessionIds.length} interview session(s) in your current workspace (a safety copy is saved first).`,
+    );
+  }
+
+  const practiceSessions = profile.interviewSessions ?? [];
+  const liveSessions = profile.liveInterviewSessions ?? [];
+  const liveRecapCount = liveSessions.filter(
+    (s) => Boolean(s.savedRecap) || (s.savedTranscript?.length ?? 0) > 0,
+  ).length;
+
+  return {
+    conflictingCvIds,
+    conflictingSessionIds,
+    profileSummary: {
+      fullName: profile.identity.fullName,
+      headline: profile.identity.headline,
+      updatedAt: profile.updatedAt,
+      experienceCount: profile.experience.length,
+      skillsCount: profile.skills.length,
+      draftCount: profile.cvDrafts.length,
+      originalsMetadataCount: profile.sourceDocuments.length,
+      originalsBundledCount,
+      verifiedOriginalsCount,
+      interviewConfigCount: profile.interviewConfigs?.length ?? 0,
+      practiceSessionCount: practiceSessions.length,
+      liveSessionCount: liveSessions.length,
+      liveRecapCount,
+    },
+  };
 }
 
 /**
@@ -581,24 +653,24 @@ export function inspectAndStageCareerBackup(params: {
         );
       }
 
+      const summaryAndConflicts = buildBackupSummaryAndConflicts(
+        profile,
+        params.currentCareer,
+        verifiedOriginals.length,
+        verifiedOriginals.length,
+        warnings,
+      );
+
       const inspection: CareerBackupInspection = {
         ok: true,
         kind: "archive",
         fileName: safeName,
-        profileSummary: {
-          fullName: profile.identity.fullName,
-          headline: profile.identity.headline,
-          updatedAt: profile.updatedAt,
-          experienceCount: profile.experience.length,
-          skillsCount: profile.skills.length,
-          draftCount: profile.cvDrafts.length,
-          originalsMetadataCount: profile.sourceDocuments.length,
-          originalsBundledCount: verifiedOriginals.length,
-          verifiedOriginalsCount: verifiedOriginals.length,
-        },
+        profileSummary: summaryAndConflicts.profileSummary,
         warnings,
         hashMismatches: [],
         missingOriginals,
+        conflictingCvIds: summaryAndConflicts.conflictingCvIds,
+        conflictingSessionIds: summaryAndConflicts.conflictingSessionIds,
         isOlderThanCurrent,
         currentUpdatedAt,
         hasExistingCareerData: currentHasData,
@@ -639,24 +711,24 @@ export function inspectAndStageCareerBackup(params: {
       );
     }
 
+    const summaryAndConflicts = buildBackupSummaryAndConflicts(
+      profile,
+      params.currentCareer,
+      0,
+      0,
+      warnings,
+    );
+
     const inspection: CareerBackupInspection = {
       ok: true,
       kind: "json",
       fileName: safeName,
-      profileSummary: {
-        fullName: profile.identity.fullName,
-        headline: profile.identity.headline,
-        updatedAt: profile.updatedAt,
-        experienceCount: profile.experience.length,
-        skillsCount: profile.skills.length,
-        draftCount: profile.cvDrafts.length,
-        originalsMetadataCount: profile.sourceDocuments.length,
-        originalsBundledCount: 0,
-        verifiedOriginalsCount: 0,
-      },
+      profileSummary: summaryAndConflicts.profileSummary,
       warnings,
       hashMismatches: [],
       missingOriginals,
+      conflictingCvIds: summaryAndConflicts.conflictingCvIds,
+      conflictingSessionIds: summaryAndConflicts.conflictingSessionIds,
       isOlderThanCurrent,
       currentUpdatedAt,
       hasExistingCareerData: currentHasData,

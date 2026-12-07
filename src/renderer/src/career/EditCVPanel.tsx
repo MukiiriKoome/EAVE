@@ -64,10 +64,11 @@ interface EditCVPanelProps {
       | "languages"
       | "verifiedMetrics"
     >,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onCancel: () => void;
   aiReady: boolean;
   running: boolean;
+  saving?: boolean;
 }
 
 /** Individual section editor components */
@@ -500,6 +501,7 @@ export function EditCVPanel({
   onCancel,
   aiReady: _aiReady,
   running,
+  saving = false,
 }: EditCVPanelProps): JSX.Element | null {
   // Get master profile data for editing
   const masterProfile = getMasterProfile(career);
@@ -531,8 +533,10 @@ export function EditCVPanel({
 
   const [activeSection, setActiveSection] = useState<string>("identity");
   const [showPreview, setShowPreview] = useState(false);
+  const [localSaving, setLocalSaving] = useState(false);
 
   const wasOpenRef = useRef(false);
+  const savingRef = useRef(false);
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       if (cvDraft && cvDraft.kind !== "master") {
@@ -752,49 +756,59 @@ export function EditCVPanel({
   if (!isOpen) return null;
 
   const handleSave = async () => {
-    const markdown = generateMarkdown();
-    if (isEditingMaster) {
-      const draft: MasterCVDraft = {
-        id: `cv-master-${Date.now()}`,
-        name: "Master CV",
-        kind: "master",
-        targetRole: identity.headline || "General",
-        company: "",
-        status: "ready",
-        contentMarkdown: markdown,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        changeHistory: [{
-          id: `snap-${Date.now()}`,
-          savedAt: Date.now(),
-          note: "Saved from editor",
+    if (savingRef.current || saving || running) return;
+    savingRef.current = true;
+    setLocalSaving(true);
+    try {
+      const markdown = generateMarkdown();
+      if (isEditingMaster) {
+        const draft: MasterCVDraft = {
+          id: `cv-master-${Date.now()}`,
+          name: "Master CV",
+          kind: "master",
+          targetRole: identity.headline || "General",
+          company: "",
+          status: "ready",
           contentMarkdown: markdown,
-        }],
-      };
-      await onSave(draft, markdown, {
-        identity,
-        summaries,
-        experience,
-        skills,
-        education,
-        projects,
-        certifications,
-        languages,
-        verifiedMetrics: metrics,
-      });
-    } else {
-      const updatedDraft: MasterCVDraft = {
-        ...cvDraft!,
-        contentMarkdown: markdown,
-        updatedAt: Date.now(),
-        changeHistory: [
-          ...cvDraft!.changeHistory.slice(-14),
-          { id: `snap-${Date.now()}`, savedAt: Date.now(), note: "Edited in section editor", contentMarkdown: markdown }
-        ],
-      };
-      await onSave(updatedDraft, markdown);
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          changeHistory: [{
+            id: `snap-${Date.now()}`,
+            savedAt: Date.now(),
+            note: "Saved from editor",
+            contentMarkdown: markdown,
+          }],
+        };
+        const ok = await onSave(draft, markdown, {
+          identity,
+          summaries,
+          experience,
+          skills,
+          education,
+          projects,
+          certifications,
+          languages,
+          verifiedMetrics: metrics,
+        });
+        if (ok === false) return;
+      } else {
+        const updatedDraft: MasterCVDraft = {
+          ...cvDraft!,
+          contentMarkdown: markdown,
+          updatedAt: Date.now(),
+          changeHistory: [
+            ...cvDraft!.changeHistory.slice(-14),
+            { id: `snap-${Date.now()}`, savedAt: Date.now(), note: "Edited in section editor", contentMarkdown: markdown }
+          ],
+        };
+        const ok = await onSave(updatedDraft, markdown);
+        if (ok === false) return;
+      }
+      onClose();
+    } finally {
+      savingRef.current = false;
+      setLocalSaving(false);
     }
-    onClose();
   };
 
   const renderSectionEditor = (section: CVSection) => {
@@ -829,11 +843,11 @@ export function EditCVPanel({
               <span className="hidden sm:inline">{showPreview ? "Hide" : "Show"} Preview</span>
             </Button>
           </Tooltip>
-          <Button variant="secondary" size="sm" onClick={onCancel} disabled={running}>
+          <Button variant="secondary" size="sm" onClick={onCancel} disabled={running || saving || localSaving}>
             <X size={13} strokeWidth={ICON_STROKE} />
             <span>Cancel</span>
           </Button>
-          <Button variant="primary" size="sm" onClick={handleSave} disabled={running} loading={running}>
+          <Button variant="primary" size="sm" onClick={handleSave} disabled={running || saving || localSaving} loading={running || saving || localSaving}>
             <Save size={13} strokeWidth={ICON_STROKE} />
             <span>Save CV</span>
           </Button>

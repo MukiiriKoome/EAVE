@@ -1,21 +1,32 @@
+import type { CareerProfileUnion } from "@shared/career";
+import { resolveSessionCvLineageStatus } from "@shared/careerLifecycle";
 import type { InterviewSession } from "@shared/interview";
 import { Button, Card } from "../components/ui";
-import { Check, ICON_STROKE, Play, RotateCcw } from "../components/icons";
+import { Check, ICON_STROKE, Play, RotateCcw, Trash2 } from "../components/icons";
 import { formatShortDate } from "./careerUiHelpers";
 import { semanticClasses } from "../lib/tokens";
 
 interface Props {
   session: InterviewSession;
+  career?: CareerProfileUnion | null;
   onStartAnotherAttempt?: () => void;
   onBackToList?: () => void;
 }
 
 export function InterviewReportView({
   session,
+  career = null,
   onStartAnotherAttempt,
   onBackToList,
 }: Props): JSX.Element {
   const report = session.finalReport;
+  const lineage = resolveSessionCvLineageStatus(career, {
+    cvVersionId: session.selectedCvVersionId,
+    cvName: session.selectedCvName,
+    cvUpdatedAt: session.selectedCvUpdatedAt,
+    sourceCvDeletedAt: session.sourceCvDeletedAt,
+    cvSnapshotPurgedAt: session.cvSnapshotPurgedAt,
+  });
   if (!report) {
     return (
       <Card variant="borderless" className="p-4">
@@ -43,6 +54,19 @@ export function InterviewReportView({
             <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.muted}`}>
               {session.interviewerName ? `Interviewer: ${session.interviewerName} · ` : ""}
               CV: {session.selectedCvName} ({session.selectedCvKind}) ·{" "}
+              <span
+                title={lineage.detail}
+                className={
+                  lineage.status === "deleted"
+                    ? "text-state-error font-medium"
+                    : lineage.status === "updated" || lineage.status === "archived"
+                      ? "text-state-warning font-medium"
+                      : ""
+                }
+              >
+                {lineage.label}
+              </span>
+              {session.cvSnapshotPurgedAt ? " (CV text removed)" : ""} ·{" "}
               {report.coveredFocusCount}/{report.totalFocusCount} focus areas assessed ·{" "}
               {formatShortDate(session.endedAt ?? session.updatedAt)}
             </p>
@@ -192,20 +216,34 @@ export function InterviewReportView({
 
 export function CompactAttemptRow({
   session,
+  career = null,
   onReview,
   onResume,
+  onDelete,
 }: {
   session: InterviewSession;
+  career?: CareerProfileUnion | null;
   onReview: () => void;
   onResume: () => void;
+  onDelete?: () => void;
 }): JSX.Element {
   const resumable = session.status === "paused" || session.status === "interrupted" || session.status === "active";
+  const lineage = resolveSessionCvLineageStatus(career, {
+    cvVersionId: session.selectedCvVersionId,
+    cvName: session.selectedCvName,
+    cvUpdatedAt: session.selectedCvUpdatedAt,
+    sourceCvDeletedAt: session.sourceCvDeletedAt,
+    cvSnapshotPurgedAt: session.cvSnapshotPurgedAt,
+  });
   return (
     <div
       className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
     >
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded bg-bg-elevated px-1.5 py-0.5 font-caption2 font-medium text-ink-secondary">
+            Practice
+          </span>
           <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
             {session.roleTitle || "Practice Interview"}
             {session.company ? ` @ ${session.company}` : ""}
@@ -219,10 +257,23 @@ export function CompactAttemptRow({
               {session.status === "interrupted" ? "Interrupted" : session.status === "paused" ? "Paused" : "In progress"}
             </span>
           )}
+          {lineage.status !== "intact" && (
+            <span
+              title={lineage.detail}
+              className={`rounded-full px-2 py-0.5 font-caption2 ${
+                lineage.status === "deleted"
+                  ? "bg-state-error-soft text-state-error"
+                  : "bg-state-warning-soft text-state-warning"
+              }`}
+            >
+              {lineage.label}
+            </span>
+          )}
         </div>
         <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
           {session.questions.length} question{session.questions.length === 1 ? "" : "s"} ·{" "}
-          CV: {session.selectedCvName} · {formatShortDate(session.updatedAt)}
+          CV: {session.selectedCvName}
+          {session.cvSnapshotPurgedAt ? " (CV text removed)" : ""} · {formatShortDate(session.updatedAt)}
         </div>
       </div>
       <div className="flex items-center gap-1.5">
@@ -236,6 +287,17 @@ export function CompactAttemptRow({
             <span>Review report</span>
           </Button>
         ) : null}
+        {onDelete && (
+          <button
+            type="button"
+            aria-label={`Delete practice session ${session.roleTitle}`}
+            title="Delete session"
+            onClick={onDelete}
+            className="p-1 rounded text-ink-muted hover:text-state-error transition-colors"
+          >
+            <Trash2 size={12} strokeWidth={ICON_STROKE} />
+          </button>
+        )}
       </div>
     </div>
   );

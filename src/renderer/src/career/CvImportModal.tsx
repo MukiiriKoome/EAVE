@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   applyCareerImportPreview,
   buildCareerImportPreview,
@@ -26,14 +26,17 @@ import type { RendererSettings } from "@shared/types";
 import { FileText, ICON_STROKE, Sparkles, Upload, X } from "../components/icons";
 import { Button, Card, Notice, SegmentedControl, Textarea } from "../components/ui";
 import { CvAiImport } from "./CvAiImport";
+import { clearPendingCvImport, writePendingCvImport } from "./unsavedCvDraft";
 
 interface Props {
   isOpen: boolean;
   career: CareerProfileUnion;
   settings: RendererSettings;
   saving: boolean;
+  resumeStagingId?: string;
+  resumeMode?: "local" | "ai";
   onClose: () => void;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
 }
 
 /**
@@ -46,10 +49,12 @@ export function CvImportModal({
   career,
   settings,
   saving,
+  resumeStagingId,
+  resumeMode,
   onClose,
   onSaveCareer,
 }: Props): JSX.Element | null {
-  const [mode, setMode] = useState<"local" | "ai">("local");
+  const [mode, setMode] = useState<"local" | "ai">(resumeMode ?? "local");
   const [extracting, setExtracting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stagingId, setStagingId] = useState<string | undefined>(undefined);
@@ -59,7 +64,51 @@ export function CvImportModal({
   const [qualityReport, setQualityReport] = useState<CvExtractionQualityReport | null>(null);
   const [preview, setPreview] = useState<CareerImportPreview | null>(null);
   const [summaryRes, setSummaryRes] = useState<CareerImportResolution>("add");
-  const [updateMasterDraft, setUpdateMasterDraft] = useState(true);
+  const [importTarget, setImportTarget] = useState<"new-cv" | "update-master" | "memory-only">("new-cv");
+  const applyingRef = useRef(false);
+  const resumedStagingRef = useRef<string | null>(null);
+  const resumeStateRef = useRef({
+    preview: null as CareerImportPreview | null,
+    mode: "local" as "local" | "ai",
+    onResult: (_res: DocumentExtractionResult): void => {},
+  });
+  resumeStateRef.current.preview = preview;
+  resumeStateRef.current.mode = mode;
+
+  useEffect(() => {
+    if (!isOpen) {
+      resumedStagingRef.current = null;
+      return;
+    }
+    if (resumeMode && resumeMode !== resumeStateRef.current.mode) {
+      setMode(resumeMode);
+    }
+    if (
+      (resumeMode ?? "local") !== "local" ||
+      !resumeStagingId ||
+      resumeStateRef.current.preview ||
+      resumedStagingRef.current === resumeStagingId
+    ) {
+      return;
+    }
+    resumedStagingRef.current = resumeStagingId;
+    setExtracting(true);
+    setError(null);
+    void window.keet.documents
+      .resumeStagedImport(resumeStagingId)
+      .then((res) => {
+        if (!res.ok) {
+          clearPendingCvImport();
+        }
+        resumeStateRef.current.onResult(res);
+      })
+      .catch(() => {
+        setError("Could not resume the staged CV import.");
+      })
+      .finally(() => {
+        setExtracting(false);
+      });
+  }, [isOpen, resumeMode, resumeStagingId]);
 
   if (!isOpen) return null;
 
@@ -117,9 +166,24 @@ export function CvImportModal({
     }
     setQualityReport(quality);
     setSummaryRes(built.summaryConflict || quality.status === "poor" ? "skip" : "add");
-    setUpdateMasterDraft(quality.status !== "poor" && !hasExistingMasterDraft);
+    setImportTarget(
+      quality.status === "poor"
+        ? "memory-only"
+        : hasExistingMasterDraft
+          ? "new-cv"
+          : "update-master",
+    );
     setError(null);
     setPreview(built);
+    writePendingCvImport({
+      fileName: res.fileName,
+      mode: "local",
+      savedAt: Date.now(),
+      stagingId: res.stagingId,
+      format: res.format,
+      sha256: res.sha256,
+      byteSize: res.byteSize,
+    });
   };
 
   const handleExtractionResult = (res: DocumentExtractionResult): void => {
@@ -137,6 +201,7 @@ export function CvImportModal({
     setShowManualTextEdit(res.qualityReport?.status === "poor" || res.isLikelyScanned);
     buildPreviewFromText(res, res.text);
   };
+  resumeStateRef.current.onResult = handleExtractionResult;
 
   const handleReparseEditedText = (): void => {
     if (!extractionMeta) return;
@@ -159,7 +224,8 @@ export function CvImportModal({
   };
 
   const handleApplyLocal = async (): Promise<void> => {
-    if (!preview) return;
+    if (!preview || applyingRef.current || saving) return;
+    applyingRef.current = true;
     setError(null);
     try {
       let nextPreview = preview;
@@ -201,7 +267,17 @@ export function CvImportModal({
               ...nextPreview.sourceDocument,
               extractionStatus: "poor" as const,
             },
-            ...career.sourceDocuments,
+            ...career.sourceDocuments.filter(
+              (d) =>
+                !(
+                  nextPreview.sourceDocument.sha256 &&
+                  d.sha256 === nextPreview.sourceDocument.sha256
+                ) &&
+                !(
+                  nextPreview.sourceDocument.storedFileId &&
+                  d.storedFileId === nextPreview.sourceDocument.storedFileId
+                ),
+            ),
           ].slice(0, 15),
           skills: [
             ...career.skills,
@@ -223,10 +299,12 @@ export function CvImportModal({
             sourceLabel: nextPreview.sourceDocument.fileName,
           }).profile;
         }
-        await onSaveCareer(
+        const ok = await onSaveCareer(
           updatedMaster,
           `Preserved original "${nextPreview.sourceDocument.fileName}" — flagged extraction for review`,
         );
+        if (ok === false) return;
+        clearPendingCvImport();
         setPreview(null);
         setStagingId(undefined);
         onClose();
@@ -237,7 +315,7 @@ export function CvImportModal({
         ? applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes })
         : applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes });
 
-      if (updateMasterDraft && !isPoorQuality && isMasterProfile(updated)) {
+      if (!isPoorQuality && isMasterProfile(updated) && importTarget !== "memory-only") {
         const extraSectionsMd =
           nextPreview.additionalSections && nextPreview.additionalSections.length > 0
             ? nextPreview.additionalSections
@@ -250,42 +328,74 @@ export function CvImportModal({
           .join("\n\n")
           .trim();
         if (composed.trim()) {
-          const existingMaster = updated.cvDrafts.find(
-            (v) => v.kind === "master" && v.status !== "archived",
-          );
-          const nextMaster = existingMaster
-            ? updateResumeVersionWithHistory(
-                existingMaster,
-                composed,
-                `Updated from ${nextPreview.sourceDocument.fileName}`,
-              )
-            : createResumeVersion({
-                name: "Master CV",
-                kind: "master",
-                targetRole: updated.identity.headline || updated.targetRoles[0] || "General",
-                status: "ready",
-                contentMarkdown: composed,
-                note: `Seeded from ${nextPreview.sourceDocument.fileName}`,
-              });
-          updated = {
-            ...updated,
-            cvDrafts: [
-              nextMaster,
-              ...updated.cvDrafts.filter((v) => v.id !== nextMaster.id),
-            ],
-          };
+          if (importTarget === "update-master") {
+            const existingMaster = updated.cvDrafts.find(
+              (v) => v.kind === "master" && v.status !== "archived",
+            );
+            const nextMaster = existingMaster
+              ? {
+                  ...updateResumeVersionWithHistory(
+                    existingMaster,
+                    composed,
+                    `Updated from ${nextPreview.sourceDocument.fileName}`,
+                  ),
+                  sourceDocumentId: nextPreview.sourceDocument.id,
+                  sourceDocumentName: nextPreview.sourceDocument.fileName,
+                  reviewStatus: "unreviewed" as const,
+                }
+              : createResumeVersion({
+                  name: "Master CV",
+                  kind: "master",
+                  targetRole: updated.identity.headline || updated.targetRoles[0] || "General",
+                  status: "ready",
+                  sourceDocumentId: nextPreview.sourceDocument.id,
+                  sourceDocumentName: nextPreview.sourceDocument.fileName,
+                  reviewStatus: "unreviewed",
+                  contentMarkdown: composed,
+                  note: `Seeded from ${nextPreview.sourceDocument.fileName}`,
+                });
+            updated = {
+              ...updated,
+              cvDrafts: [
+                nextMaster,
+                ...updated.cvDrafts.filter((v) => v.id !== nextMaster.id),
+              ],
+            };
+          } else {
+            const baseName = nextPreview.sourceDocument.fileName.replace(/\.[^.]+$/, "").trim() || "Imported CV";
+            const newDraft = createResumeVersion({
+              name: baseName,
+              kind: "tailored",
+              targetRole: updated.identity.headline || updated.targetRoles[0] || "General",
+              status: "draft",
+              sourceVersionId: updated.cvDrafts.find((v) => v.kind === "master" && v.status !== "archived")?.id,
+              sourceDocumentId: nextPreview.sourceDocument.id,
+              sourceDocumentName: nextPreview.sourceDocument.fileName,
+              reviewStatus: "unreviewed",
+              contentMarkdown: composed,
+              note: `Imported as separate CV from ${nextPreview.sourceDocument.fileName}`,
+            });
+            updated = {
+              ...updated,
+              cvDrafts: [newDraft, ...updated.cvDrafts],
+            };
+          }
         }
       }
 
-      await onSaveCareer(
+      const ok = await onSaveCareer(
         updated,
         `Imported "${nextPreview.sourceDocument.fileName}" and preserved original copy`,
       );
+      if (ok === false) return;
+      clearPendingCvImport();
       setPreview(null);
       setStagingId(undefined);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not apply imported CV.");
+    } finally {
+      applyingRef.current = false;
     }
   };
 
@@ -331,6 +441,7 @@ export function CvImportModal({
             career={career}
             settings={settings}
             saving={saving}
+            resumeStagingId={resumeMode === "ai" ? resumeStagingId : undefined}
             onSaveCareer={onSaveCareer}
             onClose={onClose}
           />
@@ -362,9 +473,50 @@ export function CvImportModal({
               <Card variant="borderless" className="p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle pb-3">
                   <div>
-                    <h3 className="font-title3 font-semibold text-ink-primary">
-                      Review extracted details — {preview.sourceDocument.fileName}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-title3 font-semibold text-ink-primary">
+                        Review extracted details — {preview.sourceDocument.fileName}
+                      </h3>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-caption2 font-medium ${
+                          qualityReport?.status === "poor"
+                            ? "border-state-error-border bg-state-error-soft text-state-error"
+                            : qualityReport?.status === "needs-review"
+                              ? "border-state-warning-border bg-state-warning-soft text-state-warning"
+                              : "border-state-success-border bg-state-success-soft text-state-success"
+                        }`}
+                      >
+                        {qualityReport?.status === "poor"
+                          ? "Poor text quality"
+                          : qualityReport?.status === "needs-review"
+                            ? "Needs quick check"
+                            : "Ready to save"}
+                      </span>
+                    </div>
+                    <div
+                      className="flex flex-wrap items-center gap-2 font-caption2 text-ink-secondary pt-0.5"
+                      aria-label="Import pipeline status"
+                    >
+                      <span className="text-state-success font-medium">1. File read</span>
+                      <span className="text-ink-muted" aria-hidden="true">→</span>
+                      <span className="text-state-success font-medium">2. Text extracted</span>
+                      <span className="text-ink-muted" aria-hidden="true">→</span>
+                      <span
+                        className={`font-medium ${
+                          qualityReport?.status === "poor"
+                            ? "text-state-error"
+                            : qualityReport?.status === "needs-review"
+                              ? "text-state-warning"
+                              : "text-state-success"
+                        }`}
+                      >
+                        3. Quality check ({qualityReport?.status === "poor" ? "low signal" : qualityReport?.status === "needs-review" ? "check fields" : "passed"})
+                      </span>
+                      <span className="text-ink-muted" aria-hidden="true">→</span>
+                      <span className="text-ink-primary font-medium">
+                        4. Original preserved on save
+                      </span>
+                    </div>
                     <p className="font-caption1 text-ink-secondary">
                       {preview.newExperience.length} new role{preview.newExperience.length === 1 ? "" : "s"},{" "}
                       {preview.conflictingExperience.length} conflict{preview.conflictingExperience.length === 1 ? "" : "s"},{" "}
@@ -383,7 +535,16 @@ export function CvImportModal({
                     >
                       {showManualTextEdit ? "Hide text editor" : "Edit extracted text"}
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        clearPendingCvImport();
+                        setPreview(null);
+                        setStagingId(undefined);
+                        setExtractionMeta(null);
+                      }}
+                    >
                       Choose another file
                     </Button>
                   </div>
@@ -512,25 +673,78 @@ export function CvImportModal({
                   </div>
                 )}
 
-                <label className="flex items-start gap-2.5 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={updateMasterDraft}
-                    disabled={qualityReport?.status === "poor"}
-                    onChange={(e) => setUpdateMasterDraft(e.target.checked)}
-                    className="mt-0.5"
+                {qualityReport?.status === "poor" ? (
+                  <Notice
+                    tone="warning"
+                    compact
+                    title="Poor extraction — Master CV protected"
+                    message="Original file will be preserved safely and extracted snippets queued for review without creating or overwriting your Master CV."
                   />
-                  <span className="font-caption1 text-ink-secondary">
-                    {qualityReport?.status === "poor"
-                      ? "Disabled for poor-quality extractions: original will be preserved cleanly and parsed snippets queued for review without promoting corrupt text into your Master CV."
-                      : hasExistingMasterDraft
-                        ? "Regenerate Master CV Markdown from merged structured records (leave unchecked to preserve custom Master CV wording while keeping new records)."
-                        : "Create Master CV from imported records right now."}
-                  </span>
-                </label>
+                ) : (
+                  <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-2">
+                    <div className="font-caption1 font-medium text-ink-primary">
+                      How should Eave store the extracted CV?
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                      <label className="flex items-start gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="cv-import-target"
+                          checked={importTarget === "new-cv"}
+                          onChange={() => setImportTarget("new-cv")}
+                          className="mt-0.5"
+                        />
+                        <span className="font-caption2 text-ink-secondary">
+                          <strong className="block text-ink-primary">Save as new separate CV</strong>
+                          {hasExistingMasterDraft
+                            ? "Keeps Master CV untouched (recommended)."
+                            : "Creates a tailored CV draft."}
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="cv-import-target"
+                          checked={importTarget === "update-master"}
+                          onChange={() => setImportTarget("update-master")}
+                          className="mt-0.5"
+                        />
+                        <span className="font-caption2 text-ink-secondary">
+                          <strong className="block text-ink-primary">
+                            {hasExistingMasterDraft ? "Update Master CV" : "Create Master CV"}
+                          </strong>
+                          {hasExistingMasterDraft
+                            ? "Saves a version snapshot first."
+                            : "Sets your main Master CV."}
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="cv-import-target"
+                          checked={importTarget === "memory-only"}
+                          onChange={() => setImportTarget("memory-only")}
+                          className="mt-0.5"
+                        />
+                        <span className="font-caption2 text-ink-secondary">
+                          <strong className="block text-ink-primary">Original + Memory only</strong>
+                          Leaves CV Studio drafts untouched.
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap justify-end gap-2 pt-2">
-                  <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      clearPendingCvImport();
+                      onClose();
+                    }}
+                    disabled={saving}
+                  >
                     Cancel
                   </Button>
                   <Button variant="primary" size="sm" loading={saving} onClick={() => void handleApplyLocal()}>

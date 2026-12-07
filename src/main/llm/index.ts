@@ -23,6 +23,7 @@ import type {
   BenchmarkRequest,
   BenchmarkRunRecord,
   ContextWindowSource,
+  LiveContextDeliveryStatus,
   LlmConversation,
   LlmProviderId,
   LlmRequest,
@@ -44,12 +45,9 @@ import {
   recordConnectionTest,
   recordModelDiscovery,
 } from "../diagnostics";
-import {
-  ContextBudgetError,
-  DEFAULT_REQUESTED_OUTPUT_TOKENS,
-  executeWithContextBudgetRetry,
-} from "./budget";
-import { buildConversationWithSegments, formatProviderRequestPayload } from "./prompt";
+import { ContextBudgetError } from "./budget";
+import { executeLiveAnswerStream } from "./liveStreamCore";
+import { formatProviderRequestPayload } from "./prompt";
 import { generateRollingSummaryWithTransport } from "./summarizer";
 import {
   collectKnownSecrets,
@@ -567,46 +565,74 @@ function readCareerProfileSafely(): CareerProfileUnion | null {
   }
 }
 
+export { evaluateLiveExternalConsent, type ExternalConsentEvaluation } from "../../shared/liveInterviewContext";
+
 export async function streamAnswer(
   settings: Settings,
   req: LlmRequest,
   onDelta: (t: string) => void,
   callerSignal: AbortSignal,
   isSessionValid?: () => boolean,
-): Promise<void> {
+): Promise<LiveContextDeliveryStatus> {
   const provider = settings.llm.provider;
   const model = getProviderSelectedModel(settings.llm, provider);
-  const built = buildConversationWithSegments(settings, req, {
-    careerProfile: readCareerProfileSafely(),
-  });
+  const careerProfile = readCareerProfileSafely();
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
-  const profileFieldCount = built.systemSegments.contextBlocks.filter(
-    (b) => b.category === "profile",
-  ).length;
-  const profilePresent = profileFieldCount > 0;
-  const careerPresent = built.systemSegments.contextBlocks.some((b) => b.category === "career");
-  const sourceCvVersionId =
-    built.resolvedSourceCvVersionId ?? req.sessionContext?.sourceCvVersionId;
-  const summaryPresent = Boolean(req.rollingSummary);
-  const summaryCoveredTurns = req.rollingSummary?.coveredTurnCount ?? 0;
   let streamedAnyDelta = false;
 
   try {
-    await executeWithContextBudgetRetry({
-      initialInput: {
-        provider,
-        model,
-        modelInfo: cachedModelInfo,
-        conversation: built.conversation,
-        systemEssential: built.systemSegments.essential,
-        systemContextBlocks: built.systemSegments.contextBlocks,
-        preserveTrailingRefinementTurns: built.preserveTrailingRefinementTurns,
-        preserveOpeningTurn: built.preserveOpeningTurn,
-        desiredOutputTokens: Math.min(MAX_TOKENS, DEFAULT_REQUESTED_OUTPUT_TOKENS),
+    const outcome = await executeLiveAnswerStream({
+      settings,
+      req,
+      careerProfile,
+      cachedModelInfo,
+      maxOutputTokensCap: MAX_TOKENS,
+      callerSignal,
+      isSessionValid,
+      hasStreamedOutput: () => streamedAnyDelta,
+      onBudgetError: (err, meta) => {
+        markProviderRequestEnd(
+          provider,
+          {
+            id: req.requestId,
+            kind: "live",
+            provider,
+            model,
+            dispatchedAt: Date.now(),
+            connectionSetupMs: null,
+            timeToFirstByteMs: null,
+            timeToFirstTokenMs: null,
+            generationDurationMs: null,
+            totalDurationMs: 0,
+            inputTokens: null,
+            outputTokens: null,
+            tokensPerSecond: null,
+            status: "failure",
+            errorCategory: "context-length",
+            errorMessage: err.message,
+            contextWindowTokens: err.budget.contextWindowTokens,
+            contextWindowSource: err.budget.contextWindowSource,
+            estimatedInputTokens: err.budget.estimatedEssentialTokens,
+            reservedOutputTokens: err.budget.reservedOutputTokens,
+            requestedOutputTokens: 0,
+            retainedMessageCount: 0,
+            omittedMessageCount: meta.built.conversation.messages.length,
+            historyReduced: false,
+            budgetRetries: 0,
+            careerPresent: meta.careerPresent,
+            careerIncluded: false,
+            estimatedCareerTokens: 0,
+            careerReducedOrOmitted: meta.careerPresent,
+            ...(meta.sourceCvVersionId ? { sourceCvVersionId: meta.sourceCvVersionId } : {}),
+          },
+          settings,
+        );
       },
-      runAttempt: async (budget, retryIndex) => {
+      runAttempt: (budget, retryIndex, meta) => {
         if (retryIndex === 1 && budget.warnings.length > 0) {
-          console.info(`[llm:${provider}] retrying with reduced context budget (${budget.retainedMessageCount} messages, ~${budget.estimatedInputTokens} est. input tokens)`);
+          console.info(
+            `[llm:${provider}] retrying with reduced context budget (${budget.retainedMessageCount} messages, ~${budget.estimatedInputTokens} est. input tokens)`,
+          );
         }
         return executeTimedStream({
           id: retryIndex === 0 ? req.requestId : `${req.requestId}-r${retryIndex}`,
@@ -626,19 +652,19 @@ export async function streamAnswer(
             omittedMessageCount: budget.omittedMessageCount,
             historyReduced: budget.historyReduced,
             budgetRetries: retryIndex,
-            profilePresent,
-            profileFieldCount,
+            profilePresent: meta.profilePresent,
+            profileFieldCount: meta.profileFieldCount,
             profileIncluded: budget.profileIncluded,
             estimatedProfileTokens: budget.estimatedProfileTokens,
             profileReducedOrOmitted: budget.profileReducedOrOmitted,
-            careerPresent,
+            careerPresent: meta.careerPresent,
             careerIncluded: budget.careerIncluded,
             estimatedCareerTokens: budget.estimatedCareerTokens,
             careerReducedOrOmitted: budget.careerReducedOrOmitted,
-            ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
-            summaryPresent,
+            ...(meta.sourceCvVersionId ? { sourceCvVersionId: meta.sourceCvVersionId } : {}),
+            summaryPresent: meta.summaryPresent,
             summaryIncluded: budget.summaryIncluded,
-            summaryCoveredTurns,
+            summaryCoveredTurns: meta.summaryCoveredTurns,
             estimatedSummaryTokens: budget.estimatedSummaryTokens,
             summaryReducedOrOmitted: budget.summaryReducedOrOmitted,
           },
@@ -651,52 +677,11 @@ export async function streamAnswer(
           callerSignal,
         });
       },
-      classifyError: (err) =>
-        err instanceof CategorizedStreamError
-          ? err.category
-          : classifyProviderError(err),
-      hasStreamedOutput: () => streamedAnyDelta,
-      isSessionValid,
-      signal: callerSignal,
     });
+    return outcome.contextStatus;
   } catch (err) {
     if (err instanceof ContextBudgetError) {
-      markProviderRequestEnd(
-        provider,
-        {
-          id: req.requestId,
-          kind: "live",
-          provider,
-          model,
-          dispatchedAt: Date.now(),
-          connectionSetupMs: null,
-          timeToFirstByteMs: null,
-          timeToFirstTokenMs: null,
-          generationDurationMs: null,
-          totalDurationMs: 0,
-          inputTokens: null,
-          outputTokens: null,
-          tokensPerSecond: null,
-          status: "failure",
-          errorCategory: "context-length",
-          errorMessage: err.message,
-          contextWindowTokens: err.budget.contextWindowTokens,
-          contextWindowSource: err.budget.contextWindowSource,
-          estimatedInputTokens: err.budget.estimatedEssentialTokens,
-          reservedOutputTokens: err.budget.reservedOutputTokens,
-          requestedOutputTokens: 0,
-          retainedMessageCount: 0,
-          omittedMessageCount: built.conversation.messages.length,
-          historyReduced: false,
-          budgetRetries: 0,
-          careerPresent,
-          careerIncluded: false,
-          estimatedCareerTokens: 0,
-          careerReducedOrOmitted: careerPresent,
-          ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
-        },
-        settings,
-      );
+      throw new CategorizedStreamError(err.message, "context-length");
     }
     throw err;
   }

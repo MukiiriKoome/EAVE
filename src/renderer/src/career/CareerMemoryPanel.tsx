@@ -4,10 +4,11 @@ import {
   reviewCareerMemorySuggestion,
   type CareerProfileUnion,
 } from "@shared/career";
+import { summarizeCareerMemoryReadiness } from "@shared/careerContext";
 import type { PersonaId } from "@shared/types";
 import { PERSONA_LABELS } from "../lib/readiness";
 import { Check, ICON_STROKE, Trash2, X } from "../components/icons";
-import { Button, Card, Dialog, Input, Notice, Switch, VirtualList, SegmentedControl, type SegmentedControlOption, SettingRow } from "../components/ui";
+import { Button, Card, Input, Notice, Switch, VirtualList, SegmentedControl, type SegmentedControlOption, SettingRow } from "../components/ui";
 import { formatShortDate } from "./careerUiHelpers";
 import { semanticClasses } from "../lib/tokens";
 
@@ -16,8 +17,8 @@ const MODE_LIST: PersonaId[] = ["interview", "coding", "meeting", "sales", "cust
 interface Props {
   career: CareerProfileUnion;
   saving: boolean;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
-  onResetCareer: () => Promise<void>;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
+  onResetCareer?: () => Promise<void>;
 }
 
 type ContextSize = "compact" | "balanced" | "detailed";
@@ -44,9 +45,8 @@ const getTokensFromContextSize = (size: ContextSize): number => {
 
 export function CareerMemoryPanel({
   career,
-  saving,
+  saving: _saving,
   onSaveCareer,
-  onResetCareer,
 }: Props): JSX.Element {
   const isV1 = isCareerProfile(career);
   const pendingSuggestions = career.pendingSuggestions ?? [];
@@ -70,7 +70,6 @@ export function CareerMemoryPanel({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
-  const [resetOpen, setResetOpen] = useState(false);
 
   const handleReview = async (
     id: string,
@@ -80,15 +79,18 @@ export function CareerMemoryPanel({
     const next = isCareerProfile(career)
       ? reviewCareerMemorySuggestion(career, id, decision, opts)
       : reviewCareerMemorySuggestion(career, id, decision, opts);
-    await onSaveCareer(
+    const ok = await onSaveCareer(
       next,
       decision === "approve" ? "Approved into Career Memory" : "Suggestion dismissed",
     );
-    setEditingId(null);
-    setEditText("");
+    if (ok !== false) {
+      setEditingId(null);
+      setEditText("");
+    }
   };
 
   const currentContextSize = getContextSizeFromTokens(career.contextSettings.maxContextTokens);
+  const memoryReadiness = summarizeCareerMemoryReadiness(career, "interview");
 
   const handleContextSizeChange = (size: ContextSize): void => {
     void onSaveCareer({
@@ -116,14 +118,54 @@ export function CareerMemoryPanel({
 
   return (
     <div className="space-y-5">
+      {/* Calm Context Readiness Summary Strip */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-4 py-2.5 font-caption1"
+        aria-label="Career Memory readiness"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-block h-2 w-2 rounded-full ${
+              memoryReadiness.globalEnabled && memoryReadiness.modeEnabled
+                ? "bg-state-success"
+                : "bg-state-warning"
+            }`}
+            aria-hidden="true"
+          />
+          <span className="font-body-strong text-ink-primary">
+            {memoryReadiness.globalEnabled && memoryReadiness.modeEnabled
+              ? "Active in Interviews & Live Answers"
+              : !memoryReadiness.globalEnabled
+                ? "Career Memory paused globally"
+                : "Paused in Interview mode"}
+          </span>
+          <span className="text-ink-muted">·</span>
+          <span className="text-ink-secondary tabular-nums">
+            {memoryReadiness.totalVerifiedCount} confirmed fact
+            {memoryReadiness.totalVerifiedCount === 1 ? "" : "s"}
+          </span>
+          {memoryReadiness.pendingReviewCount > 0 && (
+            <>
+              <span className="text-ink-muted">·</span>
+              <span className="text-state-warning tabular-nums">
+                {memoryReadiness.pendingReviewCount} needing review
+              </span>
+            </>
+          )}
+        </div>
+        <span className="font-caption2 text-ink-muted">
+          {memoryReadiness.externalAiAllowed ? "Cloud AI approved" : "Asks before cloud AI"}
+        </span>
+      </div>
+
       {/* Live AI Injection & External Consent Settings */}
       <Card variant="borderless" className="p-4 space-y-4">
         <div className="space-y-1 border-b border-line-subtle pb-4">
           <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
-            Career Memory in Live Conversations
+            When Career Memory is used
           </h3>
           <p className={`${semanticClasses.type.callout} ${semanticClasses.text.secondary}`}>
-            Verified facts appear in Eave answers when relevant. Unapproved suggestions never enter prompts.
+            Confirmed facts appear in Eave answers when relevant. Items needing review stay excluded until confirmed.
           </p>
         </div>
 
@@ -776,24 +818,16 @@ export function CareerMemoryPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
-              Confirmed Career Memory &amp; Provenance (
+              Confirmed Career Memory (
               {isV1
                 ? career.careerFacts.length + career.achievements.length
                 : career.summaries.length + career.verifiedMetrics.length}
               )
             </h3>
             <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
-              Toggle whether individual records can appear in live context, mark outdated items inactive, or remove them.
+              Toggle whether individual records can appear in live answers, review sources, or remove outdated items. For scoped history or memory resets, open Backup &amp; sync.
             </p>
           </div>
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => setResetOpen(true)}
-          >
-            <Trash2 size={12} strokeWidth={ICON_STROKE} />
-            <span>Reset All Career Data</span>
-          </Button>
         </div>
 
         {isV1 ? (
@@ -1054,36 +1088,6 @@ export function CareerMemoryPanel({
           </div>
         )}
       </Card>
-
-      <Dialog
-        open={resetOpen}
-        onClose={() => setResetOpen(false)}
-        title="Reset Career & Documents?"
-        description="This permanently removes your Master Profile, Master CV, tailored CV versions, Job Analyses, Interview Prep packs, Career Memory, and preserved original documents. App preferences and API keys stay intact."
-        footer={
-          <>
-            <Button
-              data-dialog-safe="true"
-              variant="ghost"
-              size="sm"
-              onClick={() => setResetOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              loading={saving}
-              onClick={async () => {
-                await onResetCareer();
-                setResetOpen(false);
-              }}
-            >
-              Reset Career &amp; Documents
-            </Button>
-          </>
-        }
-      />
     </div>
   );
 }

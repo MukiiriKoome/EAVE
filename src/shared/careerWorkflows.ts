@@ -359,6 +359,14 @@ export function wrapUntrustedDocument(label: string, content: string, maxChars =
   return `<UNTRUSTED_DOCUMENT label="${safeLabel}">\n${sanitizedBody}\n</UNTRUSTED_DOCUMENT>`;
 }
 
+function isApprovedForAiSummary(provenance?: {
+  verification?: string;
+  includeInAiContext?: boolean;
+}): boolean {
+  if (!provenance) return false;
+  return provenance.includeInAiContext !== false && provenance.verification !== "ai-suggested";
+}
+
 /** Formats a compact, verified-only subset of `CareerProfile` or `MasterProfile` tailored for AI workflows. */
 export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile): string {
   const sections: string[] = [];
@@ -378,15 +386,15 @@ export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile
     sections.push(`Target roles: ${profile.targetRoles.slice(0, 5).join(", ")}`);
   }
 
-  const confirmedSummary = profile.summaries.find(
-    (s) => s.provenance.verification !== "ai-suggested",
+  const confirmedSummary = profile.summaries.find((s) =>
+    isApprovedForAiSummary(s.provenance),
   );
   if (confirmedSummary) {
     sections.push(`Confirmed Summary:\n${confirmedSummary.text.slice(0, 1_200)}`);
   }
 
   const confirmedSkills = profile.skills
-    .filter((s) => s.provenance.verification !== "ai-suggested")
+    .filter((s) => isApprovedForAiSummary(s.provenance))
     .slice(0, 60)
     .map((s) => s.name);
   if (confirmedSkills.length > 0) {
@@ -394,14 +402,14 @@ export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile
   }
 
   const confirmedExp = profile.experience
-    .filter((e) => e.provenance.verification !== "ai-suggested")
+    .filter((e) => isApprovedForAiSummary(e.provenance))
     .slice(0, 15);
   if (confirmedExp.length > 0) {
     const expText = confirmedExp
       .map((e) => {
         const dates = [e.startDate, e.current ? "Present" : e.endDate].filter(Boolean).join(" - ");
         const bullets = e.bullets
-          .filter((b) => b.provenance.verification !== "ai-suggested")
+          .filter((b) => isApprovedForAiSummary(b.provenance))
           .slice(0, 8)
           .map((b) => `  * ${b.text}${b.provenance.verification === "user-estimate" ? " [User estimate]" : ""}`);
         return `${e.role}${e.company ? ` @ ${e.company}` : ""}${dates ? ` (${dates})` : ""}\n${bullets.join("\n")}`.trim();
@@ -412,8 +420,8 @@ export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile
 
   // Achievements: only available in CareerProfile (v1)
   if (isCareerProfile(profile)) {
-    const confirmedAch = profile.achievements.filter(
-      (a) => a.provenance.verification !== "ai-suggested",
+    const confirmedAch = profile.achievements.filter((a) =>
+      isApprovedForAiSummary(a.provenance),
     );
     if (confirmedAch.length > 0) {
       sections.push(
@@ -425,8 +433,8 @@ export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile
     }
   }
 
-  const confirmedMetrics = profile.verifiedMetrics.filter(
-    (m) => m.provenance.verification !== "ai-suggested",
+  const confirmedMetrics = profile.verifiedMetrics.filter((m) =>
+    isApprovedForAiSummary(m.provenance),
   );
   if (confirmedMetrics.length > 0) {
     sections.push(
@@ -437,36 +445,48 @@ export function buildCompactVerifiedProfileSummary(profile: UnifiedCareerProfile
     );
   }
 
-  if (profile.education.length > 0) {
+  const confirmedEducation = profile.education.filter((ed) =>
+    isApprovedForAiSummary(ed.provenance),
+  );
+  if (confirmedEducation.length > 0) {
     sections.push(
-      `Education: ${profile.education
+      `Education: ${confirmedEducation
         .slice(0, 8)
         .map((e) => `${e.degree} — ${e.institution} (${e.dateRange})`.trim())
         .join("; ")}`,
     );
   }
 
-  if (profile.certifications.length > 0) {
+  const confirmedCerts = profile.certifications.filter((c) =>
+    isApprovedForAiSummary(c.provenance),
+  );
+  if (confirmedCerts.length > 0) {
     sections.push(
-      `Certifications: ${profile.certifications
+      `Certifications: ${confirmedCerts
         .slice(0, 10)
         .map((c) => c.name)
         .join("; ")}`,
     );
   }
 
-  if (profile.projects.length > 0) {
+  const confirmedProjects = profile.projects.filter((p) =>
+    isApprovedForAiSummary(p.provenance),
+  );
+  if (confirmedProjects.length > 0) {
     sections.push(
-      `Projects:\n${profile.projects
+      `Projects:\n${confirmedProjects
         .slice(0, 8)
         .map((p) => `- ${p.name}: ${p.description.slice(0, 320)}`)
         .join("\n")}`,
     );
   }
 
-  if (profile.languages.length > 0) {
+  const confirmedLanguages = profile.languages.filter(
+    (l) => typeof l === "string" || isApprovedForAiSummary(l.provenance),
+  );
+  if (confirmedLanguages.length > 0) {
     sections.push(
-      `Languages: ${profile.languages
+      `Languages: ${confirmedLanguages
         .slice(0, 10)
         .map((l) => (typeof l === "string" ? l : l.name))
         .filter(Boolean)

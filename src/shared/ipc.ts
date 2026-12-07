@@ -58,12 +58,18 @@ export const IPC = {
   documentsOpenOriginal: "documents:open-original",
   documentsReadOriginalPreview: "documents:read-original-preview",
   documentsDeleteOriginal: "documents:delete-original",
+  documentsResumeStagedImport: "documents:resume-staged-import",
 
   // career intelligence (control window only — never overlay)
   careerGet: "career:get",
   careerSave: "career:save",
   careerReset: "career:reset",
   careerChanged: "career:changed",
+  careerGetRecovery: "career:get-recovery",
+  careerSaveUnsavedDraft: "career:save-unsaved-draft",
+  careerClearUnsavedDraft: "career:clear-unsaved-draft",
+  careerSavePendingImport: "career:save-pending-import",
+  careerClearPendingImport: "career:clear-pending-import",
   careerRunWorkflow: "career:run-workflow",
   careerCancelWorkflow: "career:cancel-workflow",
   careerExportFile: "career:export-file",
@@ -74,15 +80,18 @@ export const IPC = {
   careerMigrateLegacy: "career:migrate-legacy",
   settingsClearLegacyCareer: "settings:clear-legacy-career",
 
-  // structured interview simulation (control window only — never overlay)
+  // structured interview simulation & live interview persistence (control window only — never overlay)
   interviewSaveConfig: "interview:save-config",
   interviewDeleteConfig: "interview:delete-config",
+  interviewDeleteSession: "interview:delete-session",
   interviewStart: "interview:start",
   interviewSubmitAnswer: "interview:submit-answer",
   interviewPause: "interview:pause",
   interviewResume: "interview:resume",
   interviewEnd: "interview:end",
   interviewCancel: "interview:cancel",
+  liveInterviewUpsertSession: "live-interview:upsert-session",
+  liveInterviewDeleteSession: "live-interview:delete-session",
 
   // app
   appGetPlatform: "app:get-platform",

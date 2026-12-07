@@ -24,6 +24,7 @@ export async function launchInterviewSession(opts: {
   if (st.interviewBusy) return false;
 
   const requestId = makeReqId("istart");
+  const sessionGeneration = st.sessionGeneration;
   activeRequestId = requestId;
   st.setInterviewBusy(true);
   st.setInterviewError(null);
@@ -36,12 +37,21 @@ export async function launchInterviewSession(opts: {
       ...(opts.configId ? { configId: opts.configId } : {}),
       ...(opts.inlineConfig ? { inlineConfig: opts.inlineConfig } : {}),
       conversationId: convId,
+      sessionGeneration,
       ...(opts.userConfirmedExternalSend ? { userConfirmedExternalSend: true } : {}),
     });
 
-    if (activeRequestId !== requestId) return false;
+    if (activeRequestId !== requestId || useStore.getState().sessionGeneration !== sessionGeneration) {
+      return false;
+    }
 
     if (!res.ok || !res.session) {
+      if (res.errorCode === "stale-session") {
+        const msg = res.message || "Interview session expired. Please try starting again.";
+        useStore.getState().setInterviewError(msg);
+        feedback.toast(msg, { tone: "warning" });
+        return false;
+      }
       if (res.errorCode === "consent-required") {
         useStore.getState().setInterviewConsentRequired(true);
       }
@@ -88,6 +98,7 @@ export async function submitCandidateInterviewResponse(opts: {
   if (!clean || !session.currentQuestionId) return false;
 
   const requestId = makeReqId("isub");
+  const sessionGeneration = st.sessionGeneration;
   const submissionKey =
     opts.submissionKey || `${session.id}:${session.currentQuestionId}:${Date.now()}`;
   activeRequestId = requestId;
@@ -102,10 +113,20 @@ export async function submitCandidateInterviewResponse(opts: {
       answerText: clean,
       submissionKey,
       inputSource: opts.inputSource ?? "manual",
+      sessionGeneration,
       ...(opts.userConfirmedExternalSend ? { userConfirmedExternalSend: true } : {}),
     });
 
-    if (activeRequestId !== requestId) return false;
+    if (activeRequestId !== requestId || useStore.getState().sessionGeneration !== sessionGeneration) {
+      return false;
+    }
+
+    if (res.errorCode === "stale-session") {
+      const msg = res.message || "Your interview session changed. Resume from Interview Prep or retry.";
+      useStore.getState().setInterviewError(msg);
+      feedback.toast(msg, { tone: "warning" });
+      return false;
+    }
 
     if (res.session) {
       useStore.getState().setActiveInterviewSession(res.session);
@@ -152,13 +173,21 @@ export async function retryFailedInterviewResponse(): Promise<boolean> {
 }
 
 export async function pauseActiveInterview(): Promise<void> {
-  const session = useStore.getState().activeInterviewSession;
+  const st = useStore.getState();
+  const session = st.activeInterviewSession;
   if (!session || session.status !== "active") return;
+  const sessionGeneration = st.sessionGeneration;
   try {
-    const res = await window.keet.interview.pause(session.id);
+    const res = await window.keet.interview.pause({
+      sessionId: session.id,
+      sessionGeneration,
+    });
+    if (useStore.getState().sessionGeneration !== sessionGeneration) return;
     if (res.ok && res.session) {
       useStore.getState().setActiveInterviewSession(res.session);
       feedback.info("Practice interview paused (progress preserved)", "interview:paused");
+    } else if (res.errorCode === "stale-session" && res.message) {
+      feedback.toast(res.message, { tone: "warning" });
     }
   } catch (err) {
     feedback.error(err instanceof Error ? err.message : "Could not pause interview.", "interview:pause-failed");
@@ -166,10 +195,17 @@ export async function pauseActiveInterview(): Promise<void> {
 }
 
 export async function resumeActiveInterview(sessionId?: string): Promise<boolean> {
-  const id = sessionId ?? useStore.getState().activeInterviewSession?.id;
-  if (!id) return false;
+  const st = useStore.getState();
+  const id = sessionId ?? st.activeInterviewSession?.id;
+  if (!id || st.interviewBusy) return false;
+  const sessionGeneration = st.sessionGeneration;
+  st.setInterviewBusy(true);
   try {
-    const res = await window.keet.interview.resume(id);
+    const res = await window.keet.interview.resume({
+      sessionId: id,
+      sessionGeneration,
+    });
+    if (useStore.getState().sessionGeneration !== sessionGeneration) return false;
     if (res.ok && res.session) {
       useStore.getState().setActiveInterviewSession(res.session);
       useStore.getState().setSessionContext({
@@ -182,8 +218,13 @@ export async function resumeActiveInterview(sessionId?: string): Promise<boolean
       feedback.info("Practice interview resumed", "interview:resumed");
       return true;
     }
+    if (res.errorCode === "stale-session" && res.message) {
+      feedback.toast(res.message, { tone: "warning" });
+    }
   } catch (err) {
     feedback.error(err instanceof Error ? err.message : "Could not resume interview.", "interview:resume-failed");
+  } finally {
+    useStore.getState().setInterviewBusy(false);
   }
   return false;
 }
@@ -194,6 +235,7 @@ export async function endActiveInterview(): Promise<void> {
   if (!session || st.interviewBusy) return;
 
   const requestId = makeReqId("iend");
+  const sessionGeneration = st.sessionGeneration;
   activeRequestId = requestId;
   st.setInterviewBusy(true);
   st.setInterviewError(null);
@@ -202,7 +244,17 @@ export async function endActiveInterview(): Promise<void> {
     const res = await window.keet.interview.end({
       requestId,
       sessionId: session.id,
+      sessionGeneration,
     });
+    if (activeRequestId !== requestId || useStore.getState().sessionGeneration !== sessionGeneration) {
+      return;
+    }
+    if (res.errorCode === "stale-session") {
+      const msg = res.message || "Interview session expired before finalizing.";
+      useStore.getState().setInterviewError(msg);
+      feedback.toast(msg, { tone: "warning" });
+      return;
+    }
     if (res.session) {
       useStore.getState().setActiveInterviewSession(res.session);
     }

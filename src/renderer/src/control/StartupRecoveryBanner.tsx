@@ -1,0 +1,286 @@
+import { useEffect, useMemo, useState } from "react";
+import { isMasterProfile, type CareerProfileUnion, type LiveInterviewSessionRecord } from "@shared/career";
+import { buildStartupRecoveryItems, type StartupRecoveryItem } from "@shared/careerLifecycle";
+import {
+  clearPendingCvImport,
+  clearUnsavedCvDraft,
+  readDurableCareerRecovery,
+  readPendingCvImport,
+  readUnsavedCvDraft,
+  type PendingCvImportState,
+} from "../career/unsavedCvDraft";
+import { formatShortDate } from "../career/careerUiHelpers";
+import { AlertTriangle, FileText, Mic, Play, RotateCcw, Trash2, Upload, X } from "../components/icons";
+import { Button } from "../components/ui";
+import { feedback } from "../lib/feedbackService";
+import { useStore } from "../store";
+
+interface Props {
+  career: CareerProfileUnion | null;
+  onContinueLiveSession: (record: LiveInterviewSessionRecord) => void;
+  onResumePracticeSession: (sessionId: string) => Promise<void>;
+  onOpenInterviewHistory: () => void;
+  onOpenCvStudio: (draftId?: string) => void;
+  onRetryCvImport?: (pending?: PendingCvImportState) => void;
+  onCareerUpdated: (next: CareerProfileUnion) => void;
+}
+
+/**
+ * Calm single startup recovery surface shown ONLY when persisted interrupted sessions,
+ * newer unsaved local CV Studio edits, or interrupted CV imports exist. Never auto-restarts audio or cloud AI.
+ */
+export function StartupRecoveryBanner({
+  career,
+  onContinueLiveSession,
+  onResumePracticeSession,
+  onOpenInterviewHistory,
+  onOpenCvStudio,
+  onRetryCvImport,
+  onCareerUpdated,
+}: Props): JSX.Element | null {
+  const listening = useStore((s) => s.listening);
+  const activeInterviewSession = useStore((s) => s.activeInterviewSession);
+  const liveInterviewSnapshot = useStore((s) => s.liveInterviewSnapshot);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [unsavedDraft, setUnsavedDraft] = useState(() => readUnsavedCvDraft());
+  const [pendingImport, setPendingImport] = useState<PendingCvImportState | null>(() =>
+    readPendingCvImport(),
+  );
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setUnsavedDraft(readUnsavedCvDraft());
+    setPendingImport(readPendingCvImport());
+    void readDurableCareerRecovery().then((rec) => {
+      if (!active) return;
+      setUnsavedDraft(rec.unsavedCvDraft);
+      setPendingImport(rec.pendingCvImport);
+    });
+    return () => {
+      active = false;
+    };
+  }, [career]);
+
+  const isLockedOrActive = Boolean(
+    listening || activeInterviewSession || liveInterviewSnapshot?.locked,
+  );
+
+  const items = useMemo<StartupRecoveryItem[]>(() => {
+    if (isLockedOrActive) {
+      return [];
+    }
+    return buildStartupRecoveryItems(career, unsavedDraft).filter(
+      (item) => !dismissedIds.includes(item.id),
+    );
+  }, [
+    career,
+    unsavedDraft,
+    dismissedIds,
+    isLockedOrActive,
+  ]);
+
+  const showPendingImport = Boolean(
+    !isLockedOrActive && pendingImport && !dismissedIds.includes("pending-cv-import"),
+  );
+  const totalCount = items.length + (showPendingImport ? 1 : 0);
+
+  if (totalCount === 0) return null;
+
+  const dismissAll = (): void => {
+    setDismissedIds((prev) => [
+      ...prev,
+      ...items.map((i) => i.id),
+      ...(showPendingImport ? ["pending-cv-import"] : []),
+    ]);
+  };
+
+  const handleDiscardItem = async (item: StartupRecoveryItem): Promise<void> => {
+    setBusyId(item.id);
+    try {
+      if (item.kind === "interrupted-live" && item.sessionId) {
+        const next = await window.keet.liveInterview.deleteSession(item.sessionId);
+        onCareerUpdated(next);
+        feedback.info("Removed interrupted Live Interview record", "recovery:discard-live");
+      } else if (item.kind === "interrupted-practice" && item.sessionId) {
+        const next = await window.keet.interview.deleteSession(item.sessionId);
+        onCareerUpdated(next);
+        feedback.info("Removed interrupted Interview Practice session", "recovery:discard-practice");
+      } else if (item.kind === "unsaved-cv-draft") {
+        clearUnsavedCvDraft();
+        setUnsavedDraft(null);
+        feedback.info("Discarded local unsaved CV draft", "recovery:discard-cv");
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleLiveAction = (item: StartupRecoveryItem, action: "continue" | "review"): void => {
+    if (!career || !isMasterProfile(career) || !item.sessionId) return;
+    const rec = (career.liveInterviewSessions ?? []).find((s) => s.id === item.sessionId);
+    if (!rec) return;
+    if (action === "continue") {
+      onContinueLiveSession(rec);
+    } else {
+      onOpenInterviewHistory();
+    }
+  };
+
+  return (
+    <div
+      data-testid="startup-recovery-banner"
+      className="mx-4 mt-2.5 shrink-0 rounded-lg border border-state-warning-border bg-state-warning-soft/75 px-3.5 py-2.5"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 font-caption1 font-semibold text-ink-primary">
+          <AlertTriangle size={14} className="shrink-0 text-state-warning" aria-hidden="true" />
+          <span>
+            Unfinished session{totalCount > 1 ? `s (${totalCount})` : ""} saved from your previous run
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={dismissAll}
+          aria-label="Dismiss recovery notice for now"
+          className="rounded p-0.5 text-ink-muted hover:text-ink-primary"
+        >
+          <X size={13} />
+        </button>
+      </div>
+      <p className="mt-0.5 font-caption2 text-ink-secondary">
+        Saved locally: role details, CV snapshot, and text notes. Live microphone and call audio are never recorded or restored.
+      </p>
+
+      <div className="mt-2 space-y-1.5">
+        {items.slice(0, 3).map((item) => (
+          <div
+            key={item.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-1.5"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-caption1 font-medium text-ink-primary">
+                {item.title}
+              </div>
+              <div className="truncate font-caption2 text-ink-muted">
+                {item.subtitle} · {formatShortDate(item.timestamp)}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.kind === "interrupted-live" && (
+                <>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    disabled={busyId === item.id}
+                    onClick={() => handleLiveAction(item, "continue")}
+                  >
+                    <Mic size={11} />
+                    <span>Continue segment</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={busyId === item.id}
+                    onClick={() => handleLiveAction(item, "review")}
+                  >
+                    <span>Review</span>
+                  </Button>
+                </>
+              )}
+              {item.kind === "interrupted-practice" && item.sessionId && (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  loading={busyId === item.id}
+                  onClick={() => {
+                    if (!item.sessionId) return;
+                    setBusyId(item.id);
+                    void onResumePracticeSession(item.sessionId).finally(() => setBusyId(null));
+                  }}
+                >
+                  <Play size={11} />
+                  <span>Resume Practice</span>
+                </Button>
+              )}
+              {item.kind === "unsaved-cv-draft" && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => onOpenCvStudio(item.draftId)}
+                >
+                  <FileText size={11} />
+                  <span>Open CV Studio</span>
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={busyId === item.id}
+                onClick={() => void handleDiscardItem(item)}
+                title="Discard this unfinished record"
+              >
+                <Trash2 size={11} />
+                <span>Discard</span>
+              </Button>
+            </div>
+          </div>
+        ))}
+        {showPendingImport && pendingImport && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-1.5">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-caption1 font-medium text-ink-primary">
+                Interrupted CV import: {pendingImport.fileName}
+              </div>
+              <div className="truncate font-caption2 text-ink-muted">
+                {pendingImport.stagedFileAvailable
+                  ? `Extracted locally · Not saved to your CV profile yet · Staged file ready to resume · ${formatShortDate(pendingImport.savedAt)}`
+                  : `Closed before saving · Not saved to your CV profile · Re-select file to finish · ${formatShortDate(pendingImport.savedAt)}`}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const currentPending = pendingImport;
+                  if (currentPending.stagedFileAvailable && currentPending.stagingId) {
+                    setDismissedIds((prev) => [...prev, "pending-cv-import"]);
+                  } else {
+                    clearPendingCvImport();
+                    setPendingImport(null);
+                  }
+                  if (onRetryCvImport) onRetryCvImport(currentPending);
+                  else onOpenCvStudio();
+                }}
+              >
+                <Upload size={11} />
+                <span>{pendingImport.stagedFileAvailable ? "Resume review" : "Select file again"}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  clearPendingCvImport();
+                  setPendingImport(null);
+                  feedback.info("Discarded interrupted CV import notice", "recovery:discard-import");
+                }}
+              >
+                <Trash2 size={11} />
+                <span>Discard</span>
+              </Button>
+            </div>
+          </div>
+        )}
+        {items.length > 3 && (
+          <div className="flex justify-end">
+            <Button variant="ghost" size="xs" onClick={onOpenInterviewHistory}>
+              <RotateCcw size={11} />
+              <span>View all in Session History</span>
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

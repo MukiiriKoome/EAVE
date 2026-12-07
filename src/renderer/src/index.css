@@ -434,11 +434,14 @@ h3 {
   .animate-entry,
   .animate-popover,
   .animate-pulse-soft,
-  .animate-caret,
   .animate-disclose-in,
   .animate-disclose-out,
   .animate-fade-in {
     animation: none;
+  }
+  .animate-caret {
+    animation: none;
+    opacity: 1;
   }
   * {
     transition-duration: 0.01ms !important;
@@ -566,15 +569,6 @@ h3 {
   color: var(--text-primary);
 }
 
-/* Streaming caret - smooth blink */
-@keyframes eave-caret-blink {
-  0%, 45% { opacity: 1; }
-  55%, 100% { opacity: 0.15; }
-}
-.animate-caret {
-  animation: eave-caret-blink 1s step-end infinite;
-}
-
 /* High contrast mode: strengthen borders and text */
 @media (prefers-contrast: more) {
   .answer-body {
@@ -593,14 +587,6 @@ h3 {
   .answer-body ul li::marker,
   .answer-body ol li::marker {
     color: var(--text-primary);
-  }
-}
-
-/* Reduced motion: disable caret blink */
-@media (prefers-reduced-motion: reduce) {
-  .animate-caret {
-    animation: none;
-    opacity: 1;
   }
 }
 

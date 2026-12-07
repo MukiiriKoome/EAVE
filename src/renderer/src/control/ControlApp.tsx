@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_NAME } from "@shared/branding";
+import type { CareerProfileUnion, LiveInterviewSessionRecord } from "@shared/career";
 import type { DiagnosticsSnapshot, PersonaId } from "@shared/types";
 import {
   formatAudioFeedback,
@@ -8,7 +9,13 @@ import {
 } from "@shared/feedback";
 import { PROVIDER_CATALOG } from "@shared/providers";
 import { useStore } from "../store";
+import { persistLiveInterviewSessionState } from "../lib/liveSessionPersistence";
 import { Pipeline, type AnswerOptions } from "../lib/pipeline";
+import {
+  clearPendingCvImport,
+  clearSelectedCvVersionId,
+  clearUnsavedCvDraft,
+} from "../career/unsavedCvDraft";
 import { feedback } from "../lib/feedbackService";
 import {
   deriveDashboardReadiness,
@@ -108,6 +115,8 @@ export function ControlApp(): JSX.Element {
   const error = useStore((s) => s.error);
   const micCheck = useStore((s) => s.micCheck);
   const systemCheck = useStore((s) => s.systemCheck);
+  const sessionContext = useStore((s) => s.sessionContext);
+  const activeInterviewSession = useStore((s) => s.activeInterviewSession);
   const setSettings = useStore((s) => s.setSettings);
   const setListening = useStore((s) => s.setListening);
   const setStatus = useStore((s) => s.setStatus);
@@ -130,6 +139,7 @@ export function ControlApp(): JSX.Element {
   const [overlayVisible, setOverlayVisible] = useState(false);
 
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSnapshot | null>(null);
+  const [careerProfile, setCareerProfile] = useState<CareerProfileUnion | null>(null);
   const [connectionTest, setConnectionTest] = useState<ConnectionTestState>({ status: "idle" });
   const testSeqRef = useRef(0);
 
@@ -161,7 +171,13 @@ export function ControlApp(): JSX.Element {
   );
 
   const openCareer = useCallback(
-    (opts?: { section?: CareerNavigationTarget["section"]; openImport?: boolean }): void => {
+    (opts?: {
+      section?: CareerNavigationTarget["section"];
+      openImport?: boolean;
+      resumeImportStagingId?: string;
+      resumeImportMode?: "local" | "ai";
+      draftId?: string;
+    }): void => {
       setReadinessOpen(false);
       setModeMenuOpen(false);
       setOverflowOpen(false);
@@ -169,6 +185,11 @@ export function ControlApp(): JSX.Element {
       setCareerNav({
         section: opts?.section ?? "cv",
         ...(nextImportSeq ? { openImportSeq: nextImportSeq } : {}),
+        ...(opts?.resumeImportStagingId
+          ? { resumeImportStagingId: opts.resumeImportStagingId }
+          : {}),
+        ...(opts?.resumeImportMode ? { resumeImportMode: opts.resumeImportMode } : {}),
+        ...(opts?.draftId ? { draftId: opts.draftId } : {}),
       });
       setView("career");
     },
@@ -198,9 +219,16 @@ export function ControlApp(): JSX.Element {
       .catch(() => undefined);
     const offDiag = window.keet.diagnostics?.onUpdated(setDiagnostics);
 
+    window.keet.career
+      ?.get()
+      .then(setCareerProfile)
+      .catch(() => undefined);
+    const offCareer = window.keet.career?.onChanged(setCareerProfile);
+
     return () => {
       offSettings();
       offDiag?.();
+      offCareer?.();
     };
   }, [setSettings]);
 
@@ -260,9 +288,13 @@ export function ControlApp(): JSX.Element {
         if (e.speaker === "them" || e.source === "manual") setLastFocus(e.text);
       },
       onLevel: (speaker, level) => st().setAudioLevel(speaker, level),
+      onChannelStatus: (status) => st().setAudioChannelStatus(status),
       onTranscribing: (active) => st().setTranscribing(active),
       onStatus: (s) => st().setStatus(s),
-      onError: (m) => st().setError(m),
+      onError: (m, meta) => {
+        st().setError(m);
+        st().setLastErrorCategory(meta?.errorCategory ?? null);
+      },
       onFeedback: (fb) => feedback.formatted(fb),
       onNotice: (message, tone = "info", dedupeKey) =>
         feedback.toast(message, { tone, dedupeKey }),
@@ -283,13 +315,20 @@ export function ControlApp(): JSX.Element {
       onAnswerDone: (meta) => {
         st().endAnswer(meta.sessionGeneration);
         if (meta.sessionGeneration !== st().sessionGeneration) return;
+        if (meta.contextStatus) {
+          st().setLastContextStatus(meta.contextStatus);
+        }
         if (meta.succeeded) {
           st().setError(null);
+          st().setLastErrorCategory(null);
           feedback.resolveBannersByPrefix("ai:");
           if (meta.regenerate) {
             feedback.success("Answer regenerated", "answer:regenerated");
           } else if (meta.shorter) {
             feedback.success("Shorter answer ready", "answer:shorter");
+          }
+          if (st().sessionContext.liveInterviewContext?.locked) {
+            void persistLiveInterviewSessionState({ status: "active" });
           }
         }
       },
@@ -306,8 +345,15 @@ export function ControlApp(): JSX.Element {
     };
   }, []);
 
-  // Global "answer now" hotkey (Ctrl/Cmd+Enter).
-  useEffect(() => window.keet.hotkeys.onAnswer(() => pipelineRef.current?.answerLatest()), []);
+  // Global "answer now" hotkey (Ctrl/Cmd+Enter) — disabled during Interview Practice Mode.
+  useEffect(
+    () =>
+      window.keet.hotkeys.onAnswer(() => {
+        if (useStore.getState().activeInterviewSession) return;
+        pipelineRef.current?.answerLatest();
+      }),
+    [],
+  );
 
   // Push overlay sync state outside React render so streaming deltas and transcript updates never re-render ControlApp.
   useEffect(() => {
@@ -461,8 +507,24 @@ export function ControlApp(): JSX.Element {
     }
   }, [openSettings]);
 
+  const isLiveInterviewSetupLocked = (): boolean => {
+    const st = useStore.getState();
+    const cur = st.settings;
+    if (!cur || cur.context.persona !== "interview" || st.activeInterviewSession) {
+      return true;
+    }
+    return Boolean(st.sessionContext.liveInterviewContext?.locked);
+  };
+
   const start = async (): Promise<void> => {
     if (starting) return;
+    if (!isLiveInterviewSetupLocked()) {
+      feedback.info(
+        "Complete Live Interview setup (CV, role, and job description) before starting.",
+        "live-interview:setup-required",
+      );
+      return;
+    }
     const cur = useStore.getState().settings;
     if (cur && !cur.capture.micEnabled && !cur.capture.systemEnabled) {
       const fb = formatAudioFeedback("all-sources-disabled");
@@ -499,12 +561,22 @@ export function ControlApp(): JSX.Element {
   };
 
   const pauseSession = (): void => {
+    if (useStore.getState().sessionContext.liveInterviewContext?.locked) {
+      void persistLiveInterviewSessionState({ status: "paused" });
+    }
     pipelineRef.current?.pauseListening();
     setListening(false);
     feedback.info("Listening paused (session preserved)", "session:paused");
   };
 
   const endSession = (): void => {
+    const st = useStore.getState();
+    if (st.sessionContext.liveInterviewContext?.locked) {
+      void persistLiveInterviewSessionState({
+        snapshot: st.sessionContext.liveInterviewContext,
+        status: "completed",
+      });
+    }
     pipelineRef.current?.endSession("end-session");
     setLastFocus("");
     setListening(false);
@@ -553,6 +625,13 @@ export function ControlApp(): JSX.Element {
         p.answerLatest();
         return;
       }
+      if (!isLiveInterviewSetupLocked()) {
+        feedback.info(
+          "Complete Live Interview setup (CV, role, and job description) before asking questions.",
+          "live-interview:setup-required",
+        );
+        return;
+      }
       if (!p.startManualSession()) return;
     }
     if (text) {
@@ -568,6 +647,13 @@ export function ControlApp(): JSX.Element {
     if (!p) return;
     const clean = question.trim();
     if (!clean) return;
+    if (!isLiveInterviewSetupLocked()) {
+      feedback.info(
+        "Complete Live Interview setup (CV, role, and job description) before asking questions.",
+        "live-interview:setup-required",
+      );
+      return;
+    }
     if (p.getSessionState() !== "active" && !p.startManualSession()) {
       return;
     }
@@ -630,12 +716,34 @@ export function ControlApp(): JSX.Element {
     }
   }, []);
 
+  const handleContinueLiveSession = useCallback((record: LiveInterviewSessionRecord): void => {
+    const st = useStore.getState();
+    st.setPendingContinueLiveSession(record);
+    st.unlockLiveInterviewContext();
+    setView("session");
+    if (st.settings?.context.persona !== "interview") {
+      void window.keet.settings.set({ context: { persona: "interview" } });
+    }
+  }, []);
+
   const resetCareer = useCallback(async (): Promise<void> => {
     try {
-      await window.keet.career.reset();
-      const curCtx = useStore.getState().sessionContext;
-      if (curCtx.sourceCvVersionId || curCtx.sourceCvName || curCtx.sourcePrepId) {
-        loadIntoSessionContext(curCtx.focus, curCtx.instructions, {});
+      const fresh = await window.keet.career.reset();
+      setCareerProfile(fresh);
+      clearUnsavedCvDraft();
+      clearPendingCvImport();
+      clearSelectedCvVersionId();
+      const st = useStore.getState();
+      st.setActiveInterviewSession(null);
+      st.setInterviewError(null);
+      st.setInterviewConsentRequired(false);
+      st.setPendingContinueLiveSession(null);
+      st.setActiveLiveSessionRecordId(null);
+      st.clearSessionContext();
+      if (st.settings?.context.persona === "interview" && pipelineRef.current?.getSessionState() === "active") {
+        pipelineRef.current.endSession("clear-session");
+        setLastFocus("");
+        setListening(false);
       }
       feedback.info("Career data and original documents cleared", "career:reset");
     } catch (err) {
@@ -644,30 +752,16 @@ export function ControlApp(): JSX.Element {
         "career:reset-failed",
       );
     }
-  }, [loadIntoSessionContext]);
+  }, [setListening]);
 
   const aiReadiness = useMemo(
     () => (settings ? isAiReady(settings) : { ready: false, reason: "" }),
     [settings],
   );
 
-  const derivedReadiness = useMemo(
-    () =>
-      settings
-        ? deriveDashboardReadiness({
-            settings,
-            diagnostics,
-            connectionTest,
-            micCheck,
-            systemCheck,
-            listening,
-            transcribing,
-            answering,
-            sessionState,
-            error,
-          })
-        : null,
-    [
+  const derivedReadiness = useMemo(() => {
+    if (!settings) return null;
+    const base = deriveDashboardReadiness({
       settings,
       diagnostics,
       connectionTest,
@@ -678,8 +772,51 @@ export function ControlApp(): JSX.Element {
       answering,
       sessionState,
       error,
-    ],
-  );
+    });
+    if (
+      settings.context.persona === "interview" &&
+      !activeInterviewSession &&
+      base.aiStatus !== "not-configured" &&
+      base.kind !== "error" &&
+      base.kind !== "checking-connection"
+    ) {
+      const locked = sessionContext.liveInterviewContext;
+      if (!locked?.locked) {
+        return {
+          ...base,
+          label: "Setup required",
+          tone: "warning" as const,
+          pulse: false,
+        };
+      }
+      if (
+        settings.llm.provider !== "ollama" &&
+        !locked.externalAiConsented &&
+        base.tone === "success"
+      ) {
+        return {
+          ...base,
+          label: "Consent needed",
+          tone: "warning" as const,
+          pulse: false,
+        };
+      }
+    }
+    return base;
+  }, [
+    settings,
+    diagnostics,
+    connectionTest,
+    micCheck,
+    systemCheck,
+    listening,
+    transcribing,
+    answering,
+    sessionState,
+    error,
+    activeInterviewSession,
+    sessionContext.liveInterviewContext,
+  ]);
 
   if (!settings || !derivedReadiness) {
     return (
@@ -1103,8 +1240,20 @@ export function ControlApp(): JSX.Element {
             aiConnectionFailed={derivedReadiness.aiStatus === "failed"}
             aiReason={aiReadiness.reason}
             focusQuestion={lastFocus}
+            careerProfile={careerProfile}
+            onCareerProfileUpdated={setCareerProfile}
             onOpenSettings={openSettings}
             onOpenCareer={() => setView("career")}
+            onOpenCvStudio={(draftId) => openCareer({ section: "cv", draftId })}
+            onRetryCvImport={(pending) =>
+              openCareer({
+                section: "cv",
+                openImport: true,
+                resumeImportStagingId:
+                  pending?.stagedFileAvailable && pending.stagingId ? pending.stagingId : undefined,
+                resumeImportMode: pending?.mode,
+              })
+            }
             onOpenInterviewPrep={() => openCareer({ section: "interview-prep" })}
             onBannerAction={handleBannerAction}
             onAnswerNow={() => triggerAnswer()}
@@ -1114,6 +1263,7 @@ export function ControlApp(): JSX.Element {
               triggerAnswer(text, { ...opts, shorter: true, action: "shorter" })
             }
             onAskManual={triggerManual}
+            onStartLiveInterview={start}
             onClear={() => {
               pipelineRef.current?.endSession("clear-session");
               setLastFocus("");
@@ -1134,6 +1284,7 @@ export function ControlApp(): JSX.Element {
               initialNavigation={careerNav}
               onOpenAiSettings={() => openSettings("ai")}
               onBackToSession={() => setView("session")}
+              onContinueLiveSession={handleContinueLiveSession}
               onLoadIntoSessionContext={loadIntoSessionContext}
               onResetCareer={resetCareer}
             />

@@ -1,3 +1,4 @@
+import { validateLiveInterviewSnapshotPayload } from "./liveInterviewContext";
 import type {
   CommunicationStylePreference,
   RendererSettings,
@@ -177,12 +178,14 @@ export function normalizeSessionContext(input: unknown): SessionContext {
     typeof input.sourcePrepId === "string"
       ? input.sourcePrepId.trim().slice(0, SESSION_CONTEXT_LIMITS.sourcePrepId)
       : "";
+  const liveInterviewContext = validateLiveInterviewSnapshotPayload(input.liveInterviewContext);
   return {
     focus,
     instructions,
     ...(sourceCvVersionId ? { sourceCvVersionId } : {}),
     ...(sourceCvName ? { sourceCvName } : {}),
     ...(sourcePrepId ? { sourcePrepId } : {}),
+    ...(liveInterviewContext ? { liveInterviewContext } : {}),
   };
 }
 
@@ -191,7 +194,8 @@ export function hasPopulatedSessionContext(ctx: SessionContext | undefined | nul
   return (
     ctx.focus.trim().length > 0 ||
     ctx.instructions.trim().length > 0 ||
-    Boolean(ctx.sourceCvVersionId?.trim())
+    Boolean(ctx.sourceCvVersionId?.trim()) ||
+    Boolean(ctx.liveInterviewContext?.locked)
   );
 }
 

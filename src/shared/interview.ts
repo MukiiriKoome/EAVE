@@ -143,6 +143,9 @@ export interface InterviewSession {
   selectedCvKind: ResumeVersionKind;
   selectedCvUpdatedAt: number;
   selectedCvSnapshot: string;
+  sourceCvDeletedAt?: number;
+  sourceCvDeletedName?: string;
+  cvSnapshotPurgedAt?: number;
   prepPackId?: string;
   prepPackTitle?: string;
   prepPackSnapshot?: string;
@@ -308,7 +311,10 @@ export function createInterviewConfig(
     jobDescription: cleanStr(input.jobDescription, MAX_INTERVIEW_JD_CHARS),
     focusAreas: normalizeFocusAreas(input.focusAreas),
     optionalInstructions: cleanStr(input.optionalInstructions, 2_000),
-    selectedCvVersionId: cleanStr(input.selectedCvVersionId, 80) || "master",
+    selectedCvVersionId:
+      input.selectedCvVersionId === ""
+        ? ""
+        : cleanStr(input.selectedCvVersionId, 80) || "master",
     selectedCvName: cleanStr(input.selectedCvName, 140) || "Master CV",
     ...(cleanStr(input.prepPackId, 80) ? { prepPackId: cleanStr(input.prepPackId, 80) } : {}),
     createdAt: cleanNum(input.createdAt, now),
@@ -340,6 +346,9 @@ export function validateInterviewConfigReady(cfg: InterviewConfig): {
   missingFields: string[];
 } {
   const missing: string[] = [];
+  if (!cfg.selectedCvVersionId.trim()) {
+    missing.push("Select a CV version (the previously linked CV was deleted)");
+  }
   if (!cfg.jobDescription.trim()) {
     missing.push("Full job description");
   }
@@ -357,12 +366,21 @@ export function buildInterviewBackgroundSnapshot(
   career: CareerProfileUnion,
   selectedCvVersionId: string,
   prepPackId?: string,
+  contextHint?: {
+    roleTitle?: string;
+    company?: string;
+    focusAreas?: string[];
+    jobDescription?: string;
+  },
 ): {
   selectedCvVersionId: string;
   selectedCvName: string;
   selectedCvKind: ResumeVersionKind;
   selectedCvUpdatedAt: number;
   selectedCvSnapshot: string;
+  sourceCvDeletedAt?: number;
+  sourceCvDeletedName?: string;
+  cvSnapshotPurgedAt?: number;
   prepPackId?: string;
   prepPackTitle?: string;
   prepPackSnapshot?: string;
@@ -393,14 +411,25 @@ export function buildInterviewBackgroundSnapshot(
       ? rawCvMarkdown.trim().slice(0, MAX_INTERVIEW_CV_SNAPSHOT_CHARS)
       : "";
 
+  const queryParts = [
+    contextHint?.roleTitle ?? "",
+    contextHint?.company ?? "",
+    ...(contextHint?.focusAreas ?? []),
+    (contextHint?.jobDescription ?? "").slice(0, 1200),
+    matchedCv?.targetRole ?? "",
+    resolvedCvName,
+  ].filter((part) => part.trim().length > 0);
+  const queryFocusText = queryParts.join(" ");
+
   let careerContextSnapshot = "";
   if (contextPermitted) {
     const blocks = selectCareerContextBlocks({
       careerProfile: career,
       mode: "interview",
-      focusText: resolvedCvName,
+      focusText: queryFocusText,
+      excludeActiveCvExcerpt: true,
       sessionContext: {
-        focus: "",
+        focus: queryFocusText.slice(0, 400),
         instructions: "",
         sourceCvVersionId: resolvedCvId,
         sourceCvName: resolvedCvName,
@@ -443,6 +472,12 @@ export function createInterviewSessionFromConfig(opts: {
     opts.career,
     opts.config.selectedCvVersionId,
     opts.config.prepPackId,
+    {
+      roleTitle: opts.config.roleTitle,
+      company: opts.config.company,
+      focusAreas: opts.config.focusAreas,
+      jobDescription: opts.config.jobDescription,
+    },
   );
   return {
     id: createCareerId("isess"),
@@ -653,6 +688,15 @@ export function normalizeInterviewSession(raw: unknown, now = Date.now()): Inter
     selectedCvKind: cvKind,
     selectedCvUpdatedAt: cleanNum(raw.selectedCvUpdatedAt, now),
     selectedCvSnapshot: cleanStr(raw.selectedCvSnapshot, MAX_INTERVIEW_CV_SNAPSHOT_CHARS),
+    ...(typeof raw.sourceCvDeletedAt === "number" && Number.isFinite(raw.sourceCvDeletedAt)
+      ? { sourceCvDeletedAt: raw.sourceCvDeletedAt }
+      : {}),
+    ...(cleanStr(raw.sourceCvDeletedName, 140)
+      ? { sourceCvDeletedName: cleanStr(raw.sourceCvDeletedName, 140) }
+      : {}),
+    ...(typeof raw.cvSnapshotPurgedAt === "number" && Number.isFinite(raw.cvSnapshotPurgedAt)
+      ? { cvSnapshotPurgedAt: raw.cvSnapshotPurgedAt }
+      : {}),
     ...(cleanStr(raw.prepPackId, 80) ? { prepPackId: cleanStr(raw.prepPackId, 80) } : {}),
     ...(cleanStr(raw.prepPackTitle, 180) ? { prepPackTitle: cleanStr(raw.prepPackTitle, 180) } : {}),
     ...(cleanStr(raw.prepPackSnapshot, MAX_INTERVIEW_PREP_SNAPSHOT_CHARS)

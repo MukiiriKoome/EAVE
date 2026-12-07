@@ -8,11 +8,14 @@ import { feedback } from "../lib/feedbackService";
 import { ArrowLeft, ArrowRight, Check, FileText, ICON_STROKE, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "../components/icons";
 import { Button, Card, Notice, Textarea, Tabs } from "../components/ui";
 
+import { clearPendingCvImport, writePendingCvImport } from "./unsavedCvDraft";
+
 interface Props {
   career: CareerProfileUnion;
   settings: RendererSettings;
   saving: boolean;
-  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<void>;
+  resumeStagingId?: string;
+  onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onClose: () => void;
 }
 
@@ -74,6 +77,7 @@ export function CvAiImport({
   career,
   settings: _settings,
   saving,
+  resumeStagingId,
   onSaveCareer,
   onClose,
 }: Props): JSX.Element {
@@ -89,6 +93,31 @@ export function CvAiImport({
   const pickStepRef = useRef<HTMLDivElement>(null);
   const extractStepRef = useRef<HTMLDivElement>(null);
   const reviewStepRef = useRef<HTMLDivElement>(null);
+  const resumedStagingRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!resumeStagingId || extraction || resumedStagingRef.current === resumeStagingId) {
+      return;
+    }
+    resumedStagingRef.current = resumeStagingId;
+    setStep("extract");
+    void window.keet.documents
+      .resumeStagedImport(resumeStagingId)
+      .then((res) => {
+        if (!res.ok) {
+          clearPendingCvImport();
+          feedback.toast(`Extraction failed: ${res.message}`, { tone: "error" });
+          setStep("pick");
+          return;
+        }
+        setExtraction(res);
+        setStep("review");
+      })
+      .catch(() => {
+        clearPendingCvImport();
+        setStep("pick");
+      });
+  }, [resumeStagingId, extraction]);
 
   // Focus management for step changes
   useEffect(() => {
@@ -140,6 +169,15 @@ export function CvAiImport({
       }
 
       setExtraction(res);
+      writePendingCvImport({
+        fileName: res.fileName,
+        mode: "ai",
+        savedAt: Date.now(),
+        stagingId: res.stagingId,
+        format: res.format,
+        sha256: res.sha256,
+        byteSize: res.byteSize,
+      });
       setStep("review");
     } catch (err) {
       feedback.toast(err instanceof Error ? err.message : "Failed to extract text from file.", { tone: "error" });
@@ -518,7 +556,9 @@ export function CvAiImport({
         ].slice(0, 15);
       }
       updatedCareer.updatedAt = now;
-      await onSaveCareer(updatedCareer, `Imported CV data from ${extraction?.fileName || "file"}`);
+      const ok = await onSaveCareer(updatedCareer, `Imported CV data from ${extraction?.fileName || "file"}`);
+      if (ok === false) return;
+      clearPendingCvImport();
       feedback.toast("CV data imported as AI-suggested entries. Review and approve them in Career Memory.", { tone: "success" });
       onClose();
     } else {

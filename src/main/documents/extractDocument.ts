@@ -97,16 +97,16 @@ export async function extractResumeDocument(
         message: err.message,
       };
     }
-    const msg =
-      err instanceof Error && err.message
-        ? err.message
-        : `Could not extract text from "${safeName}".`;
+    const rawMsg = err instanceof Error && err.message ? err.message : "";
+    const isMalformedDocx = rawMsg.toLowerCase().includes("malformed docx") || rawMsg.toLowerCase().includes("zip");
     return {
       ok: false,
       fileName: safeName,
       format,
-      errorCode: msg.toLowerCase().includes("malformed") ? "malformed-file" : "extraction-failed",
-      message: msg,
+      errorCode: isMalformedDocx ? "malformed-file" : "extraction-failed",
+      message: isMalformedDocx
+        ? rawMsg
+        : `Could not read the structure of "${safeName}". Try re-exporting it as a standard text-based PDF, Word (.docx), or plain text (.txt) file.`,
     };
   }
 

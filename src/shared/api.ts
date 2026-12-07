@@ -18,7 +18,7 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
 } from "./types";
-import type { CareerProfileUnion } from "./career";
+import type { CareerProfileUnion, LiveInterviewSessionRecord } from "./career";
 import type {
   CareerWorkflowId,
   ParsedWorkflowOutput,
@@ -27,6 +27,11 @@ import type {
 } from "./careerWorkflows";
 import type { InterviewConfig, InterviewSession } from "./interview";
 import type { LegacyCareerMigrationReport } from "./legacyMigration";
+import type {
+  CareerRecoveryState,
+  PendingCvImportState,
+  UnsavedCvDraftState,
+} from "./careerLifecycle";
 import type {
   CvDocumentFormat,
   CvPickAndExtractResponse,
@@ -94,10 +99,16 @@ export interface CareerBackupInspection {
     originalsMetadataCount: number;
     originalsBundledCount: number;
     verifiedOriginalsCount: number;
+    interviewConfigCount?: number;
+    practiceSessionCount?: number;
+    liveSessionCount?: number;
+    liveRecapCount?: number;
   };
   warnings: string[];
   hashMismatches: string[];
   missingOriginals: string[];
+  conflictingCvIds?: string[];
+  conflictingSessionIds?: string[];
   isOlderThanCurrent: boolean;
   currentUpdatedAt: number;
   hasExistingCareerData: boolean;
@@ -196,12 +207,18 @@ export interface KeetApi {
       error?: string;
     }>;
     deleteOriginal: (storedFileId: string) => Promise<{ ok: boolean }>;
+    resumeStagedImport: (stagingId: string) => Promise<DocumentExtractionResult>;
   };
   career: {
     get: () => Promise<CareerProfileUnion>;
     save: (profile: CareerProfileUnion) => Promise<CareerProfileUnion>;
     reset: () => Promise<CareerProfileUnion>;
     onChanged: (cb: (profile: CareerProfileUnion) => void) => () => void;
+    getRecovery: () => Promise<CareerRecoveryState>;
+    saveUnsavedDraft: (draft: UnsavedCvDraftState) => Promise<CareerRecoveryState>;
+    clearUnsavedDraft: (draftId?: string) => Promise<CareerRecoveryState>;
+    savePendingImport: (pending: PendingCvImportState) => Promise<CareerRecoveryState>;
+    clearPendingImport: () => Promise<CareerRecoveryState>;
     runWorkflow: (req: CareerWorkflowApiRequest) => Promise<CareerWorkflowApiResult>;
     cancelWorkflow: (requestId: string) => void;
     exportFile: (req: {
@@ -237,11 +254,13 @@ export interface KeetApi {
   interview: {
     saveConfig: (config: Partial<InterviewConfig>) => Promise<CareerProfileUnion>;
     deleteConfig: (configId: string) => Promise<CareerProfileUnion>;
+    deleteSession: (sessionId: string) => Promise<CareerProfileUnion>;
     start: (req: {
       requestId: string;
       configId?: string;
       inlineConfig?: Partial<InterviewConfig>;
       conversationId: string;
+      sessionGeneration: number;
       userConfirmedExternalSend?: boolean;
     }) => Promise<{
       ok: boolean;
@@ -256,6 +275,7 @@ export interface KeetApi {
       answerText: string;
       submissionKey: string;
       inputSource: "manual" | "voice";
+      sessionGeneration: number;
       userConfirmedExternalSend?: boolean;
     }) => Promise<{
       ok: boolean;
@@ -264,9 +284,21 @@ export interface KeetApi {
       errorCode?: string;
       message?: string;
     }>;
-    pause: (sessionId: string) => Promise<{ ok: boolean; session?: InterviewSession; career?: CareerProfileUnion }>;
-    resume: (sessionId: string) => Promise<{ ok: boolean; session?: InterviewSession; career?: CareerProfileUnion }>;
-    end: (req: { requestId: string; sessionId: string }) => Promise<{
+    pause: (req: { sessionId: string; sessionGeneration: number }) => Promise<{
+      ok: boolean;
+      session?: InterviewSession;
+      career?: CareerProfileUnion;
+      errorCode?: string;
+      message?: string;
+    }>;
+    resume: (req: { sessionId: string; sessionGeneration: number }) => Promise<{
+      ok: boolean;
+      session?: InterviewSession;
+      career?: CareerProfileUnion;
+      errorCode?: string;
+      message?: string;
+    }>;
+    end: (req: { requestId: string; sessionId: string; sessionGeneration: number }) => Promise<{
       ok: boolean;
       session?: InterviewSession;
       career?: CareerProfileUnion;
@@ -274,6 +306,10 @@ export interface KeetApi {
       message?: string;
     }>;
     cancel: (requestId: string) => void;
+  };
+  liveInterview: {
+    upsertSession: (record: LiveInterviewSessionRecord) => Promise<CareerProfileUnion>;
+    deleteSession: (sessionId: string) => Promise<CareerProfileUnion>;
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;

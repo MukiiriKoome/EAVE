@@ -644,6 +644,7 @@ export function Dialog({
   description,
   children,
   footer,
+  widthClass = "max-w-[408px]",
 }: {
   open: boolean;
   onClose: () => void;
@@ -651,6 +652,7 @@ export function Dialog({
   description?: string;
   children?: ReactNode;
   footer?: ReactNode;
+  widthClass?: string;
 }): JSX.Element | null {
   const titleId = useId();
   const descId = useId();
@@ -722,7 +724,7 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className="animate-popover w-full max-w-[408px] rounded-2xl border border-line bg-bg-popover p-space-5 text-ink-primary shadow-dialog outline-none"
+        className={`animate-popover w-full ${widthClass} rounded-2xl border border-line bg-bg-popover p-space-5 text-ink-primary shadow-dialog outline-none`}
       >
         <div className="flex items-start justify-between gap-space-3">
           <div>
