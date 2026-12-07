@@ -352,14 +352,30 @@ export function validateInterviewConfigReady(
   const selectedId = cfg.selectedCvVersionId.trim();
   if (!selectedId) {
     missing.push("Select a CV version (the previously linked CV was deleted)");
-  } else if (career && selectedId !== "master") {
+  } else if (selectedId !== "none" && career) {
     const drafts = isMasterCareer(career) ? career.cvDrafts : career.resumeVersions;
     const activeDrafts = drafts.filter((d) => d.status !== "archived");
-    const exactDraft = drafts.find((d) => d.id === selectedId);
-    if (exactDraft && exactDraft.status === "archived") {
-      missing.push("Selected CV version is archived — choose an active CV");
-    } else if (activeDrafts.length === 0) {
-      missing.push("No active CV version is available — restore or create a CV first");
+    if (selectedId === "master") {
+      const activeMaster = activeDrafts.find((d) => d.kind === "master");
+      if (!activeMaster) {
+        const archivedMaster = drafts.find((d) => d.kind === "master" && d.status === "archived");
+        missing.push(
+          archivedMaster
+            ? "Master CV is archived — restore it or choose an active CV"
+            : "Master CV is not available — add or select an active CV first",
+        );
+      }
+    } else {
+      const exactDraft = drafts.find((d) => d.id === selectedId);
+      if (exactDraft && exactDraft.status === "archived") {
+        missing.push("Selected CV version is archived — choose an active CV");
+      } else if (!exactDraft) {
+        missing.push(
+          activeDrafts.length === 0
+            ? "No active CV version is available — restore or create a CV first"
+            : "Selected CV version was deleted — choose an active CV",
+        );
+      }
     }
   }
   if (!cfg.jobDescription.trim()) {
@@ -400,6 +416,20 @@ export function buildInterviewBackgroundSnapshot(
   careerContextSnapshot: string;
   contextPermitted: boolean;
 } {
+  if (selectedCvVersionId === "none") {
+    const contextPermitted = Boolean(
+      career.contextSettings.enabled && career.contextSettings.allowedModes.interview,
+    );
+    return {
+      selectedCvVersionId: "none",
+      selectedCvName: "No CV attached",
+      selectedCvKind: "master",
+      selectedCvUpdatedAt: career.updatedAt,
+      selectedCvSnapshot: "",
+      careerContextSnapshot: "",
+      contextPermitted,
+    };
+  }
   const drafts = isMasterCareer(career) ? career.cvDrafts : career.resumeVersions;
   const activeDrafts = drafts.filter((d) => d.status !== "archived");
   const exactDraft =
@@ -407,15 +437,20 @@ export function buildInterviewBackgroundSnapshot(
       ? drafts.find((d) => d.id === selectedCvVersionId)
       : undefined;
   const isArchivedExplicit = Boolean(exactDraft && exactDraft.status === "archived");
-  const matchedCv = isArchivedExplicit
-    ? undefined
-    : selectedCvVersionId === "master"
-      ? activeDrafts.find((d) => d.kind === "master")
-      : activeDrafts.find((d) => d.id === selectedCvVersionId) ??
-        activeDrafts.find((d) => d.kind === "master");
+  const isDeletedExplicit = Boolean(
+    selectedCvVersionId && selectedCvVersionId !== "master" && !exactDraft,
+  );
+  const matchedCv =
+    isArchivedExplicit || isDeletedExplicit
+      ? undefined
+      : selectedCvVersionId === "master"
+        ? activeDrafts.find((d) => d.kind === "master")
+        : activeDrafts.find((d) => d.id === selectedCvVersionId);
 
-  const resolvedCvId = matchedCv?.id ?? (selectedCvVersionId || "master");
-  const resolvedCvName = matchedCv?.name ?? (isArchivedExplicit ? "Unavailable CV" : "Master CV");
+  const resolvedCvId = matchedCv?.id ?? (selectedCvVersionId || "");
+  const resolvedCvName =
+    matchedCv?.name ??
+    (isArchivedExplicit || isDeletedExplicit || !matchedCv ? "Unavailable CV" : "Master CV");
   const resolvedCvKind: ResumeVersionKind = matchedCv?.kind ?? "master";
   const resolvedCvUpdatedAt = matchedCv?.updatedAt ?? career.updatedAt;
 

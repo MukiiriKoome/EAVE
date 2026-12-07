@@ -22,6 +22,9 @@ import type {
   Settings,
 } from "./types";
 
+export const LIVE_INTERVIEW_MIN_ROLE_CHARS = 2;
+export const LIVE_INTERVIEW_MIN_JD_CHARS = 30;
+
 export const LIVE_INTERVIEW_LIMITS = {
   snapshotId: 80,
   cvVersionId: 80,
@@ -489,12 +492,7 @@ export function buildLiveInterviewPrefillOptions(
 
   const initialCvId = cvSelection.selectedId;
   const chosenCv = cvOptions.find((c) => c.id === initialCvId);
-  const cvSourceKind: LiveInterviewCvSourceKind =
-    chosenCv || cvSelection.requiresExplicitChoice
-      ? "cv-draft"
-      : evidence.facts.length > 0
-        ? "career-memory-only"
-        : "cv-draft";
+  const cvSourceKind: LiveInterviewCvSourceKind = "cv-draft";
 
   const initialDraft: LiveInterviewSetupDraft = {
     cvSourceKind,
@@ -601,11 +599,11 @@ export function validateLiveInterviewSetup(
   const blockingReasons: string[] = [];
   const warnings: string[] = [];
 
-  if (draft.roleTitle.trim().length < 2) {
+  if (draft.roleTitle.trim().length < LIVE_INTERVIEW_MIN_ROLE_CHARS) {
     missingFields.push("Role / job title");
   }
-  if (draft.jobDescription.trim().length < 30) {
-    missingFields.push("Job description (at least 30 characters)");
+  if (draft.jobDescription.trim().length < LIVE_INTERVIEW_MIN_JD_CHARS) {
+    missingFields.push(`Job description (at least ${LIVE_INTERVIEW_MIN_JD_CHARS} characters)`);
   }
 
   const evidence = collectVerifiedCareerEvidence(career);

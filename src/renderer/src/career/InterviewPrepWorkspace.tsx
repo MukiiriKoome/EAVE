@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  composeMasterResumeMarkdown,
   createCareerId,
   isCareerProfile,
   isMasterProfile,
@@ -43,6 +42,7 @@ import {
 } from "../components/icons";
 import { Combobox } from "../components/Combobox";
 import { Button, Card, Dialog, Input, Notice, SegmentedControl, Textarea } from "../components/ui";
+import { EmptyCvStateCard } from "./EmptyCvStateCard";
 import { formatShortDate, WorkflowOutputCard } from "./careerUiHelpers";
 import { CompactAttemptRow, InterviewReportView } from "./InterviewReportView";
 import { semanticClasses } from "../lib/tokens";
@@ -92,6 +92,8 @@ interface Props {
   settings: RendererSettings;
   selectedCvVersionId?: string;
   onSelectCvVersionId?: (versionId: string) => void;
+  onOpenCvStudio?: () => void;
+  onImportCv?: () => void;
   onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onCareerUpdated?: (next: CareerProfileUnion) => void;
   onLoadIntoSessionContext: (
@@ -129,6 +131,8 @@ export function InterviewPrepWorkspace({
   settings,
   selectedCvVersionId,
   onSelectCvVersionId,
+  onOpenCvStudio,
+  onImportCv,
   onSaveCareer,
   onCareerUpdated,
   onLoadIntoSessionContext,
@@ -142,12 +146,17 @@ export function InterviewPrepWorkspace({
   const interviewConsentRequired = useStore((s) => s.interviewConsentRequired);
   const interviewError = useStore((s) => s.interviewError);
 
-  const drafts = useMemo(
-    () =>
-      (isV1 ? career.resumeVersions : career.cvDrafts).filter(
-        (v) => v.status !== "archived",
-      ),
+  const allDrafts = useMemo(
+    () => (isV1 ? career.resumeVersions : career.cvDrafts),
     [career, isV1],
+  );
+  const drafts = useMemo(
+    () => allDrafts.filter((v) => v.status !== "archived"),
+    [allDrafts],
+  );
+  const archivedCount = useMemo(
+    () => allDrafts.filter((v) => v.status === "archived").length,
+    [allDrafts],
   );
   const masterDraft = drafts.find((v) => v.kind === "master");
 
@@ -163,19 +172,18 @@ export function InterviewPrepWorkspace({
       markdown: string;
     }> = [];
 
-    const composedMaster = masterDraft?.contentMarkdown?.trim()
-      ? masterDraft.contentMarkdown
-      : composeMasterResumeMarkdown(career);
-    opts.push({
-      id: masterDraft?.id ?? "master",
-      name: masterDraft?.name || "Master CV",
-      kind: "master",
-      updatedAt: masterDraft?.updatedAt ?? career.updatedAt,
-      targetRole: masterDraft?.targetRole || career.targetRoles[0] || career.identity.headline || "",
-      company: "",
-      jobDescription: "",
-      markdown: composedMaster,
-    });
+    if (masterDraft) {
+      opts.push({
+        id: masterDraft.id,
+        name: masterDraft.name || "Master CV",
+        kind: "master",
+        updatedAt: masterDraft.updatedAt,
+        targetRole: masterDraft.targetRole || career.targetRoles[0] || career.identity.headline || "",
+        company: masterDraft.company || "",
+        jobDescription: masterDraft.jobDescription || "",
+        markdown: masterDraft.contentMarkdown,
+      });
+    }
 
     for (const v of drafts) {
       if (v.kind === "master") continue;
@@ -207,7 +215,10 @@ export function InterviewPrepWorkspace({
     }
     const onlyUsable = versionOptions.find((v) => v.markdown.trim().length > 0) ?? versionOptions[0];
     return {
-      selectedId: selectedCvVersionId || onlyUsable?.id || "master",
+      selectedId:
+        selectedCvVersionId && versionOptions.some((o) => o.id === selectedCvVersionId)
+          ? selectedCvVersionId
+          : onlyUsable?.id ?? "",
       requiresExplicitChoice: false,
       usableCount,
     };
@@ -225,7 +236,7 @@ export function InterviewPrepWorkspace({
       );
       return;
     }
-    if (!localVersionId && cvSelectionResolution.selectedId) {
+    if (!localVersionId || !versionOptions.some((o) => o.id === localVersionId)) {
       setLocalVersionId(cvSelectionResolution.selectedId);
     }
   }, [selectedCvVersionId, versionOptions, cvSelectionResolution, localVersionId]);
@@ -276,6 +287,14 @@ export function InterviewPrepWorkspace({
   const [activeSnapshot, setActiveSnapshot] = useState<ActivePrepSnapshot | null>(null);
   const [reviewingSessionId, setReviewingSessionId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [practiceWithoutCv, setPracticeWithoutCv] = useState(false);
+
+  // Clear without-CV flag automatically once at least one CV becomes available
+  useEffect(() => {
+    if (versionOptions.length > 0 && practiceWithoutCv) {
+      setPracticeWithoutCv(false);
+    }
+  }, [versionOptions.length, practiceWithoutCv]);
 
   const reviewingSession = reviewingSessionId
     ? savedSessions.find((s) => s.id === reviewingSessionId) ?? null
@@ -360,8 +379,8 @@ export function InterviewPrepWorkspace({
       jobDescription: jdText.trim(),
       focusAreas: mergedFocusAreas.slice(0, 16),
       optionalInstructions: optionalInstructions.trim(),
-      selectedCvVersionId: selectedVersion?.id ?? "",
-      selectedCvName: selectedVersion?.name || "Master CV",
+      selectedCvVersionId: selectedVersion?.id ?? (practiceWithoutCv ? "none" : ""),
+      selectedCvName: selectedVersion?.name ?? (practiceWithoutCv ? "No CV attached" : ""),
       ...(selectedPrepPackId ? { prepPackId: selectedPrepPackId } : {}),
     };
   };
@@ -406,8 +425,8 @@ export function InterviewPrepWorkspace({
         jobDescription: payload.jobDescription ?? "",
         focusAreas: payload.focusAreas ?? [],
         optionalInstructions: payload.optionalInstructions ?? "",
-        selectedCvVersionId: payload.selectedCvVersionId ?? "master",
-        selectedCvName: payload.selectedCvName ?? "Master CV",
+        selectedCvVersionId: payload.selectedCvVersionId ?? "",
+        selectedCvName: payload.selectedCvName ?? "",
         createdAt: Date.now(),
         updatedAt: Date.now(),
       }, career);
@@ -439,8 +458,8 @@ export function InterviewPrepWorkspace({
   const handleSavePrep = async (markdown: string): Promise<void> => {
     const now = Date.now();
     const snap = activeSnapshot ?? {
-      sourceCvVersionId: selectedVersion?.id || "master",
-      sourceCvName: selectedVersion?.name || "Master CV",
+      sourceCvVersionId: selectedVersion?.id ?? "",
+      sourceCvName: selectedVersion?.name ?? "",
       sourceCvKind: selectedVersion?.kind || ("master" as const),
       sourceCvUpdatedAt: selectedVersion?.updatedAt || career.updatedAt,
       sourceCvSnapshot: selectedVersion?.markdown || "",
@@ -600,82 +619,123 @@ export function InterviewPrepWorkspace({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="prep-cv-version-select"
-                className="block font-caption2 font-medium text-ink-secondary"
-              >
-                CV version
-              </label>
-              <select
-                id="prep-cv-version-select"
-                aria-label="Select CV version for interview preparation"
-                value={selectedVersion?.id ?? ""}
-                onChange={(e) => handleVersionSelect(e.target.value)}
-                className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-              >
-                {cvSelectionResolution.requiresExplicitChoice && !selectedVersion && (
-                  <option value="">
-                    Multiple CVs available ({cvSelectionResolution.usableCount}) — choose which CV to use…
-                  </option>
-                )}
-                {versionOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.kind === "master"
-                      ? `${opt.name} (Master · ${formatShortDate(opt.updatedAt)})`
-                      : `${opt.name} (${opt.kind === "tailored" ? "Tailored" : "Specialized"}${
-                          opt.company ? ` · ${opt.company}` : opt.targetRole ? ` · ${opt.targetRole}` : ""
-                        } · ${formatShortDate(opt.updatedAt)})`}
-                  </option>
-                ))}
-              </select>
-              {requiresExplicitCvChoice && (
-                <p className="font-caption2 text-state-warning">
-                  Multiple CVs exist in CV Studio. Pick which one to use so Eave never guesses.
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1">
-              <label
-                htmlFor="prep-pack-link-select"
-                className="block font-caption2 font-medium text-ink-secondary"
-              >
-                Saved prep pack (optional)
-              </label>
-              <select
-                id="prep-pack-link-select"
-                aria-label="Link saved preparation pack"
-                value={selectedPrepPackId}
-                onChange={(e) => applySavedPrepToForm(e.target.value)}
-                className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-              >
-                <option value="">None linked</option>
-                {savedPreps.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
-              {(() => {
-                if (!selectedPrepPackId) return null;
-                const linkedPrep = savedPreps.find((p) => p.id === selectedPrepPackId);
-                if (!linkedPrep) return null;
-                const prepLineage = resolveSessionCvLineageStatus(career, {
-                  cvVersionId: linkedPrep.sourceCvVersionId,
-                  cvName: linkedPrep.sourceCvName,
-                  cvUpdatedAt: linkedPrep.sourceCvUpdatedAt,
-                });
-                if (prepLineage.status === "intact") return null;
-                return (
+          {versionOptions.length === 0 ? (
+            practiceWithoutCv ? (
+              <Notice
+                tone="info"
+                compact
+                title="Practising without a CV"
+                message="Questions will be tailored to the job description and focus areas you enter below."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
+                  >
+                    Add CV instead
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyCvStateCard
+                compact
+                title="No CV added yet"
+                description={
+                  archivedCount > 0
+                    ? `You have ${archivedCount} archived CV${archivedCount === 1 ? "" : "s"} in CV Studio. Restore one, add a new CV, or practice from the job description alone.`
+                    : "Add a CV so mock interviews and prep notes reflect your real experience, or continue without a CV."
+                }
+                primaryLabel="Add your CV"
+                onPrimary={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
+                secondaryLabel="Continue without a CV"
+                onSecondary={() => setPracticeWithoutCv(true)}
+                tertiaryLabel={onOpenCvStudio ? "Open CV Studio" : undefined}
+                onTertiary={onOpenCvStudio}
+              />
+            )
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="prep-cv-version-select"
+                  className="block font-caption2 font-medium text-ink-secondary"
+                >
+                  CV version
+                </label>
+                <select
+                  id="prep-cv-version-select"
+                  aria-label="Select CV version for interview preparation"
+                  value={selectedVersion?.id ?? ""}
+                  onChange={(e) => handleVersionSelect(e.target.value)}
+                  className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                >
+                  {cvSelectionResolution.requiresExplicitChoice && !selectedVersion && (
+                    <option value="">
+                      Multiple CVs available ({cvSelectionResolution.usableCount}) — choose which CV to use…
+                    </option>
+                  )}
+                  {versionOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.kind === "master"
+                        ? `${opt.name} (Master · ${formatShortDate(opt.updatedAt)})`
+                        : `${opt.name} (${opt.kind === "tailored" ? "Tailored" : "Specialized"}${
+                            opt.company ? ` · ${opt.company}` : opt.targetRole ? ` · ${opt.targetRole}` : ""
+                          } · ${formatShortDate(opt.updatedAt)})`}
+                    </option>
+                  ))}
+                </select>
+                {requiresExplicitCvChoice && (
                   <p className="font-caption2 text-state-warning">
-                    {prepLineage.detail}
+                    Multiple CVs exist in CV Studio. Pick which one to use so Eave never guesses.
                   </p>
-                );
-              })()}
+                )}
+                {versionOptions.length === 1 && masterDraft && (
+                  <p className="font-caption2 text-ink-muted">
+                    Using Master CV. Add role-tailored versions anytime in CV Studio.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="prep-pack-link-select"
+                  className="block font-caption2 font-medium text-ink-secondary"
+                >
+                  Saved prep pack (optional)
+                </label>
+                <select
+                  id="prep-pack-link-select"
+                  aria-label="Link saved preparation pack"
+                  value={selectedPrepPackId}
+                  onChange={(e) => applySavedPrepToForm(e.target.value)}
+                  className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                >
+                  <option value="">None linked</option>
+                  {savedPreps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  if (!selectedPrepPackId) return null;
+                  const linkedPrep = savedPreps.find((p) => p.id === selectedPrepPackId);
+                  if (!linkedPrep) return null;
+                  const prepLineage = resolveSessionCvLineageStatus(career, {
+                    cvVersionId: linkedPrep.sourceCvVersionId,
+                    cvName: linkedPrep.sourceCvName,
+                    cvUpdatedAt: linkedPrep.sourceCvUpdatedAt,
+                  });
+                  if (prepLineage.status === "intact") return null;
+                  return (
+                    <p className="font-caption2 text-state-warning">
+                      {prepLineage.detail}
+                    </p>
+                  );
+                })()}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -796,7 +856,7 @@ export function InterviewPrepWorkspace({
               variant="secondary"
               size="sm"
               loading={savingConfig}
-              disabled={savingConfig || isV1 || requiresExplicitCvChoice}
+              disabled={savingConfig || isV1 || requiresExplicitCvChoice || (!selectedVersion && !practiceWithoutCv)}
               onClick={() => void handleSaveConfig()}
             >
               <Save size={14} strokeWidth={ICON_STROKE} />
@@ -823,7 +883,7 @@ export function InterviewPrepWorkspace({
                 variant="primary"
                 size="md"
                 loading={interviewBusy}
-                disabled={interviewBusy || requiresExplicitCvChoice}
+                disabled={interviewBusy || requiresExplicitCvChoice || (!selectedVersion && !practiceWithoutCv)}
                 onClick={() => void handleStartPracticeInterview()}
               >
                 <Play size={15} strokeWidth={ICON_STROKE} />

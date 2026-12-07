@@ -712,7 +712,8 @@ export function QuickInterviewPickerDialog({
 }): JSX.Element | null {
   const [configs, setConfigs] = useState<InterviewConfig[]>([]);
   const [sessions, setSessions] = useState<InterviewSession[]>([]);
-  const [archivedCvIds, setArchivedCvIds] = useState<Set<string>>(new Set());
+  const [activeCvIds, setActiveCvIds] = useState<Set<string>>(new Set());
+  const [hasActiveMaster, setHasActiveMaster] = useState(false);
   const busy = useStore((s) => s.interviewBusy);
 
   useEffect(() => {
@@ -723,13 +724,9 @@ export function QuickInterviewPickerDialog({
       .then((profile) => {
         if (!active || !("cvDrafts" in profile)) return;
         setConfigs(profile.interviewConfigs ?? []);
-        setArchivedCvIds(
-          new Set(
-            (profile.cvDrafts ?? [])
-              .filter((d) => d.status === "archived")
-              .map((d) => d.id),
-          ),
-        );
+        const activeDrafts = (profile.cvDrafts ?? []).filter((d) => d.status !== "archived");
+        setActiveCvIds(new Set(activeDrafts.map((d) => d.id)));
+        setHasActiveMaster(activeDrafts.some((d) => d.kind === "master"));
         setSessions(
           (profile.interviewSessions ?? []).filter(
             (s) => s.status === "paused" || s.status === "interrupted" || s.status === "active",
@@ -812,9 +809,11 @@ export function QuickInterviewPickerDialog({
             </div>
             {configs.map((cfg) => {
               const cvUnavailable =
-                Boolean(cfg.selectedCvVersionId) &&
-                cfg.selectedCvVersionId !== "master" &&
-                archivedCvIds.has(cfg.selectedCvVersionId);
+                cfg.selectedCvVersionId !== "none" &&
+                (!cfg.selectedCvVersionId ||
+                  (cfg.selectedCvVersionId === "master"
+                    ? !hasActiveMaster
+                    : !activeCvIds.has(cfg.selectedCvVersionId)));
               return (
               <div
                 key={cfg.id}
@@ -824,13 +823,13 @@ export function QuickInterviewPickerDialog({
                   <div className="font-body-strong text-ink-primary truncate">{cfg.title}</div>
                   <div className="font-caption2 text-ink-muted truncate">
                     {cfg.durationMinutes} min · {cfg.focusAreas.slice(0, 3).join(", ")}
-                    {cvUnavailable ? " · Linked CV archived (update in Prep)" : ""}
+                    {cvUnavailable ? " · Linked CV unavailable (update in Prep)" : ""}
                   </div>
                 </div>
                 <Button
                   variant="secondary"
                   size="xs"
-                  disabled={busy}
+                  disabled={busy || cvUnavailable}
                   onClick={() => {
                     void launchInterviewSession({ configId: cfg.id }).then((ok) => {
                       if (ok) onClose();

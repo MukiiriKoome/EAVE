@@ -198,17 +198,15 @@ test("Interview simulator full lifecycle: clarification without scoring, 10/10 &
 
   try {
     const career = createDefaultMasterProfile();
-    career.cvDrafts = [
-      createResumeVersion({
-        id: "cv-main",
-        name: "Platform CV",
-        kind: "master",
-        targetRole: "Principal Systems Engineer",
-        company: "",
-        status: "ready",
-        contentMarkdown: "# Candidate\nOwned high-throughput clearing services.",
-      }),
-    ];
+    const masterDraft = createResumeVersion({
+      name: "Platform CV",
+      kind: "master",
+      targetRole: "Principal Systems Engineer",
+      company: "",
+      status: "ready",
+      contentMarkdown: "# Candidate\nOwned high-throughput clearing services.",
+    });
+    career.cvDrafts = [masterDraft];
     saveCareerProfile(career);
 
     const cfg = createInterviewConfig({
@@ -219,8 +217,8 @@ test("Interview simulator full lifecycle: clarification without scoring, 10/10 &
       durationMinutes: 20,
       jobDescription: "Lead clearing architecture and operational incident verification.",
       focusAreas: ["Verification & Testing", "Architecture Trade-offs"],
-      selectedCvVersionId: "cv-main",
-      selectedCvName: "Platform CV",
+      selectedCvVersionId: masterDraft.id,
+      selectedCvName: masterDraft.name,
     });
 
     const settings = makeTestSettings("ollama");
@@ -535,6 +533,14 @@ test("Interview answer retry integrity: single answer record, stale unscored cle
   setCareerStorePathForTests(careerPath);
   try {
     const career = createDefaultMasterProfile();
+    const masterDraft = createResumeVersion({
+      name: "SRE Master CV",
+      kind: "master",
+      targetRole: "Senior SRE",
+      status: "ready",
+      contentMarkdown: "# Candidate\nOperated multi-region Postgres and Kubernetes reliability systems.",
+    });
+    career.cvDrafts = [masterDraft];
     const cfg = createInterviewConfig({
       id: "icfg-retry",
       company: "PawaPay",
@@ -543,6 +549,8 @@ test("Interview answer retry integrity: single answer record, stale unscored cle
       durationMinutes: 20,
       jobDescription: "Operate multi-region Kubernetes clusters and zero-downtime Postgres upgrades.",
       focusAreas: ["Incident Response", "Database Reliability"],
+      selectedCvVersionId: masterDraft.id,
+      selectedCvName: masterDraft.name,
     });
     const settings = makeTestSettings("ollama");
     const started = await startInterviewSessionWithTransport({
@@ -845,6 +853,15 @@ test("Interview IPC boundary & sessionGeneration validation: rejects missing/sta
       | ((meta: { requestId: string }, signal: AbortSignal) => Promise<{ text: string; inputTokens: number | null; outputTokens: number | null }>)
       | null = null;
 
+    const career = createDefaultMasterProfile();
+    const masterDraft = createResumeVersion({
+      name: "API Master CV",
+      kind: "master",
+      targetRole: "Principal Engineer",
+      status: "ready",
+      contentMarkdown: "# Candidate\nDesigned low-latency multi-tenant API gateways.",
+    });
+    career.cvDrafts = [masterDraft];
     const cfg = createInterviewConfig({
       id: "icfg-ipc",
       company: "TwigaCloud",
@@ -853,8 +870,10 @@ test("Interview IPC boundary & sessionGeneration validation: rejects missing/sta
       durationMinutes: 20,
       jobDescription: "Build low-latency distributed API gateways.",
       focusAreas: ["API Architecture", "Reliability"],
+      selectedCvVersionId: masterDraft.id,
+      selectedCvName: masterDraft.name,
     });
-    saveCareerProfile({ ...createDefaultMasterProfile(), interviewConfigs: [cfg] });
+    saveCareerProfile({ ...career, interviewConfigs: [cfg] });
     const settings = makeTestSettings("ollama");
 
     const coordinator = createInterviewIpcCoordinator({

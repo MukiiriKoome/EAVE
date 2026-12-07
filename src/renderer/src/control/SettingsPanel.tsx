@@ -1609,48 +1609,84 @@ export function SettingsPanel({
                     />
 
                     {/* Active CV selection parity with LivePanel */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2.5">
-                      <div className="min-w-0">
-                        <div className="font-caption2 font-medium text-ink-muted">
-                          Active CV version for this session
+                    {(() => {
+                      const activeDrafts = career
+                        ? (isMasterProfile(career)
+                            ? career.cvDrafts
+                            : career.resumeVersions
+                          ).filter((v) => v.status !== "archived")
+                        : [];
+                      const matchedSessionDraft = hasSessionCvSelection
+                        ? activeDrafts.find(
+                            (d) =>
+                              d.id === sessionContext.sourceCvVersionId ||
+                              (sessionContext.sourceCvVersionId === "master" &&
+                                d.kind === "master"),
+                          )
+                        : undefined;
+                      const staleSelection = Boolean(
+                        hasSessionCvSelection && career && !matchedSessionDraft,
+                      );
+
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-caption2 font-medium text-ink-muted">
+                              Active CV version for this session
+                            </div>
+                            <div
+                              className={`mt-0.5 font-body-strong truncate ${
+                                staleSelection ? "text-state-warning" : "text-ink-primary"
+                              }`}
+                            >
+                              {staleSelection
+                                ? `${sessionContext.sourceCvName || "Previously selected CV"} is no longer active`
+                                : matchedSessionDraft
+                                  ? matchedSessionDraft.name
+                                  : activeDrafts.length === 0
+                                    ? "No CV added yet"
+                                    : "Default (Career Memory relevance matching)"}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasSessionCvSelection && (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() =>
+                                  setSessionContext({
+                                    sourceCvVersionId: "",
+                                    sourceCvName: "",
+                                    sourcePrepId: "",
+                                  })
+                                }
+                              >
+                                Clear CV link
+                              </Button>
+                            )}
+                            {onOpenCareer && (
+                              <Button
+                                variant={activeDrafts.length === 0 ? "primary" : "secondary"}
+                                size="xs"
+                                onClick={() =>
+                                  onOpenCareer({
+                                    section: "cv",
+                                    openImport: activeDrafts.length === 0,
+                                  })
+                                }
+                              >
+                                <span>
+                                  {activeDrafts.length === 0
+                                    ? "Add your CV"
+                                    : "Choose CV in CV Studio"}
+                                </span>
+                                <ArrowRight size={12} strokeWidth={ICON_STROKE} />
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                        <div className="mt-0.5 font-body-strong text-ink-primary truncate">
-                          {hasSessionCvSelection
-                            ? sessionContext.sourceCvName ||
-                              (sessionContext.sourceCvVersionId === "master"
-                                ? "Master CV"
-                                : sessionContext.sourceCvVersionId)
-                            : "Default (Career Memory relevance matching)"}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {hasSessionCvSelection && (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              setSessionContext({
-                                sourceCvVersionId: "",
-                                sourceCvName: "",
-                                sourcePrepId: "",
-                              })
-                            }
-                          >
-                            Clear CV link
-                          </Button>
-                        )}
-                        {onOpenCareer && (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => onOpenCareer({ section: "cv" })}
-                          >
-                            <span>Choose CV in CV Studio</span>
-                            <ArrowRight size={12} strokeWidth={ICON_STROKE} />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">

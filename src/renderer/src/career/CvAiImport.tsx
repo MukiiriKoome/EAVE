@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { createCareerId, isCareerProfile, createProvenance } from "@shared/career";
-import type { CareerProfileUnion, MasterProfile } from "@shared/career";
+import {
+  composeMasterResumeMarkdown,
+  createCareerId,
+  createProvenance,
+  createResumeVersion,
+  isCareerProfile,
+  isMasterProfile,
+} from "@shared/career";
+import type { CareerProfileUnion, MasterCVDraft, MasterProfile } from "@shared/career";
+import { replaceCvDraftContent } from "@shared/careerLifecycle";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { RendererSettings } from "@shared/types";
 import type { DocumentExtractionSuccess } from "@shared/cvImport";
@@ -15,6 +23,12 @@ interface Props {
   settings: RendererSettings;
   saving: boolean;
   resumeStagingId?: string;
+  replaceTargetDraft?: MasterCVDraft | null;
+  onCompleted?: (result: {
+    draftId?: string;
+    draftName?: string;
+    mode: "added" | "replaced" | "memory-only";
+  }) => void;
   onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onClose: () => void;
 }
@@ -73,11 +87,65 @@ function getCurrentSkills(profile: CareerProfileUnion): string {
 }
 
 
+function buildAiDraftMarkdown(parsed: ParsedCvData): string {
+  const lines: string[] = [];
+  if (parsed.fullName?.trim()) lines.push(`# ${parsed.fullName.trim()}`);
+  if (parsed.headline?.trim()) lines.push(`**${parsed.headline.trim()}**`);
+  const contact = [parsed.email, parsed.phone, parsed.location, ...(parsed.links || [])]
+    .map((s) => s?.trim())
+    .filter(Boolean);
+  if (contact.length > 0) lines.push(contact.join(" · "));
+  if (parsed.summary?.trim()) {
+    lines.push("", "## Summary", "", parsed.summary.trim());
+  }
+  if (parsed.experience?.length > 0) {
+    lines.push("", "## Experience");
+    for (const exp of parsed.experience) {
+      const heading = [exp.title, exp.company ? `@ ${exp.company}` : ""].filter(Boolean).join(" ");
+      const meta = [exp.dateRange, exp.location].filter(Boolean).join(" · ");
+      lines.push("", `### ${heading || exp.rawHeader || "Experience"}`);
+      if (meta) lines.push(`*${meta}*`);
+      for (const b of exp.bullets || []) {
+        if (b?.trim()) lines.push(`- ${b.trim()}`);
+      }
+    }
+  }
+  if (parsed.skills?.length > 0) {
+    lines.push("", "## Skills", "", parsed.skills.filter(Boolean).join(", "));
+  }
+  if (parsed.projects?.length > 0) {
+    lines.push("", "## Projects");
+    for (const p of parsed.projects) {
+      lines.push("", `### ${p.name}`);
+      if (p.description?.trim()) lines.push(p.description.trim());
+      if (p.technologies?.length > 0) lines.push(`*Tech: ${p.technologies.join(", ")}*`);
+    }
+  }
+  if (parsed.education?.length > 0) {
+    lines.push("", "## Education");
+    for (const ed of parsed.education) {
+      lines.push(`- **${ed.degree || ed.institution}**${ed.degree && ed.institution ? ` — ${ed.institution}` : ""}${ed.dateRange ? ` (${ed.dateRange})` : ""}`);
+    }
+  }
+  if (parsed.certifications?.length > 0) {
+    lines.push("", "## Certifications");
+    for (const c of parsed.certifications) {
+      if (c?.trim()) lines.push(`- ${c.trim()}`);
+    }
+  }
+  if (parsed.languages?.length > 0) {
+    lines.push("", "## Languages", "", parsed.languages.filter(Boolean).join(", "));
+  }
+  return lines.join("\n").trim();
+}
+
 export function CvAiImport({
   career,
   settings: _settings,
   saving,
   resumeStagingId,
+  replaceTargetDraft = null,
+  onCompleted,
   onSaveCareer,
   onClose,
 }: Props): JSX.Element {
@@ -509,7 +577,8 @@ export function CvAiImport({
       hasChanges = true;
     }
 
-    if (hasChanges || extraction) {
+    if (hasChanges || extraction || replaceTargetDraft) {
+      let docRecord: MasterProfile["sourceDocuments"][number] | undefined;
       if (extraction) {
         let preservedMeta: {
           storedFileId?: string;
@@ -536,7 +605,7 @@ export function CvAiImport({
             // Preserve extracted text even if binary original could not be copied.
           }
         }
-        const docRecord = {
+        docRecord = {
           id: createCareerId("doc"),
           fileName: extraction.fileName,
           format: extraction.format,
@@ -557,15 +626,117 @@ export function CvAiImport({
           docRecord,
           ...updatedCareer.sourceDocuments.filter(
             (d) =>
-              !(d.fileName === docRecord.fileName && d.sha256 && d.sha256 === docRecord.sha256),
+              !(d.fileName === docRecord!.fileName && d.sha256 && d.sha256 === docRecord!.sha256),
           ),
         ].slice(0, 15);
       }
-      updatedCareer.updatedAt = now;
-      const ok = await onSaveCareer(updatedCareer, `Imported CV data from ${extraction?.fileName || "file"}`);
+
+      const aiDraftMd = buildAiDraftMarkdown(parsedData);
+      let finalCareer: CareerProfileUnion = {
+        ...updatedCareer,
+        updatedAt: now,
+      };
+      let completedResult: {
+        draftId?: string;
+        draftName?: string;
+        mode: "added" | "replaced" | "memory-only";
+      } = { mode: "memory-only" };
+
+      if (isMasterProfile(finalCareer)) {
+        const draftMarkdown =
+          aiDraftMd.replace(/\s+/g, "").length >= 40
+            ? aiDraftMd
+            : composeMasterResumeMarkdown(finalCareer);
+
+        if (replaceTargetDraft) {
+          const isTailored = replaceTargetDraft.kind !== "master";
+          const targetBase = isTailored
+            ? {
+                ...career,
+                ...(docRecord
+                  ? {
+                      sourceDocuments: [
+                        docRecord,
+                        ...career.sourceDocuments.filter(
+                          (d) =>
+                            !(docRecord!.sha256 && d.sha256 === docRecord!.sha256) &&
+                            !(docRecord!.storedFileId && d.storedFileId === docRecord!.storedFileId),
+                        ),
+                      ].slice(0, 15),
+                    }
+                  : {}),
+              }
+            : finalCareer;
+          if (isMasterProfile(targetBase)) {
+            const replaced = replaceCvDraftContent(targetBase, replaceTargetDraft.id, {
+              contentMarkdown: draftMarkdown,
+              note: `Replaced via AI import${extraction?.fileName ? ` (${extraction.fileName})` : ""}`,
+              sourceDocument: docRecord,
+              reviewStatus: "unreviewed",
+              now,
+            });
+            if (!replaced.ok) {
+              feedback.toast(replaced.reason, { tone: "error" });
+              return;
+            }
+            finalCareer = replaced.career;
+            completedResult = {
+              draftId: replaced.updated.id,
+              draftName: replaced.updated.name,
+              mode: "replaced",
+            };
+          }
+        } else if (draftMarkdown.replace(/\s+/g, "").length >= 40) {
+          const hasMaster = finalCareer.cvDrafts.some(
+            (d) => d.kind === "master" && d.status !== "archived",
+          );
+          const created = createResumeVersion(
+            {
+              name: hasMaster
+                ? (extraction?.fileName?.replace(/\.[^.]+$/, "").trim() || "AI Imported CV")
+                : "Master CV",
+              kind: hasMaster ? "tailored" : "master",
+              targetRole:
+                parsedData.headline ||
+                finalCareer.identity.headline ||
+                finalCareer.targetRoles[0] ||
+                "General",
+              status: hasMaster ? "draft" : "ready",
+              sourceDocumentId: docRecord?.id,
+              sourceDocumentName: docRecord?.fileName,
+              reviewStatus: "unreviewed",
+              contentMarkdown: draftMarkdown,
+              note: `Imported via AI${extraction?.fileName ? ` from ${extraction.fileName}` : ""}`,
+            },
+            now,
+          );
+          finalCareer = {
+            ...finalCareer,
+            cvDrafts: [created, ...finalCareer.cvDrafts],
+          };
+          completedResult = {
+            draftId: created.id,
+            draftName: created.name,
+            mode: "added",
+          };
+        }
+      }
+
+      const ok = await onSaveCareer(
+        finalCareer,
+        replaceTargetDraft
+          ? `Replaced "${replaceTargetDraft.name}" (previous copy kept in history)`
+          : `Imported CV data from ${extraction?.fileName || "file"}`,
+      );
       if (ok === false) return;
       clearPendingCvImport();
-      feedback.toast("CV data imported as AI-suggested entries. Review and approve them in Career Memory.", { tone: "success" });
+      feedback.toast(
+        replaceTargetDraft
+          ? `Replaced "${replaceTargetDraft.name}" with AI-extracted content.`
+          : "CV imported. Review details anytime in Career Memory & CV Studio.",
+        { tone: "success" },
+      );
+      onCompleted?.(completedResult);
       onClose();
     } else {
       feedback.toast("No changes to apply.", { tone: "info" });

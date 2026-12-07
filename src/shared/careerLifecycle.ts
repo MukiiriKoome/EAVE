@@ -1,8 +1,11 @@
 import {
+  archiveResumeVersion,
   createCareerId,
   createDefaultCareerContextSettings,
   isMasterProfile,
   normalizeMasterProfile,
+  restoreResumeVersion,
+  updateResumeVersionWithHistory,
   type CareerProfileUnion,
   type LiveInterviewRecap,
   type LiveInterviewRetentionMode,
@@ -11,6 +14,7 @@ import {
   type LiveInterviewTranscriptSnippet,
   type MasterCVDraft,
   type MasterProfile,
+  type MasterSourceDocument,
   type ResumeVersionKind,
 } from "./career";
 import type { InterviewSession } from "./interview";
@@ -260,15 +264,17 @@ export function inspectCvDeletionImpact(
   const isLastUsableCv = remainingUsableDrafts.length === 0;
 
   const childDrafts = drafts.filter((d) => d.sourceVersionId === target.draftId);
+  const matchesTargetId = (cvId: string | undefined): boolean =>
+    Boolean(cvId && (cvId === target.draftId || (isMasterCv && cvId === "master")));
   const linkedConfigs = isMasterProfile(career)
-    ? (career.interviewConfigs ?? []).filter((c) => c.selectedCvVersionId === target.draftId)
+    ? (career.interviewConfigs ?? []).filter((c) => matchesTargetId(c.selectedCvVersionId))
     : [];
-  const linkedMaterials = career.materials.filter((m) => m.sourceCvVersionId === target.draftId);
+  const linkedMaterials = career.materials.filter((m) => matchesTargetId(m.sourceCvVersionId));
   const linkedPractice = isMasterProfile(career)
-    ? (career.interviewSessions ?? []).filter((s) => s.selectedCvVersionId === target.draftId)
+    ? (career.interviewSessions ?? []).filter((s) => matchesTargetId(s.selectedCvVersionId))
     : [];
   const linkedLive = isMasterProfile(career)
-    ? (career.liveInterviewSessions ?? []).filter((s) => s.selectedCvVersionId === target.draftId)
+    ? (career.liveInterviewSessions ?? []).filter((s) => matchesTargetId(s.selectedCvVersionId))
     : [];
 
   const activeOrPausedPracticeCount = linkedPractice.filter(
@@ -276,7 +282,9 @@ export function inspectCvDeletionImpact(
   ).length;
   const activeLiveCount = linkedLive.filter((s) => s.status === "active").length;
   const isLockedInRunningLiveSession =
-    activeLiveSnapshot?.cvVersionId === target.draftId || activeLiveCount > 0;
+    Boolean(
+      activeLiveSnapshot?.cvVersionId && matchesTargetId(activeLiveSnapshot.cvVersionId),
+    ) || activeLiveCount > 0;
 
   let blockReason: string | undefined;
   if (isLockedInRunningLiveSession) {
@@ -325,19 +333,24 @@ export function applyCvDeletion(
   const target = career.cvDrafts.find((d) => d.id === draftId);
   if (!target) return career;
 
+  const isMasterTarget = target.kind === "master";
+  const matchesTargetId = (cvId: string | undefined): boolean =>
+    Boolean(cvId && (cvId === draftId || (isMasterTarget && cvId === "master")));
+
   const nextDrafts = career.cvDrafts
     .filter((d) => d.id !== draftId)
     .map((d) =>
       d.sourceVersionId === draftId
         ? {
             ...d,
+            sourceVersionId: undefined,
             updatedAt: now,
           }
         : d,
     );
 
   const nextConfigs = (career.interviewConfigs ?? []).map((cfg) =>
-    cfg.selectedCvVersionId === draftId
+    matchesTargetId(cfg.selectedCvVersionId)
       ? {
           ...cfg,
           selectedCvVersionId: "",
@@ -348,7 +361,7 @@ export function applyCvDeletion(
   );
 
   const nextPracticeSessions: InterviewSession[] = (career.interviewSessions ?? []).map((sess) => {
-    if (sess.selectedCvVersionId !== draftId) return sess;
+    if (!matchesTargetId(sess.selectedCvVersionId)) return sess;
     return {
       ...sess,
       sourceCvDeletedAt: now,
@@ -362,7 +375,7 @@ export function applyCvDeletion(
 
   const nextLiveSessions: LiveInterviewSessionRecord[] = (career.liveInterviewSessions ?? []).map(
     (sess) => {
-      if (sess.selectedCvVersionId !== draftId) return sess;
+      if (!matchesTargetId(sess.selectedCvVersionId)) return sess;
       return {
         ...sess,
         sourceCvDeletedAt: now,
@@ -383,6 +396,169 @@ export function applyCvDeletion(
     interviewSessions: nextPracticeSessions,
     liveInterviewSessions: nextLiveSessions,
   });
+}
+
+/**
+ * Replaces an existing active CV draft's content in place (Master or Tailored) while preserving
+ * its identity (`id`, `kind`, `name`, role metadata), recording previous content in `changeHistory`,
+ * and optionally preserving the uploaded source document without disturbing other CVs or history.
+ */
+export function replaceCvDraftContent(
+  career: MasterProfile,
+  draftId: string,
+  opts: {
+    contentMarkdown: string;
+    note?: string;
+    sourceDocument?: MasterSourceDocument;
+    reviewStatus?: "unreviewed" | "reviewed";
+    now?: number;
+  },
+): { ok: true; career: MasterProfile; updated: MasterCVDraft } | { ok: false; reason: string } {
+  const now = opts.now ?? Date.now();
+  const target = career.cvDrafts.find((d) => d.id === draftId && d.status !== "archived");
+  if (!target) {
+    return {
+      ok: false,
+      reason: "Target CV was not found or is archived. Existing CVs were not modified.",
+    };
+  }
+
+  const trimmed = opts.contentMarkdown.trim();
+  if (trimmed.replace(/\s+/g, "").length < 40) {
+    return {
+      ok: false,
+      reason:
+        "Replacement CV text is too short or unreadable (at least 40 characters required). Existing CV was kept unchanged.",
+    };
+  }
+
+  // Ensure the previous version is always captured in changeHistory before replacement.
+  const prevHistory = target.changeHistory ?? [];
+  const hasPreviousInHistory =
+    target.contentMarkdown.trim().length === 0 ||
+    prevHistory.some((h) => h.contentMarkdown === target.contentMarkdown);
+  const seededTarget: MasterCVDraft = hasPreviousInHistory
+    ? target
+    : {
+        ...target,
+        changeHistory: [
+          ...prevHistory.slice(-14),
+          {
+            id: createCareerId("snap"),
+            savedAt: target.updatedAt || now,
+            note: "Previous version before replacement",
+            contentMarkdown: target.contentMarkdown,
+          },
+        ],
+      };
+
+  const note =
+    opts.note?.trim() ||
+    (opts.sourceDocument
+      ? `Replaced from ${opts.sourceDocument.fileName}`
+      : "Replaced CV content");
+
+  const nextVersion = updateResumeVersionWithHistory(seededTarget, trimmed, note);
+  const updated: MasterCVDraft = {
+    ...nextVersion,
+    updatedAt: now,
+    status: target.kind === "master" ? "ready" : target.status,
+    reviewStatus: opts.reviewStatus ?? "unreviewed",
+    ...(opts.sourceDocument
+      ? {
+          sourceDocumentId: opts.sourceDocument.id,
+          sourceDocumentName: opts.sourceDocument.fileName,
+        }
+      : {}),
+  };
+
+  let nextSourceDocs = career.sourceDocuments;
+  if (opts.sourceDocument) {
+    const incomingDoc = opts.sourceDocument;
+    nextSourceDocs = [
+      incomingDoc,
+      ...career.sourceDocuments.filter(
+        (d) =>
+          !(incomingDoc.sha256 && d.sha256 === incomingDoc.sha256) &&
+          !(incomingDoc.storedFileId && d.storedFileId === incomingDoc.storedFileId) &&
+          d.id !== incomingDoc.id,
+      ),
+    ].slice(0, 15);
+  }
+
+  const normalized = normalizeMasterProfile({
+    ...career,
+    updatedAt: now,
+    sourceDocuments: nextSourceDocs,
+    cvDrafts: career.cvDrafts.map((d) => (d.id === updated.id ? updated : d)),
+  });
+
+  const savedDraft = normalized.cvDrafts.find((d) => d.id === updated.id) ?? updated;
+  return { ok: true, career: normalized, updated: savedDraft };
+}
+
+/** Archives any CV draft (Master or Tailored) cleanly without deleting it or its history. */
+export function archiveCvDraftWithSelection(
+  career: MasterProfile,
+  draftId: string,
+  now = Date.now(),
+): MasterProfile {
+  const target = career.cvDrafts.find((d) => d.id === draftId);
+  if (!target || target.status === "archived") return career;
+  const archived = { ...archiveResumeVersion(target), archivedAt: now, updatedAt: now };
+  return normalizeMasterProfile({
+    ...career,
+    updatedAt: now,
+    cvDrafts: career.cvDrafts.map((d) => (d.id === draftId ? archived : d)),
+  });
+}
+
+/**
+ * Restores an archived CV draft cleanly. If restoring an archived Master CV while another active
+ * Master CV exists, archives the current active Master CV instead of leaving duplicates or losing data.
+ */
+export function restoreCvDraftCleanly(
+  career: MasterProfile,
+  draftId: string,
+  now = Date.now(),
+): { career: MasterProfile; restored: MasterCVDraft | null } {
+  const target = career.cvDrafts.find((d) => d.id === draftId);
+  if (!target) return { career, restored: null };
+  const restored = { ...restoreResumeVersion(target), updatedAt: now };
+  const restoringMaster = restored.kind === "master";
+
+  const nextDrafts = career.cvDrafts.map((d) => {
+    if (d.id === draftId) return restored;
+    if (restoringMaster && d.kind === "master" && d.status !== "archived") {
+      return { ...archiveResumeVersion(d), archivedAt: now, updatedAt: now };
+    }
+    return d;
+  });
+
+  const normalized = normalizeMasterProfile({
+    ...career,
+    updatedAt: now,
+    cvDrafts: nextDrafts,
+  });
+  return {
+    career: normalized,
+    restored: normalized.cvDrafts.find((d) => d.id === restored.id) ?? restored,
+  };
+}
+
+/** Chooses a safe active studio selection after removing or archiving a CV draft. */
+export function selectFallbackCvAfterRemoval(
+  career: CareerProfileUnion,
+  removedDraftId?: string,
+): { kind: "master" } | { kind: "tailored"; versionId: string } | { kind: "empty" } {
+  const drafts = getDrafts(career).filter(
+    (d) => d.status !== "archived" && (!removedDraftId || d.id !== removedDraftId),
+  );
+  const master = drafts.find((d) => d.kind === "master");
+  if (master) return { kind: "master" };
+  const firstTailored = drafts.find((d) => d.kind !== "master");
+  if (firstTailored) return { kind: "tailored", versionId: firstTailored.id };
+  return { kind: "empty" };
 }
 
 export function duplicateCvDraft(

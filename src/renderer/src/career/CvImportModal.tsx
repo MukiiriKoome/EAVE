@@ -12,9 +12,11 @@ import {
   type CareerImportPreview,
   type CareerImportResolution,
   type CareerProfileUnion,
+  type MasterCVDraft,
   type MasterProfile,
   updateResumeVersionWithHistory,
 } from "@shared/career";
+import { replaceCvDraftContent } from "@shared/careerLifecycle";
 import {
   assessCvExtractionQuality,
   parseResumeText,
@@ -28,6 +30,12 @@ import { Button, Card, Notice, SegmentedControl, Textarea } from "../components/
 import { CvAiImport } from "./CvAiImport";
 import { clearPendingCvImport, writePendingCvImport } from "./unsavedCvDraft";
 
+export interface CvImportCompletionResult {
+  draftId?: string;
+  draftName?: string;
+  mode: "added" | "replaced" | "memory-only";
+}
+
 interface Props {
   isOpen: boolean;
   career: CareerProfileUnion;
@@ -35,14 +43,17 @@ interface Props {
   saving: boolean;
   resumeStagingId?: string;
   resumeMode?: "local" | "ai";
+  replaceTargetDraft?: MasterCVDraft | null;
+  initialTarget?: "new-cv" | "update-master";
+  onCompleted?: (result: CvImportCompletionResult) => void;
   onClose: () => void;
   onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
 }
 
 /**
- * Unified CV import modal in CV Studio supporting both local deterministic extraction
+ * Unified CV import and Replace CV modal supporting both local deterministic extraction
  * (zero network calls) and consent-gated AI-assisted structuring, while preserving an
- * immutable copy of imported PDF/DOCX/TXT source files.
+ * immutable copy of imported PDF/DOCX/TXT source files and CV version history.
  */
 export function CvImportModal({
   isOpen,
@@ -51,6 +62,9 @@ export function CvImportModal({
   saving,
   resumeStagingId,
   resumeMode,
+  replaceTargetDraft = null,
+  initialTarget,
+  onCompleted,
   onClose,
   onSaveCareer,
 }: Props): JSX.Element | null {
@@ -64,7 +78,10 @@ export function CvImportModal({
   const [qualityReport, setQualityReport] = useState<CvExtractionQualityReport | null>(null);
   const [preview, setPreview] = useState<CareerImportPreview | null>(null);
   const [summaryRes, setSummaryRes] = useState<CareerImportResolution>("add");
-  const [importTarget, setImportTarget] = useState<"new-cv" | "update-master" | "memory-only">("new-cv");
+  const [importTarget, setImportTarget] = useState<"new-cv" | "update-master" | "memory-only">(
+    initialTarget ?? "new-cv",
+  );
+  const [mergeMasterMemoryOnReplace, setMergeMasterMemoryOnReplace] = useState(true);
   const applyingRef = useRef(false);
   const resumedStagingRef = useRef<string | null>(null);
   const resumeStateRef = useRef({
@@ -79,6 +96,11 @@ export function CvImportModal({
     if (!isOpen) {
       resumedStagingRef.current = null;
       return;
+    }
+    setError(null);
+    setMergeMasterMemoryOnReplace(true);
+    if (initialTarget) {
+      setImportTarget(initialTarget);
     }
     if (resumeMode && resumeMode !== resumeStateRef.current.mode) {
       setMode(resumeMode);
@@ -108,7 +130,7 @@ export function CvImportModal({
       .finally(() => {
         setExtracting(false);
       });
-  }, [isOpen, resumeMode, resumeStagingId]);
+  }, [isOpen, initialTarget, resumeMode, resumeStagingId]);
 
   if (!isOpen) return null;
 
@@ -169,9 +191,7 @@ export function CvImportModal({
     setImportTarget(
       quality.status === "poor"
         ? "memory-only"
-        : hasExistingMasterDraft
-          ? "new-cv"
-          : "update-master",
+        : initialTarget ?? (hasExistingMasterDraft ? "new-cv" : "update-master"),
     );
     setError(null);
     setPreview(built);
@@ -250,6 +270,13 @@ export function CvImportModal({
       }
 
       const isPoorQuality = qualityReport?.status === "poor";
+      if (replaceTargetDraft && isPoorQuality) {
+        setError(
+          `Blocked replacing "${replaceTargetDraft.name}" because the extracted text quality is poor. Correct the text manually, retry with AI-assisted import, or choose another file.`,
+        );
+        return;
+      }
+
       if (isPoorQuality && isMasterProfile(career)) {
         // Never promote corrupted/poor extraction directly into trusted Master CV records:
         // preserve original binary + record sourceDocument marked for review + queue excerpt/summary safely for review.
@@ -307,6 +334,69 @@ export function CvImportModal({
         clearPendingCvImport();
         setPreview(null);
         setStagingId(undefined);
+        onCompleted?.({ mode: "memory-only" });
+        onClose();
+        return;
+      }
+
+      if (replaceTargetDraft && isMasterProfile(career)) {
+        const shouldMergeMemory =
+          replaceTargetDraft.kind === "master" && mergeMasterMemoryOnReplace;
+        const baseForReplace = shouldMergeMemory
+          ? (applyCareerImportPreview(career, nextPreview, {
+              summaryResolution: summaryRes,
+            }) as MasterProfile)
+          : career;
+
+        const composedFromPreview = (() => {
+          const tempProfile = shouldMergeMemory
+            ? baseForReplace
+            : (applyCareerImportPreview(career, nextPreview, {
+                summaryResolution: summaryRes,
+              }) as MasterProfile);
+          const extraSectionsMd =
+            nextPreview.additionalSections && nextPreview.additionalSections.length > 0
+              ? nextPreview.additionalSections
+                  .filter((s) => s.heading.trim() && s.content.trim())
+                  .map((s) => `## ${s.heading.trim()}\n\n${s.content.trim()}`)
+                  .join("\n\n")
+              : "";
+          return [composeMasterResumeMarkdown(tempProfile), extraSectionsMd]
+            .filter(Boolean)
+            .join("\n\n")
+            .trim();
+        })();
+
+        const replacementMd =
+          composedFromPreview.replace(/\s+/g, "").length >= 40
+            ? composedFromPreview
+            : editableText.trim();
+
+        const replaced = replaceCvDraftContent(baseForReplace, replaceTargetDraft.id, {
+          contentMarkdown: replacementMd,
+          note: `Replaced from ${nextPreview.sourceDocument.fileName}`,
+          sourceDocument: nextPreview.sourceDocument,
+          reviewStatus: "unreviewed",
+        });
+
+        if (!replaced.ok) {
+          setError(replaced.reason);
+          return;
+        }
+
+        const ok = await onSaveCareer(
+          replaced.career,
+          `Replaced "${replaceTargetDraft.name}" (previous copy kept in history)`,
+        );
+        if (ok === false) return;
+        clearPendingCvImport();
+        setPreview(null);
+        setStagingId(undefined);
+        onCompleted?.({
+          draftId: replaced.updated.id,
+          draftName: replaced.updated.name,
+          mode: "replaced",
+        });
         onClose();
         return;
       }
@@ -314,6 +404,10 @@ export function CvImportModal({
       let updated: CareerProfileUnion = isCareerProfile(career)
         ? applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes })
         : applyCareerImportPreview(career, nextPreview, { summaryResolution: summaryRes });
+
+      let completedDraft: { draftId?: string; draftName?: string; mode: "added" | "memory-only" } = {
+        mode: "memory-only",
+      };
 
       if (!isPoorQuality && isMasterProfile(updated) && importTarget !== "memory-only") {
         const extraSectionsMd =
@@ -361,6 +455,11 @@ export function CvImportModal({
                 ...updated.cvDrafts.filter((v) => v.id !== nextMaster.id),
               ],
             };
+            completedDraft = {
+              draftId: nextMaster.id,
+              draftName: nextMaster.name,
+              mode: "added",
+            };
           } else {
             const baseName = nextPreview.sourceDocument.fileName.replace(/\.[^.]+$/, "").trim() || "Imported CV";
             const newDraft = createResumeVersion({
@@ -379,6 +478,11 @@ export function CvImportModal({
               ...updated,
               cvDrafts: [newDraft, ...updated.cvDrafts],
             };
+            completedDraft = {
+              draftId: newDraft.id,
+              draftName: newDraft.name,
+              mode: "added",
+            };
           }
         }
       }
@@ -391,6 +495,7 @@ export function CvImportModal({
       clearPendingCvImport();
       setPreview(null);
       setStagingId(undefined);
+      onCompleted?.(completedDraft);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not apply imported CV.");
@@ -411,10 +516,12 @@ export function CvImportModal({
           <Upload size={18} strokeWidth={ICON_STROKE} className="text-accent-text" aria-hidden="true" />
           <div>
             <h2 id="cv-import-modal-title" className="font-title2 font-semibold text-ink-primary">
-              Import CV / Resume
+              {replaceTargetDraft ? `Replace “${replaceTargetDraft.name}”` : "Import CV / Resume"}
             </h2>
             <p className="font-caption1 text-ink-secondary">
-              Original PDF/DOCX files are preserved read-only alongside your editable Master CV.
+              {replaceTargetDraft
+                ? "Upload a newer PDF, DOCX, or TXT to update this CV in place. The previous version stays in history and originals stay read-only."
+                : "Original PDF/DOCX files are preserved read-only alongside your editable CVs."}
             </p>
           </div>
         </div>
@@ -442,6 +549,8 @@ export function CvImportModal({
             settings={settings}
             saving={saving}
             resumeStagingId={resumeMode === "ai" ? resumeStagingId : undefined}
+            replaceTargetDraft={replaceTargetDraft}
+            onCompleted={onCompleted}
             onSaveCareer={onSaveCareer}
             onClose={onClose}
           />
@@ -673,7 +782,36 @@ export function CvImportModal({
                   </div>
                 )}
 
-                {qualityReport?.status === "poor" ? (
+                {replaceTargetDraft ? (
+                  qualityReport?.status === "poor" ? (
+                    <Notice
+                      tone="error"
+                      compact
+                      title={`Cannot replace “${replaceTargetDraft.name}” with poor extraction`}
+                      message="Your existing CV has not been changed. Correct the extracted text manually, retry with AI-assisted extraction, or choose a clearer file."
+                    />
+                  ) : (
+                    <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3.5 space-y-2.5">
+                      <div className="font-caption1 font-medium text-ink-primary">
+                        Replacing “{replaceTargetDraft.name}” ({replaceTargetDraft.kind === "master" ? "Master CV" : "Tailored CV"})
+                      </div>
+                      <p className="font-caption2 text-ink-secondary">
+                        Previous CV text will be saved in Version History, your new uploaded file will be preserved read-only, and past interview snapshots remain unchanged.
+                      </p>
+                      {replaceTargetDraft.kind === "master" && (
+                        <label className="flex items-start gap-2 font-caption2 text-ink-secondary cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={mergeMasterMemoryOnReplace}
+                            onChange={(e) => setMergeMasterMemoryOnReplace(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded border-line accent-accent"
+                          />
+                          <span>Also merge new roles &amp; skills from this file into Career Memory</span>
+                        </label>
+                      )}
+                    </div>
+                  )
+                ) : qualityReport?.status === "poor" ? (
                   <Notice
                     tone="warning"
                     compact
@@ -695,10 +833,10 @@ export function CvImportModal({
                           className="mt-0.5"
                         />
                         <span className="font-caption2 text-ink-secondary">
-                          <strong className="block text-ink-primary">Save as new separate CV</strong>
+                          <strong className="block text-ink-primary">Add as new separate CV</strong>
                           {hasExistingMasterDraft
-                            ? "Keeps Master CV untouched (recommended)."
-                            : "Creates a tailored CV draft."}
+                            ? "Keeps Master CV untouched."
+                            : "Creates a role-specific CV draft."}
                         </span>
                       </label>
                       <label className="flex items-start gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-2 cursor-pointer">
@@ -711,7 +849,7 @@ export function CvImportModal({
                         />
                         <span className="font-caption2 text-ink-secondary">
                           <strong className="block text-ink-primary">
-                            {hasExistingMasterDraft ? "Update Master CV" : "Create Master CV"}
+                            {hasExistingMasterDraft ? "Replace Master CV" : "Set as Master CV"}
                           </strong>
                           {hasExistingMasterDraft
                             ? "Saves a version snapshot first."
@@ -727,7 +865,7 @@ export function CvImportModal({
                           className="mt-0.5"
                         />
                         <span className="font-caption2 text-ink-secondary">
-                          <strong className="block text-ink-primary">Original + Memory only</strong>
+                          <strong className="block text-ink-primary">Original &amp; Memory only</strong>
                           Leaves CV Studio drafts untouched.
                         </span>
                       </label>
@@ -747,10 +885,18 @@ export function CvImportModal({
                   >
                     Cancel
                   </Button>
-                  <Button variant="primary" size="sm" loading={saving} onClick={() => void handleApplyLocal()}>
-                    {qualityReport?.status === "poor"
-                      ? "Preserve original & queue for review"
-                      : "Apply import & preserve original"}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={saving}
+                    disabled={Boolean(replaceTargetDraft && qualityReport?.status === "poor")}
+                    onClick={() => void handleApplyLocal()}
+                  >
+                    {replaceTargetDraft
+                      ? `Replace “${replaceTargetDraft.name}”`
+                      : qualityReport?.status === "poor"
+                        ? "Preserve original & queue for review"
+                        : "Save CV & preserve original"}
                   </Button>
                 </div>
               </Card>

@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  archiveResumeVersion,
   composeMasterResumeMarkdown,
   createDefaultMasterProfile,
   createResumeVersion,
   isMasterProfile,
-  restoreResumeVersion,
   updateResumeVersionWithHistory,
   type CareerProfileUnion,
   type LiveInterviewSessionRecord,
@@ -15,9 +13,12 @@ import {
 } from "@shared/career";
 import {
   applyCvDeletion,
+  archiveCvDraftWithSelection,
   duplicateCvDraft,
   inspectCvDeletionImpact,
   renameCvDraft,
+  restoreCvDraftCleanly,
+  selectFallbackCvAfterRemoval,
   type CvDeletionImpactReport,
 } from "@shared/careerLifecycle";
 import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "@shared/cvMarkdown";
@@ -49,7 +50,7 @@ import {
   Trash2,
   Upload,
 } from "../components/icons";
-import { Button, Card, Dialog, Input, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
+import { Button, Dialog, Input, Notice, Popover, SegmentedControl, Textarea } from "../components/ui";
 import {
   clearUnsavedCvDraft,
   flushUnsavedCvDraft,
@@ -60,12 +61,13 @@ import {
 } from "./unsavedCvDraft";
 import { CareerMemoryPanel } from "./CareerMemoryPanel";
 import { InterviewPrepWorkspace } from "./InterviewPrepWorkspace";
-import { CVRenderer, CvDocumentBody, getMasterProfile } from "./CVRenderer";
+import { CVRenderer, CvDocumentBody } from "./CVRenderer";
 import { EditCVPanel } from "./EditCVPanel";
 import { CreateVersionPanel } from "./CreateVersionPanel";
 import { ImproveWithAIPanel, type CvRefinementProposal } from "./ImproveWithAIPanel";
 import { BackupSyncPanel } from "./BackupSyncPanel";
-import { CvImportModal } from "./CvImportModal";
+import { CvImportModal, type CvImportCompletionResult } from "./CvImportModal";
+import { EmptyCvStateCard } from "./EmptyCvStateCard";
 import { SyncFromMasterModal } from "./SyncFromMasterModal";
 import { CareerDiffViewer, formatShortDate } from "./careerUiHelpers";
 
@@ -173,8 +175,6 @@ export function CareerWorkspace({
   const [proposalViewMode, setProposalViewMode] = useState<"preview" | "diff">("preview");
 
   // Backward-compatible string helper for existing downstream components
-  const selectedVersionId =
-    selectedTarget.kind === "tailored" ? selectedTarget.versionId : "master";
   const setSelectedVersionId = useCallback((id: string): void => {
     const nextTarget: StudioDocumentTarget =
       id === "master" ? { kind: "master" } : { kind: "tailored", versionId: id };
@@ -186,6 +186,10 @@ export function CareerWorkspace({
   const [editCVOpen, setEditCVOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(
     Boolean(initialNavigation?.openImportSeq),
+  );
+  const [replaceTargetDraft, setReplaceTargetDraft] = useState<MasterCVDraft | null>(null);
+  const [importInitialTarget, setImportInitialTarget] = useState<"new-cv" | "update-master" | undefined>(
+    undefined,
   );
   const [resumeImport, setResumeImport] = useState<{
     stagingId?: string;
@@ -390,8 +394,6 @@ export function CareerWorkspace({
     });
   }, [career, saveCareer, executeWorkflow]);
 
-  const masterProfile = useMemo(() => (career ? getMasterProfile(career) : null), [career]);
-
   const allDrafts = useMemo<MasterCVDraft[]>(() => {
     if (!career) return [];
     if (isMasterProfile(career)) return career.cvDrafts;
@@ -435,15 +437,44 @@ export function CareerWorkspace({
     [selectedTarget, tailoredDrafts],
   );
 
-  // If persisted selected CV ID no longer exists in non-archived CVs, fall back cleanly to Master CV
+  const openImportModal = useCallback(
+    (opts?: {
+      replaceDraft?: MasterCVDraft | null;
+      initialTarget?: "new-cv" | "update-master";
+    }) => {
+      setReplaceTargetDraft(opts?.replaceDraft ?? null);
+      setImportInitialTarget(opts?.initialTarget);
+      setImportModalOpen(true);
+    },
+    [],
+  );
+
+  // If persisted selected CV ID no longer exists in non-archived CVs, fall back safely
   useEffect(() => {
-    if (!career || selectedTarget.kind !== "tailored") return;
-    const exists = tailoredDrafts.some((v) => v.id === selectedTarget.versionId);
-    if (!exists) {
-      setSelectedTarget({ kind: "master" });
-      writeSelectedCvVersionId("master");
+    if (!career) return;
+    if (selectedTarget.kind === "tailored") {
+      const exists = tailoredDrafts.some((v) => v.id === selectedTarget.versionId);
+      if (!exists) {
+        const fb = selectFallbackCvAfterRemoval(career);
+        if (fb.kind === "tailored") {
+          setSelectedTarget({ kind: "tailored", versionId: fb.versionId });
+          writeSelectedCvVersionId(fb.versionId);
+        } else {
+          setSelectedTarget({ kind: "master" });
+          writeSelectedCvVersionId(fb.kind === "master" ? "master" : "");
+        }
+      }
+      return;
     }
-  }, [career, selectedTarget, tailoredDrafts]);
+    if (selectedTarget.kind === "master" && !masterDraft && tailoredDrafts.length > 0) {
+      // Master CV was deleted or archived while tailored CVs exist: select first active tailored CV
+      const first = tailoredDrafts[0];
+      if (first) {
+        setSelectedTarget({ kind: "tailored", versionId: first.id });
+        writeSelectedCvVersionId(first.id);
+      }
+    }
+  }, [career, selectedTarget, masterDraft, tailoredDrafts]);
 
   const previewTarget = hoveredTarget ?? selectedTarget;
   const isHoverPreviewing =
@@ -472,19 +503,28 @@ export function CareerWorkspace({
     [previewTarget, career],
   );
 
+  const previewActiveDraft = useMemo(
+    () =>
+      previewTailoredDraft ??
+      (previewTarget.kind === "master" ? masterDraft : currentTailoredDraft ?? masterDraft),
+    [previewTailoredDraft, previewTarget.kind, masterDraft, currentTailoredDraft],
+  );
+
+  const selectedActiveDraft = useMemo(
+    () => (selectedTarget.kind === "original" ? null : currentTailoredDraft ?? (isViewingMaster ? masterDraft : null)),
+    [selectedTarget.kind, currentTailoredDraft, isViewingMaster, masterDraft],
+  );
+
   const masterMd = useCallback(() => {
-    if (!career) return "";
-    if (masterDraft?.contentMarkdown?.trim()) {
-      return masterDraft.contentMarkdown;
-    }
-    return composeMasterResumeMarkdown(career);
+    if (!career || !masterDraft) return "";
+    return masterDraft.contentMarkdown;
   }, [career, masterDraft]);
 
   const activeCvMarkdown = useMemo(() => {
     if (!career) return "";
     if (currentTailoredDraft) return currentTailoredDraft.contentMarkdown;
-    return masterMd();
-  }, [career, currentTailoredDraft, masterMd]);
+    return isViewingMaster ? masterMd() : "";
+  }, [career, currentTailoredDraft, isViewingMaster, masterMd]);
 
   // Keep inline markdown draft synced ONLY with the pinned editing target (never hover preview)
   useEffect(() => {
@@ -958,27 +998,102 @@ export function CareerWorkspace({
   const handleArchiveDraft = useCallback(
     async (draft: MasterCVDraft) => {
       if (!career || !isMasterProfile(career)) return;
-      const archived = archiveResumeVersion(draft);
-      const nextDrafts = career.cvDrafts.map((d) => (d.id === draft.id ? archived : d));
-      const ok = await saveCareer({ ...career, cvDrafts: nextDrafts }, `Archived "${draft.name}"`);
-      if (ok && selectedVersionId === draft.id) {
-        setSelectedVersionId("master");
+      const next = archiveCvDraftWithSelection(career, draft.id);
+      const ok = await saveCareer(next, `Archived "${draft.name}"`);
+      if (!ok) return;
+      setShowArchived(true);
+      const st = useStore.getState();
+      if (
+        st.sessionContext.sourceCvVersionId === draft.id ||
+        (draft.kind === "master" && st.sessionContext.sourceCvVersionId === "master")
+      ) {
+        st.setSessionContext({
+          sourceCvVersionId: "",
+          sourceCvName: "",
+        });
+      }
+      const fb = selectFallbackCvAfterRemoval(next, draft.id);
+      if (fb.kind === "tailored") {
+        setSelectedTarget({ kind: "tailored", versionId: fb.versionId });
+        writeSelectedCvVersionId(fb.versionId);
+      } else {
+        setSelectedTarget({ kind: "master" });
+        writeSelectedCvVersionId(fb.kind === "master" ? "master" : "");
+      }
+      if (
+        (selectedTarget.kind === "master" && draft.kind === "master") ||
+        currentTailoredDraft?.id === draft.id
+      ) {
+        dirtyDraftRef.current = null;
+        clearUnsavedCvDraft();
+        setRecoverableLocalDraft(null);
+        setMarkdownDraft("");
+        setMarkdownDirty(false);
+        setStudioMode("preview");
       }
     },
-    [career, selectedVersionId, saveCareer, setSelectedVersionId],
+    [career, selectedTarget, currentTailoredDraft, saveCareer],
   );
 
   const handleRestoreDraft = useCallback(
     async (draft: MasterCVDraft) => {
       if (!career || !isMasterProfile(career)) return;
-      const restored = restoreResumeVersion(draft);
-      const nextDrafts = career.cvDrafts.map((d) => (d.id === draft.id ? restored : d));
-      const ok = await saveCareer({ ...career, cvDrafts: nextDrafts }, `Restored "${draft.name}"`);
-      if (ok) {
-        setSelectedVersionId(restored.id);
+      const { career: next, restored } = restoreCvDraftCleanly(career, draft.id);
+      const ok = await saveCareer(next, `Restored "${draft.name}"`);
+      if (ok && restored) {
+        setSelectedVersionId(restored.kind === "master" ? "master" : restored.id);
       }
     },
     [career, saveCareer, setSelectedVersionId],
+  );
+
+  const handleBuildMasterFromMemory = useCallback(async () => {
+    if (!career || !isMasterProfile(career)) return;
+    const composed = composeMasterResumeMarkdown(career).trim();
+    if (!composed) {
+      feedback.toast("No Career Memory items available yet to build a Master CV.", { tone: "warning" });
+      return;
+    }
+    const now = Date.now();
+    const created = createResumeVersion(
+      {
+        name: "Master CV",
+        kind: "master",
+        targetRole: career.identity.headline || career.targetRoles[0] || "General",
+        status: "ready",
+        reviewStatus: "reviewed",
+        contentMarkdown: composed,
+        note: "Built from Career Memory",
+      },
+      now,
+    );
+    const ok = await saveCareer(
+      {
+        ...career,
+        cvDrafts: [created, ...career.cvDrafts],
+      },
+      "Created Master CV from Career Memory",
+    );
+    if (ok) {
+      setSelectedVersionId("master");
+      setStudioMode("preview");
+    }
+  }, [career, saveCareer, setSelectedVersionId]);
+
+  const handleImportCompleted = useCallback(
+    (res: CvImportCompletionResult) => {
+      if (res.mode === "memory-only" || !res.draftId) return;
+      if (replaceTargetDraft?.kind === "master") {
+        setSelectedVersionId("master");
+        return;
+      }
+      if (replaceTargetDraft) {
+        setSelectedVersionId(res.draftId);
+        return;
+      }
+      setSelectedVersionId(res.draftName === "Master CV" ? "master" : res.draftId);
+    },
+    [replaceTargetDraft, setSelectedVersionId],
   );
 
   const handlePopOutOriginalDocument = useCallback(async (doc: MasterSourceDocument) => {
@@ -1092,24 +1207,42 @@ export function CareerWorkspace({
     const ok = await saveCareer(next, `Deleted "${draft.name}"`);
     if (!ok) return;
     const st = useStore.getState();
-    if (st.sessionContext.sourceCvVersionId === draft.id) {
+    if (
+      st.sessionContext.sourceCvVersionId === draft.id ||
+      (draft.kind === "master" && st.sessionContext.sourceCvVersionId === "master")
+    ) {
       st.setSessionContext({
         sourceCvVersionId: "",
         sourceCvName: "",
       });
     }
-    if (st.pendingContinueLiveSession?.selectedCvVersionId === draft.id) {
+    if (
+      st.pendingContinueLiveSession?.selectedCvVersionId === draft.id ||
+      (draft.kind === "master" && st.pendingContinueLiveSession?.selectedCvVersionId === "master")
+    ) {
       st.setPendingContinueLiveSession(null);
     }
-    if (selectedTarget.kind === "tailored" && selectedTarget.versionId === draft.id) {
-      setSelectedVersionId("master");
+    const fb = selectFallbackCvAfterRemoval(next, draft.id);
+    if (fb.kind === "tailored") {
+      setSelectedTarget({ kind: "tailored", versionId: fb.versionId });
+      writeSelectedCvVersionId(fb.versionId);
+    } else {
+      setSelectedTarget({ kind: "master" });
+      writeSelectedCvVersionId(fb.kind === "master" ? "master" : "");
     }
     if (
       (selectedTarget.kind === "master" && draft.kind === "master") ||
-      (currentTailoredDraft?.id === draft.id)
+      currentTailoredDraft?.id === draft.id ||
+      (draft.kind === "master" && masterDraft === null)
     ) {
+      dirtyDraftRef.current = null;
       clearUnsavedCvDraft();
+      setRecoverableLocalDraft(null);
+      setShowRecoveredDraftDiff(false);
+      setMarkdownDraft("");
       setMarkdownDirty(false);
+      setStudioMode("preview");
+      setProposedRefinement(null);
     }
     setDeleteCvModal(null);
   }, [
@@ -1118,7 +1251,7 @@ export function CareerWorkspace({
     purgeSnapshotsOnDelete,
     selectedTarget,
     currentTailoredDraft,
-    setSelectedVersionId,
+    masterDraft,
     saveCareer,
   ]);
 
@@ -1309,15 +1442,16 @@ export function CareerWorkspace({
   }, [activeCvMarkdown, currentTailoredDraft, masterDraft]);
 
   const handleUseInLiveInterview = useCallback(() => {
-    if (!activeCvMarkdown.trim()) {
+    const activeDraft = currentTailoredDraft ?? (isViewingMaster ? masterDraft : null);
+    if (!activeDraft || !activeCvMarkdown.trim()) {
       feedback.toast("Add or import a CV before activating it in a live interview.", { tone: "warning" });
       return;
     }
-    const versionId = currentTailoredDraft?.id ?? masterDraft?.id ?? "master";
-    const versionName = currentTailoredDraft?.name || "Master CV";
+    const versionId = activeDraft.id;
+    const versionName = activeDraft.name || "Master CV";
     const focus = currentTailoredDraft
       ? `${currentTailoredDraft.targetRole || versionName}${currentTailoredDraft.company ? ` @ ${currentTailoredDraft.company}` : ""}`
-      : career?.identity.headline || "Live interview using Master CV";
+      : career?.identity.headline || `Live interview using ${versionName}`;
     const instructions = currentTailoredDraft?.jobDescription
       ? `Prioritize evidence aligned with ${versionName}:\n${currentTailoredDraft.jobDescription.slice(0, 1_400)}`
       : `Ground answers in approved ${versionName} experience and verified metrics.`;
@@ -1327,7 +1461,7 @@ export function CareerWorkspace({
       sourceCvName: versionName,
     });
     feedback.toast(`Activated "${versionName}" for Live Interview`, { tone: "success" });
-  }, [activeCvMarkdown, currentTailoredDraft, masterDraft, career, onLoadIntoSessionContext]);
+  }, [activeCvMarkdown, currentTailoredDraft, isViewingMaster, masterDraft, career, onLoadIntoSessionContext]);
 
   if (!settings || !career) {
     return (
@@ -1437,9 +1571,9 @@ export function CareerWorkspace({
                       ? `${proposedRefinement.workflowLabel} — ${proposedRefinement.targetVersionName}`
                       : previewOriginalDoc
                         ? previewOriginalDoc.fileName
-                        : previewTailoredDraft
-                          ? previewTailoredDraft.name
-                          : "Master CV"}
+                        : previewActiveDraft
+                          ? previewActiveDraft.name
+                          : "No CV added yet"}
                   </h2>
                   <span
                     className={`rounded-full px-2 py-0.5 font-caption2 font-medium ${
@@ -1449,7 +1583,9 @@ export function CareerWorkspace({
                           ? "bg-bg-subtle text-ink-secondary border border-line-subtle"
                           : previewTailoredDraft
                             ? "bg-bg-subtle text-ink-secondary border border-line-subtle"
-                            : "bg-accent-tint text-accent-text"
+                            : previewActiveDraft
+                              ? "bg-accent-tint text-accent-text"
+                              : "bg-bg-subtle text-ink-muted border border-line-subtle"
                     }`}
                   >
                     {isHoverPreviewing
@@ -1458,9 +1594,11 @@ export function CareerWorkspace({
                         ? `${previewOriginalDoc.format.toUpperCase()} · Immutable original`
                         : previewTailoredDraft
                           ? previewTailoredDraft.kind === "specialized"
-                            ? "Specialized · derived from Master"
-                            : "Tailored · derived from Master"
-                          : "Master source of truth"}
+                            ? "Specialized · tailored CV"
+                            : "Tailored CV"
+                          : previewActiveDraft
+                            ? "Master CV · source of truth"
+                            : "Empty · add or create CV"}
                   </span>
                   {saving ? (
                     <span className="font-caption2 text-ink-muted">Saving…</span>
@@ -1471,11 +1609,7 @@ export function CareerWorkspace({
                       )}
                       {markdownDirty && selectedTarget.kind !== "original" ? (
                         <span className="font-caption2 text-state-warning">Unsaved Markdown edits</span>
-                      ) : !previewOriginalDoc ? (
-                        <span className="font-caption2 text-ink-muted">
-                          Ready to use · Saved {formatShortDate((previewTailoredDraft?.updatedAt ?? masterUpdatedAt))}
-                        </span>
-                      ) : (
+                      ) : previewOriginalDoc ? (
                         <span className="font-caption2 text-ink-muted">
                           {previewOriginalDoc.binaryPreserved ? "Original preserved" : "Text copy only"}
                           {(previewOriginalDoc.extractionStatus === "poor" ||
@@ -1484,19 +1618,23 @@ export function CareerWorkspace({
                           {" · Imported "}
                           {formatShortDate(previewOriginalDoc.importedAt)}
                         </span>
-                      )}
+                      ) : previewActiveDraft ? (
+                        <span className="font-caption2 text-ink-muted">
+                          Ready to use · Saved {formatShortDate(previewActiveDraft.updatedAt)}
+                        </span>
+                      ) : null}
                     </>
                   )}
                 </div>
                 <p className="font-caption1 text-[var(--color-text-secondary)] mt-0.5 truncate min-h-[18px]">
                   {previewTailoredDraft && (previewTailoredDraft.targetRole || previewTailoredDraft.company)
-                    ? `Target: {[previewTailoredDraft.targetRole, previewTailoredDraft.company].filter(Boolean).join(" @ ")}`
+                    ? `Target: ${[previewTailoredDraft.targetRole, previewTailoredDraft.company].filter(Boolean).join(" @ ")}`
                     : "\u00A0"}
                 </p>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {selectedTarget.kind !== "original" && !proposedRefinement && (
+                {selectedTarget.kind !== "original" && !proposedRefinement && (selectedActiveDraft || studioMode === "markdown") && (
                   <SegmentedControl
                     ariaLabel="CV editor mode"
                     size="sm"
@@ -1508,27 +1646,42 @@ export function CareerWorkspace({
                     ]}
                   />
                 )}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setSaveFailed(false);
-                    setEditCVOpen(true);
-                  }}
-                  disabled={running || selectedTarget.kind === "original"}
-                >
-                  <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span>Edit sections</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setImproveAIOpen(true)}
-                  disabled={running || !readiness.ready || selectedTarget.kind === "original"}
-                >
-                  <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                  <span>Improve</span>
-                </Button>
+                {selectedActiveDraft && selectedTarget.kind !== "original" && (
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openImportModal({ replaceDraft: selectedActiveDraft })}
+                      disabled={running || saving}
+                      title="Upload a newer file to replace this CV in place (keeps history)"
+                    >
+                      <RefreshCw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                      <span>Replace CV</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setSaveFailed(false);
+                        setEditCVOpen(true);
+                      }}
+                      disabled={running}
+                    >
+                      <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                      <span>Edit sections</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setImproveAIOpen(true)}
+                      disabled={running || !readiness.ready}
+                    >
+                      <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                      <span>Improve</span>
+                    </Button>
+                  </>
+                )}
+                {selectedActiveDraft && selectedTarget.kind !== "original" && (
                 <div className="relative">
                   <Button
                     type="button"
@@ -1538,7 +1691,7 @@ export function CareerWorkspace({
                       setMoreActionsOpen(false);
                       setExportOpen((v) => !v);
                     }}
-                    disabled={running || selectedTarget.kind === "original"}
+                    disabled={running}
                     aria-expanded={exportOpen}
                     aria-haspopup="menu"
                   >
@@ -1614,8 +1767,9 @@ export function CareerWorkspace({
                     </div>
                   </Popover>
                 </div>
+                )}
                 {(() => {
-                  const activeDraft = currentTailoredDraft ?? masterDraft;
+                  const activeDraft = selectedActiveDraft;
                   if (!activeDraft || selectedTarget.kind === "original") return null;
                   const historyCount = activeDraft.changeHistory?.length ?? 0;
                   return (
@@ -1645,6 +1799,21 @@ export function CareerWorkspace({
                         role="menu"
                       >
                         <div className="py-1">
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              openImportModal({ replaceDraft: activeDraft });
+                            }}
+                            disabled={running || saving}
+                          >
+                            <RefreshCw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Replace CV file</span>
+                          </Button>
                           {currentTailoredDraft && selectedTarget.kind === "tailored" && (
                             <Button
                               type="button"
@@ -1656,7 +1825,7 @@ export function CareerWorkspace({
                                 setMoreActionsOpen(false);
                                 setSyncMasterOpen(true);
                               }}
-                              disabled={running}
+                              disabled={running || !masterDraft}
                             >
                               <RefreshCw size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                               <span>Sync from Master</span>
@@ -1708,23 +1877,21 @@ export function CareerWorkspace({
                             <Edit size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                             <span>Rename</span>
                           </Button>
-                          {activeDraft.kind !== "master" && (
-                            <Button
-                              type="button"
-                              role="menuitem"
-                              variant="ghost"
-                              size="sm"
-                              className="w-full justify-start gap-2"
-                              onClick={() => {
-                                setMoreActionsOpen(false);
-                                void handleArchiveDraft(activeDraft);
-                              }}
-                              disabled={running || saving}
-                            >
-                              <Archive size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                              <span>Archive</span>
-                            </Button>
-                          )}
+                          <Button
+                            type="button"
+                            role="menuitem"
+                            variant="ghost"
+                            size="sm"
+                            className="w-full justify-start gap-2"
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              void handleArchiveDraft(activeDraft);
+                            }}
+                            disabled={running || saving}
+                          >
+                            <Archive size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Archive</span>
+                          </Button>
                           <Button
                             type="button"
                             role="menuitem"
@@ -1870,12 +2037,12 @@ export function CareerWorkspace({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => setImportModalOpen(true)}
+                    onClick={() => openImportModal()}
                     disabled={running}
                     className="justify-center"
                   >
                     <Upload size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                    <span>Import CV</span>
+                    <span>Add CV</span>
                   </Button>
                   <Button
                     variant="primary"
@@ -1885,7 +2052,7 @@ export function CareerWorkspace({
                     className="justify-center"
                   >
                     <Plus size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                    <span>New version</span>
+                    <span>Tailor CV</span>
                   </Button>
                 </div>
 
@@ -1894,31 +2061,75 @@ export function CareerWorkspace({
                   <p className="font-caption2 font-medium uppercase tracking-wider text-[var(--color-text-muted)] px-2">
                     Master CV
                   </p>
-                  <button
-                    type="button"
-                    data-studio-nav-item="true"
-                    aria-pressed={selectedTarget.kind === "master"}
-                    onClick={() => requestSelectTarget({ kind: "master" })}
-                    onMouseEnter={() => scheduleHoverPreview({ kind: "master" })}
-                    onMouseLeave={clearHoverPreview}
-                    onFocus={() => scheduleHoverPreview({ kind: "master" })}
-                    onKeyDown={(e) => handleSidebarKeyDown(e, { kind: "master" })}
-                    className={`w-full flex items-center gap-2.5 rounded-[var(--radius-sm)] px-3 py-2 text-left transition-colors min-w-0 ${
-                      selectedTarget.kind === "master"
-                        ? "bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] border border-[var(--color-accent)] shadow-sm"
-                        : hoveredTarget?.kind === "master"
-                          ? "bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] border border-[var(--color-border-subtle)]"
-                          : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] border border-transparent"
-                    }`}
-                  >
-                    <FileText size={14} strokeWidth={ICON_STROKE} className="text-[var(--color-text-accent)] shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-body font-medium truncate">Master CV</span>
-                      <span className="block font-caption2 text-[var(--color-text-muted)] truncate">
-                        {formatShortDate(masterUpdatedAt)}
-                      </span>
-                    </span>
-                  </button>
+                  {masterDraft ? (
+                    <div
+                      className={`group flex items-center gap-1 rounded-[var(--radius-sm)] border transition-colors ${
+                        selectedTarget.kind === "master"
+                          ? "bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] border-[var(--color-accent)] shadow-sm"
+                          : hoveredTarget?.kind === "master"
+                            ? "bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] border-[var(--color-border-subtle)]"
+                            : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)] hover:text-[var(--color-text-primary)] border-transparent"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-studio-nav-item="true"
+                        aria-pressed={selectedTarget.kind === "master"}
+                        onClick={() => requestSelectTarget({ kind: "master" })}
+                        onMouseEnter={() => scheduleHoverPreview({ kind: "master" })}
+                        onMouseLeave={clearHoverPreview}
+                        onFocus={() => scheduleHoverPreview({ kind: "master" })}
+                        onKeyDown={(e) => handleSidebarKeyDown(e, { kind: "master" })}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 text-left"
+                      >
+                        <FileText size={14} strokeWidth={ICON_STROKE} className="text-[var(--color-text-accent)] shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-body font-medium truncate">{masterDraft.name}</span>
+                          <span className="block font-caption2 text-[var(--color-text-muted)] truncate">
+                            v{Math.max(1, masterDraft.changeHistory?.length ?? 1)} · {formatShortDate(masterDraft.updatedAt)}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Replace ${masterDraft.name}`}
+                        title="Replace Master CV"
+                        onClick={() => openImportModal({ replaceDraft: masterDraft })}
+                        className="mr-1 p-1 rounded text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-accent-text transition-opacity"
+                      >
+                        <RefreshCw size={12} strokeWidth={ICON_STROKE} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--color-border-subtle)] bg-[var(--color-bg-subtle)] px-3 py-2.5 space-y-2">
+                      <p className="font-caption2 text-[var(--color-text-secondary)]">
+                        No Master CV yet.
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => openImportModal({ initialTarget: "update-master" })}
+                        >
+                          <Upload size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                          <span>Add Master CV</span>
+                        </Button>
+                        {archivedDrafts.find((d) => d.kind === "master") && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              const archivedMaster = archivedDrafts.find((d) => d.kind === "master");
+                              if (archivedMaster) void handleRestoreDraft(archivedMaster);
+                            }}
+                          >
+                            <RotateCcw size={11} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                            <span>Restore</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Tailored / Specialized Versions */}
@@ -1930,7 +2141,7 @@ export function CareerWorkspace({
                   </div>
                   {tailoredDrafts.length === 0 ? (
                     <p className="px-2 font-caption2 text-[var(--color-text-muted)]">
-                      No tailored versions yet. Use New version to tailor for a role.
+                      No tailored versions yet. Use Tailor CV to create a role-specific copy.
                     </p>
                   ) : (
                     <div className="space-y-1" role="listbox" aria-label="Tailored CV versions">
@@ -2074,13 +2285,29 @@ export function CareerWorkspace({
                         {archivedDrafts.map((arch) => (
                           <div
                             key={arch.id}
-                            className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 bg-[var(--color-bg-subtle)]"
+                            className="flex items-center justify-between gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 bg-[var(--color-bg-subtle)]"
                           >
-                            <span className="font-caption2 text-ink-secondary truncate">{arch.name}</span>
+                            <div className="min-w-0 flex-1">
+                              <span className="block font-caption2 text-ink-secondary truncate">
+                                {arch.name}
+                              </span>
+                              <span className="block font-caption2 text-ink-muted">
+                                {arch.kind === "master" ? "Master CV" : "Tailored CV"}
+                              </span>
+                            </div>
                             <Button variant="ghost" size="xs" onClick={() => void handleRestoreDraft(arch)}>
                               <RotateCcw size={11} />
                               <span>Restore</span>
                             </Button>
+                            <button
+                              type="button"
+                              aria-label={`Delete archived ${arch.name}`}
+                              title="Delete permanently"
+                              onClick={() => openDeleteCvDialog(arch)}
+                              className="p-1 rounded text-ink-muted hover:text-state-error transition-colors"
+                            >
+                              <Trash2 size={11} strokeWidth={ICON_STROKE} />
+                            </button>
                           </div>
                         ))}
                       </div>
@@ -2095,10 +2322,11 @@ export function CareerWorkspace({
                     size="sm"
                     className="w-full justify-start gap-2"
                     onClick={() => {
-                      setExplicitPrepCvId(currentTailoredDraft?.id ?? masterDraft?.id ?? "master");
+                      const fallbackId = currentTailoredDraft?.id ?? masterDraft?.id;
+                      setExplicitPrepCvId(fallbackId);
                       setSection("interview-prep");
                     }}
-                    disabled={!activeCvMarkdown.trim()}
+                    disabled={!selectedActiveDraft || !activeCvMarkdown.trim()}
                   >
                     <Sparkles size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                     <span>Practise in Interview Prep</span>
@@ -2108,7 +2336,7 @@ export function CareerWorkspace({
                     size="sm"
                     className="w-full justify-start gap-2"
                     onClick={handleUseInLiveInterview}
-                    disabled={!activeCvMarkdown.trim()}
+                    disabled={!selectedActiveDraft || !activeCvMarkdown.trim()}
                   >
                     <ShieldCheck size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
                     <span>Use in Live Interview</span>
@@ -2345,12 +2573,11 @@ export function CareerWorkspace({
                       </div>
                     );
                   })()
-                ) : isHoverPreviewing ? (
+                ) : isHoverPreviewing && previewActiveDraft ? (
                   <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-accent)]/50 rounded-[var(--radius-lg)] min-w-0 p-4 overflow-auto">
                     <CVRenderer
-                      cvDraft={previewTailoredDraft || masterDraft || undefined}
-                      masterProfile={previewTailoredDraft || masterDraft ? undefined : masterProfile || undefined}
-                      title={previewTailoredDraft?.name || "Master CV"}
+                      cvDraft={previewActiveDraft}
+                      title={previewActiveDraft.name}
                       printMode={false}
                     />
                   </div>
@@ -2359,7 +2586,9 @@ export function CareerWorkspace({
                     <div className="flex flex-col min-h-0 rounded-[var(--radius-lg)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-3.5 gap-2.5">
                       <div className="flex items-center justify-between gap-2 shrink-0">
                         <span className="font-caption1 font-medium text-ink-primary">
-                          {isViewingMaster ? "Master CV Markdown" : `${currentTailoredDraft?.name} Markdown`}
+                          {isViewingMaster
+                            ? `${masterDraft?.name || "Master CV"} Markdown`
+                            : `${currentTailoredDraft?.name} Markdown`}
                         </span>
                         <div className="flex items-center gap-1.5">
                           {markdownDirty && (
@@ -2383,7 +2612,7 @@ export function CareerWorkspace({
                             variant="primary"
                             size="xs"
                             loading={saving}
-                            disabled={!markdownDirty && !isViewingMaster}
+                            disabled={(!markdownDirty && !isViewingMaster) || !markdownDraft.trim()}
                             onClick={() => void handleSaveMarkdown()}
                           >
                             <Save size={12} />
@@ -2417,82 +2646,50 @@ export function CareerWorkspace({
                         >
                           <CvDocumentBody markdown={markdownDraft} />
                         </article>
-                      ) : (
+                      ) : selectedActiveDraft ? (
                         <CVRenderer
-                          cvDraft={currentTailoredDraft || masterDraft || undefined}
-                          masterProfile={currentTailoredDraft ? undefined : masterProfile || undefined}
-                          title={currentTailoredDraft?.name || "Master CV"}
+                          cvDraft={selectedActiveDraft}
+                          title={selectedActiveDraft.name}
                         />
+                      ) : (
+                        <div className="flex h-full items-center justify-center p-6 text-center font-caption1 text-ink-muted">
+                          Write or paste your CV in Markdown on the left to preview it here.
+                        </div>
                       )}
                     </div>
                   </div>
-                ) : !masterDraft &&
-                  tailoredDrafts.length === 0 &&
-                  career.sourceDocuments.length === 0 &&
-                  career.experience.length === 0 &&
-                  career.skills.length === 0 &&
-                  !activeCvMarkdown.trim() ? (
-                  <Card variant="tint" className="p-8 flex flex-col items-start justify-center gap-5">
-                    <div className="space-y-1.5 max-w-[60ch]">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2.5 py-0.5 font-caption2 font-medium text-accent-text">
-                        Welcome to Career &amp; CV Studio
-                      </span>
-                      <h3 className="font-title2 font-semibold text-ink-primary">
-                        Start with your Master CV or existing Career Backup
-                      </h3>
-                      <p className="font-body text-ink-secondary">
-                        Upload a PDF, DOCX, or TXT resume to extract your details locally while keeping the original file untouched, write your Master CV in Markdown, or restore a saved backup.
-                      </p>
-                    </div>
-                    <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
-                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
-                        <div className="font-caption1 font-medium text-ink-primary">1. Master CV &amp; Originals</div>
-                        <p className="font-caption2 text-ink-secondary">
-                          Your main editable CV. Original uploaded files remain preserved read-only on your device.
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
-                        <div className="font-caption1 font-medium text-ink-primary">2. Tailored Versions</div>
-                        <p className="font-caption2 text-ink-secondary">
-                          Create role-specific CVs without overwriting your Master CV or mixing facts across roles.
-                        </p>
-                      </div>
-                      <div className="rounded-lg border border-line-subtle bg-bg-surface/80 p-3 space-y-1">
-                        <div className="font-caption1 font-medium text-ink-primary">3. Practice &amp; Live Help</div>
-                        <p className="font-caption2 text-ink-secondary">
-                          Rehearse with a mock interviewer in Interview Prep, or choose an exact CV for live call assistance.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant="primary" size="sm" onClick={() => setImportModalOpen(true)}>
-                        <Upload size={13} strokeWidth={ICON_STROKE} />
-                        <span>Upload CV (PDF / DOCX / TXT)</span>
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setStudioMode("markdown")}
-                      >
-                        <Edit size={13} strokeWidth={ICON_STROKE} />
-                        <span>Write Master CV</span>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setSection("backup-sync")}
-                      >
-                        <RotateCcw size={13} strokeWidth={ICON_STROKE} />
-                        <span>Restore Backup</span>
-                      </Button>
-                    </div>
-                  </Card>
+                ) : !selectedActiveDraft ? (
+                  <div className="flex-1 min-h-0 overflow-auto">
+                    <EmptyCvStateCard
+                      title={
+                        career.experience.length > 0 || career.skills.length > 0
+                          ? "Your Master CV has not been created yet"
+                          : "No CVs in CV Studio yet"
+                      }
+                      description="Upload a PDF, DOCX, or TXT resume to create your Master CV while keeping the original file untouched read-only, or write it in Markdown."
+                      primaryLabel="Upload CV (PDF / DOCX / TXT)"
+                      onPrimary={() => openImportModal({ initialTarget: "update-master" })}
+                      secondaryLabel="Write Master CV"
+                      onSecondary={() => setStudioMode("markdown")}
+                      archivedCount={archivedDrafts.length}
+                      onRestoreArchived={() => setShowArchived(true)}
+                      tertiaryLabel={
+                        career.experience.length > 0 || career.skills.length > 0
+                          ? "Build from Career Memory"
+                          : "Restore Backup"
+                      }
+                      onTertiary={
+                        career.experience.length > 0 || career.skills.length > 0
+                          ? () => void handleBuildMasterFromMemory()
+                          : () => setSection("backup-sync")
+                      }
+                    />
+                  </div>
                 ) : (
                   <div className="flex-1 min-h-0 bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-[var(--radius-lg)] min-w-0 p-4 overflow-auto">
                     <CVRenderer
-                      cvDraft={currentTailoredDraft || masterDraft || undefined}
-                      masterProfile={currentTailoredDraft || masterDraft ? undefined : masterProfile || undefined}
-                      title={currentTailoredDraft?.name || "Master CV"}
+                      cvDraft={selectedActiveDraft}
+                      title={selectedActiveDraft.name}
                       printMode={false}
                     />
                   </div>
@@ -2521,6 +2718,10 @@ export function CareerWorkspace({
               onSelectCvVersionId={(id) => {
                 setExplicitPrepCvId(id || undefined);
                 if (id) handleSelectVersion(id);
+              }}
+              onOpenCvStudio={() => setSection("cv")}
+              onImportCv={() => {
+                openImportModal();
               }}
               onSaveCareer={saveCareer}
               onCareerUpdated={setCareer}
@@ -2591,8 +2792,13 @@ export function CareerWorkspace({
         saving={saving}
         resumeStagingId={resumeImport.stagingId}
         resumeMode={resumeImport.mode}
+        replaceTargetDraft={replaceTargetDraft}
+        initialTarget={importInitialTarget}
+        onCompleted={handleImportCompleted}
         onClose={() => {
           setImportModalOpen(false);
+          setReplaceTargetDraft(null);
+          setImportInitialTarget(undefined);
           setResumeImport({});
         }}
         onSaveCareer={saveCareer}
@@ -2730,7 +2936,9 @@ export function CareerWorkspace({
         title={`Delete "${deleteCvModal?.draft.name || "CV"}"?`}
         description={
           deleteCvModal?.impact.blockReason ||
-          "Deleting removes this CV from CV Studio. Original uploaded files and past interviews are never deleted."
+          (deleteCvModal?.impact.isMasterCv
+            ? "Removes Master CV from CV Studio. Existing tailored CVs, Career Memory facts, original uploaded files, and past interviews stay intact."
+            : "Deletes this tailored CV from CV Studio. Original uploaded files and past interviews stay intact.")
         }
         footer={
           <>
@@ -2742,6 +2950,22 @@ export function CareerWorkspace({
             >
               Cancel
             </Button>
+            {deleteCvModal && deleteCvModal.draft.status !== "archived" && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={saving}
+                disabled={!deleteCvModal.impact.canDeleteSafely}
+                onClick={() => {
+                  const targetDraft = deleteCvModal.draft;
+                  setDeleteCvModal(null);
+                  void handleArchiveDraft(targetDraft);
+                }}
+              >
+                <Archive size={13} strokeWidth={ICON_STROKE} />
+                <span>Archive instead</span>
+              </Button>
+            )}
             <Button
               variant="destructive"
               size="sm"
@@ -2806,7 +3030,7 @@ export function CareerWorkspace({
 
       {/* CV Version History & Snapshot Restore Dialog */}
       {(() => {
-        const activeDraft = currentTailoredDraft ?? masterDraft;
+        const activeDraft = selectedActiveDraft;
         const snapshots = activeDraft
           ? [...(activeDraft.changeHistory ?? [])].slice().reverse()
           : [];
