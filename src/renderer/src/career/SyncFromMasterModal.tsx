@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CareerProfileUnion, MasterCVDraft } from "@shared/career";
 import { isMasterProfile, updateResumeVersionWithHistory } from "@shared/career";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
@@ -50,6 +50,12 @@ export function SyncFromMasterModal({
 }: Props): JSX.Element | null {
   const [jdText, setJdText] = useState(draft?.jobDescription || career.jobAnalyses[0]?.rawText || "");
   const [proposedMd, setProposedMd] = useState<string>("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setJdText(draft?.jobDescription || career.jobAnalyses[0]?.rawText || "");
+    setProposedMd("");
+  }, [isOpen, draft?.id, draft?.jobDescription, career.jobAnalyses]);
 
   if (!isOpen || !draft || !isMasterProfile(career)) return null;
 

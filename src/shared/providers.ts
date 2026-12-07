@@ -592,3 +592,86 @@ export function filterOpenAiTextModels(rawModels: unknown[]): ModelInfo[] {
 
   return out;
 }
+
+const METADATA_BLOCKED_HOSTS = new Set([
+  "169.254.169.254",
+  "metadata.google.internal",
+  "metadata",
+  "fd00:ec2::254",
+]);
+
+/** Returns true when a hostname refers strictly to the local loopback interface. */
+export function isLoopbackHostname(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    clean === "localhost" ||
+    clean === "127.0.0.1" ||
+    clean === "::1" ||
+    clean === "0:0:0:0:0:0:0:1" ||
+    clean === "::ffff:127.0.0.1" ||
+    clean === "::ffff:7f00:1" ||
+    clean.endsWith(".localhost")
+  );
+}
+
+/**
+ * Validates user-supplied provider base URLs (`ollamaBaseUrl`, `openaiCompatibleBaseUrl`)
+ * and classifies whether the destination points strictly to loopback vs an external network host.
+ */
+export function validateProviderBaseUrl(
+  rawUrl: string,
+): { ok: true; normalized: string; isLocal: boolean } | { ok: false; error: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Enter a valid HTTP or HTTPS server URL." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Server URL is not a valid HTTP or HTTPS address." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "Only http:// and https:// URLs are supported for AI endpoints." };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    METADATA_BLOCKED_HOSTS.has(host) ||
+    host.startsWith("169.254.") ||
+    host.startsWith("::ffff:169.254.") ||
+    host.startsWith("::ffff:a9fe:") ||
+    host.startsWith("fe80:")
+  ) {
+    return { ok: false, error: "That endpoint address is not permitted." };
+  }
+  return {
+    ok: true,
+    normalized: trimmed.replace(/\/+$/, ""),
+    isLocal: isLoopbackHostname(host),
+  };
+}
+
+/**
+ * Determines whether sending requests to the active provider leaves the local machine.
+ * Remote Ollama endpoints are treated as external destinations, whereas loopback
+ * Ollama and loopback OpenAI-compatible servers stay local.
+ */
+export function isExternalProviderDestination(
+  provider: LlmProviderId,
+  endpoints?: { ollamaBaseUrl?: string; openaiCompatibleBaseUrl?: string },
+): boolean {
+  if (provider === "ollama") {
+    const raw = endpoints?.ollamaBaseUrl?.trim() ?? "";
+    if (!raw) return false;
+    const checked = validateProviderBaseUrl(raw);
+    return checked.ok ? !checked.isLocal : true;
+  }
+  if (provider === "openai-compatible") {
+    const raw = endpoints?.openaiCompatibleBaseUrl?.trim() ?? "";
+    if (!raw) return true;
+    const checked = validateProviderBaseUrl(raw);
+    return checked.ok ? !checked.isLocal : true;
+  }
+  return true;
+}

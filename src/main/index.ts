@@ -14,6 +14,7 @@ import {
   flushOverlayBoundsPersistence,
   getControlWindow,
   handleSecondInstance,
+  markAppQuitting,
   reapplyAllProtection,
   setShortcutStatuses,
   toggleClickThrough,
@@ -239,6 +240,10 @@ if (!gotLock) {
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
+  });
+
+  app.on("before-quit", () => {
+    markAppQuitting();
   });
 
   app.on("will-quit", () => {

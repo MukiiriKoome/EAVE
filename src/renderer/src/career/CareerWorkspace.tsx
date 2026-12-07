@@ -21,6 +21,7 @@ import {
   type CvDeletionImpactReport,
 } from "@shared/careerLifecycle";
 import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "@shared/cvMarkdown";
+import { exportResumeToAtsHtml, exportResumeToMarkdown } from "@shared/careerLocalAnalysis";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import { useStore } from "../store";
@@ -1014,7 +1015,10 @@ export function CareerWorkspace({
         `Removed "${doc.fileName}"`,
       );
       if (!ok) return;
-      if (doc.storedFileId) {
+      if (
+        doc.storedFileId &&
+        !nextDocs.some((d) => d.storedFileId === doc.storedFileId)
+      ) {
         try {
           await window.keet.documents.deleteOriginal(doc.storedFileId);
         } catch {
@@ -1087,6 +1091,16 @@ export function CareerWorkspace({
     });
     const ok = await saveCareer(next, `Deleted "${draft.name}"`);
     if (!ok) return;
+    const st = useStore.getState();
+    if (st.sessionContext.sourceCvVersionId === draft.id) {
+      st.setSessionContext({
+        sourceCvVersionId: "",
+        sourceCvName: "",
+      });
+    }
+    if (st.pendingContinueLiveSession?.selectedCvVersionId === draft.id) {
+      st.setPendingContinueLiveSession(null);
+    }
     if (selectedTarget.kind === "tailored" && selectedTarget.versionId === draft.id) {
       setSelectedVersionId("master");
     }
@@ -1260,10 +1274,8 @@ export function CareerWorkspace({
       const baseName = docName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
       let payloadContent = content;
       if (format === "pdf" || format === "html") {
-        const { exportResumeToAtsHtml } = await import("@shared/careerLocalAnalysis");
         payloadContent = exportResumeToAtsHtml(docName, content);
       } else {
-        const { exportResumeToMarkdown } = await import("@shared/careerLocalAnalysis");
         payloadContent = exportResumeToMarkdown(content);
       }
 
@@ -1288,18 +1300,12 @@ export function CareerWorkspace({
       return;
     }
     const docName = currentTailoredDraft?.name || masterDraft?.name || "Master CV";
-    const { exportResumeToAtsHtml } = await import("@shared/careerLocalAnalysis");
     const htmlContent = exportResumeToAtsHtml(docName, content);
 
-    const printWindow = window.open("", "_blank", "width=800,height=1000");
-    if (!printWindow) {
-      feedback.toast("Please allow popups to print", { tone: "warning" });
-      return;
+    const res = await window.keet.career.printCv(htmlContent);
+    if (!res.ok && res.error) {
+      feedback.toast(res.error, { tone: "error" });
     }
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.onload = () => printWindow.print();
   }, [activeCvMarkdown, currentTailoredDraft, masterDraft]);
 
   const handleUseInLiveInterview = useCallback(() => {

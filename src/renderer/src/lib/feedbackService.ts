@@ -4,10 +4,15 @@ import type { FeedbackActionKind, FeedbackTone, FormattedFeedback } from "@share
 export interface ToastItem {
   id: string;
   dedupeKey: string;
+  title?: string;
   message: string;
   tone: FeedbackTone;
   durationMs: number;
   createdAt: number;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 export interface BannerItem {
@@ -25,9 +30,14 @@ export interface BannerItem {
 
 export interface ToastOptions {
   tone?: FeedbackTone;
+  title?: string;
   durationMs?: number;
   /** Deduplication key. Defaults to `${tone}:${message}` so identical rapid events never stack. */
   dedupeKey?: string;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 export interface BannerInput {
@@ -88,10 +98,12 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
       clearToastTimer(existing.id);
       const updated: ToastItem = {
         ...existing,
+        title: opts.title,
         message,
         tone,
         durationMs,
         createdAt: Date.now(),
+        action: opts.action,
       };
       set({
         toasts: current.map((t) => (t.id === existing.id ? updated : t)),
@@ -109,10 +121,12 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
     const item: ToastItem = {
       id,
       dedupeKey,
+      title: opts.title,
       message,
       tone,
       durationMs,
       createdAt: Date.now(),
+      action: opts.action,
     };
 
     const next = [...current, item];

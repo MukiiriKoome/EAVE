@@ -9,6 +9,7 @@ import type {
   LlmErrorCategory,
   LlmRequest,
   LlmRequestAction,
+  PersistedConversationSnapshot,
   RollingConversationSummary,
   RollingSummaryRequest,
   RollingSummaryResult,
@@ -49,6 +50,60 @@ import { terminateLocalWhisper, warmupLocalWhisper } from "./localWhisperClient"
 export interface AudioEngineLike {
   start: () => Promise<void>;
   stop: () => void;
+  updateTuning?: (patch: { vadThreshold?: number; silenceMs?: number }) => void;
+}
+
+/**
+ * Detects cross-speaker acoustic speaker bleed where the microphone picks up the
+ * other speaker's call audio within 2.5s with high lexical overlap (>=80%).
+ */
+export function isLikelyCrossSpeakerEcho(
+  prev: { speaker: Speaker; text: string; ts: number } | null,
+  nextSpeaker: Speaker,
+  nextText: string,
+  now: number,
+): boolean {
+  if (!prev || prev.speaker === nextSpeaker) return false;
+  if (now < prev.ts || now - prev.ts > 2500) return false;
+
+  const tokenize = (raw: string): string[] =>
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+
+  const prevTokens = tokenize(prev.text);
+  const nextTokens = tokenize(nextText);
+  if (prevTokens.length === 0 || nextTokens.length === 0) return false;
+
+  const normPrev = prevTokens.join(" ");
+  const normNext = nextTokens.join(" ");
+  if (
+    normPrev.length >= 12 &&
+    normNext.length >= 12 &&
+    (normPrev.includes(normNext) || normNext.includes(normPrev))
+  ) {
+    return true;
+  }
+
+  const minLen = Math.min(prevTokens.length, nextTokens.length);
+  if (minLen < 3) return false;
+
+  const counts = new Map<string, number>();
+  for (const tok of prevTokens) {
+    counts.set(tok, (counts.get(tok) ?? 0) + 1);
+  }
+  let matched = 0;
+  for (const tok of nextTokens) {
+    const remaining = counts.get(tok) ?? 0;
+    if (remaining > 0) {
+      counts.set(tok, remaining - 1);
+      matched += 1;
+    }
+  }
+  return matched / minLen >= 0.8;
 }
 
 export interface PipelineDeps {
@@ -84,6 +139,7 @@ export interface PipelineCallbacks {
   onTranscript: (e: TranscriptEntry) => void;
   onLevel?: (speaker: Speaker, level: number) => void;
   onChannelStatus?: (status: AudioChannelStatus) => void;
+  onAllSourcesDisconnected?: () => void;
   onTranscribing?: (active: boolean) => void;
   onStatus: (s: string) => void;
   onError: (message: string, meta?: { errorCategory?: LlmErrorCategory }) => void;
@@ -173,6 +229,9 @@ export class Pipeline {
   private audioStartSeq = 0;
   private answerSeq = 0;
   private activeTranscriptions = 0;
+  private utteranceSeqCounter = 0;
+  private nextEmitSeq = 0;
+  private pendingUtterances = new Map<number, { speaker: Speaker; text: string } | null>();
   private lastUtterance: { speaker: Speaker; text: string; ts: number } | null = null;
   private history: ConversationTurn[] = [];
   private openingGoalTurn: ConversationTurn | null = null;
@@ -353,6 +412,9 @@ export class Pipeline {
     }
     this.transcriptionControllers = [];
     this.activeTranscriptions = 0;
+    this.utteranceSeqCounter = 0;
+    this.nextEmitSeq = 0;
+    this.pendingUtterances.clear();
     this.cb.onTranscribing?.(false);
 
     if (this.engine) {
@@ -408,6 +470,12 @@ export class Pipeline {
       onChannelStatus: (status) => {
         if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
           this.cb.onChannelStatus?.(status);
+        }
+      },
+      onAllSourcesDisconnected: () => {
+        if (this.sessionGeneration === myGeneration && this.audioStartSeq === myAudioSeq) {
+          this.pauseListening();
+          this.cb.onAllSourcesDisconnected?.();
         }
       },
     });
@@ -678,6 +746,11 @@ export class Pipeline {
     this.pauseListening();
   }
 
+  /** Applies live capture sensitivity/pause tuning without restarting audio hardware. */
+  updateCaptureTuning(patch: { vadThreshold?: number; silenceMs?: number }): void {
+    this.engine?.updateTuning?.(patch);
+  }
+
   private async handleUtterance(
     speaker: Speaker,
     samples: Float32Array,
@@ -693,6 +766,7 @@ export class Pipeline {
     }
 
     const audioSeqAtStart = this.audioStartSeq;
+    const seq = this.utteranceSeqCounter++;
     const controller = new AbortController();
     this.transcriptionControllers.push(controller);
     this.activeTranscriptions += 1;
@@ -701,10 +775,12 @@ export class Pipeline {
     let text = "";
     let onAbort: (() => void) | null = null;
     try {
+      const ctx = this.cb.getSessionContext?.();
       const raw = await Promise.race([
         this.transcribeFn(this.cb.getSettings(), speaker, samples, controller.signal, {
           requestId: this.createId(),
           sessionGeneration: generationAtStart,
+          userConfirmedExternalSend: Boolean(ctx?.liveInterviewContext?.externalAiConsented),
         }),
         new Promise<never>((_, reject) => {
           onAbort = (): void => reject(new DOMException("Aborted", "AbortError"));
@@ -719,6 +795,10 @@ export class Pipeline {
         const fb = formatSttError(provider, err);
         this.cb.onFeedback?.(fb);
         this.cb.onError(fb.message);
+      }
+      if (this.isGenerationActive(generationAtStart) && audioSeqAtStart === this.audioStartSeq) {
+        this.pendingUtterances.set(seq, null);
+        this.drainPendingUtterances();
       }
       return;
     } finally {
@@ -740,13 +820,28 @@ export class Pipeline {
     // Strict stale-result rejection after async transcription resolves
     if (
       !this.isGenerationActive(generationAtStart) ||
-      audioSeqAtStart !== this.audioStartSeq ||
-      !text
+      audioSeqAtStart !== this.audioStartSeq
     ) {
       if (text) this.diagnostics.rejectedStaleResults += 1;
       return;
     }
 
+    this.pendingUtterances.set(seq, text ? { speaker, text } : null);
+    this.drainPendingUtterances();
+  }
+
+  private drainPendingUtterances(): void {
+    while (this.pendingUtterances.has(this.nextEmitSeq)) {
+      const item = this.pendingUtterances.get(this.nextEmitSeq);
+      this.pendingUtterances.delete(this.nextEmitSeq);
+      this.nextEmitSeq += 1;
+      if (item) {
+        this.commitTranscribedUtterance(item.speaker, item.text);
+      }
+    }
+  }
+
+  private commitTranscribedUtterance(speaker: Speaker, text: string): void {
     // Prevent repeated or overlapping partial segments from the same speaker within 6 seconds.
     const now = Date.now();
     const normNew = normalizeUtteranceForDedup(text);
@@ -764,6 +859,9 @@ export class Pipeline {
           normPrev.length >= 16 &&
           normNew.startsWith(normPrev)))
     ) {
+      return;
+    }
+    if (isLikelyCrossSpeakerEcho(this.lastUtterance, speaker, text, now)) {
       return;
     }
     this.lastUtterance = { speaker, text, ts: now };
@@ -988,6 +1086,12 @@ export class Pipeline {
     const myJobVersion = ++this.summaryJobVersion;
     const nextSummaryVersion = (this.rollingSummary?.summaryVersion ?? 0) + 1;
 
+    const ctx = this.cb.getSessionContext?.();
+    const hasProtectedContext = Boolean(
+      ctx?.liveInterviewContext?.locked ||
+        ctx?.sourceCvVersionId?.trim() ||
+        settings.context.persona === "interview",
+    );
     const req: RollingSummaryRequest = {
       requestId: this.createId(),
       sessionId: mySessionId,
@@ -998,6 +1102,8 @@ export class Pipeline {
       turnsToSummarize: selection.batch.map((t) => ({ ...t })),
       fromTurnSeq: selection.fromTurnSeq,
       toTurnSeq: selection.toTurnSeq,
+      hasProtectedContext,
+      userConfirmedExternalSend: Boolean(ctx?.liveInterviewContext?.externalAiConsented),
     };
 
     this.summaryInFlight = true;
@@ -1284,6 +1390,79 @@ export class Pipeline {
       "info",
       "answer:no-question",
     );
+  }
+
+  /** Restores an ordinary non-interview conversation snapshot cleanly without opening audio hardware. */
+  hydrateSavedConversation(snapshot: PersistedConversationSnapshot): boolean {
+    if (this.sessionState !== "idle") {
+      return false;
+    }
+    if (
+      snapshot.transcript.length === 0 &&
+      snapshot.previousAnswers.length === 0 &&
+      !snapshot.answer.trim()
+    ) {
+      return false;
+    }
+
+    this.teardownAudioResources();
+    this.cancelAnswer?.();
+    this.cancelAnswer = null;
+    this.clearSessionConversationBuffers(true);
+
+    this.sessionGeneration += 1;
+    this.activeSessionId = this.createId();
+    this.audioActive = false;
+
+    const restoredTurns: ConversationTurn[] = [];
+    let seq = 0;
+    for (const entry of snapshot.transcript.slice(-50)) {
+      seq += 1;
+      const turn: ConversationTurn = {
+        seq,
+        role: entry.speaker === "you" ? "user" : "other",
+        speaker: entry.speaker,
+        source: entry.source ?? "live",
+        text: entry.text,
+      };
+      if (!this.openingGoalTurn && isSubstantiveOpeningTurn(turn)) {
+        this.openingGoalTurn = { ...turn };
+      }
+      restoredTurns.push(turn);
+    }
+
+    const latestAnswer =
+      snapshot.answer.trim() ||
+      snapshot.previousAnswers[snapshot.previousAnswers.length - 1]?.text.trim() ||
+      "";
+    const latestQuestion =
+      snapshot.lastQuestion.trim() ||
+      snapshot.previousAnswers[snapshot.previousAnswers.length - 1]?.question.trim() ||
+      "";
+    if (latestAnswer) {
+      seq += 1;
+      restoredTurns.push({
+        seq,
+        role: "assistant",
+        text: latestAnswer,
+      });
+      this.lastCompletedAnswer = {
+        question: latestQuestion,
+        text: latestAnswer,
+        sessionId: this.activeSessionId,
+      };
+    }
+
+    this.turnSeqCounter = seq;
+    this.history = restoredTurns.slice(-MAX_PIPELINE_HISTORY);
+    this.diagnostics = {
+      ...this.diagnostics,
+      startedAt: snapshot.updatedAt || Date.now(),
+      endedAt: null,
+    };
+    this.transitionState("starting", "start-manual");
+    this.transitionState("active", "start-manual");
+    return true;
   }
 
   /** Ends and isolates any active/pending session while preserving persistent app settings. */

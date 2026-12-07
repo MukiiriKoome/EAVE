@@ -341,13 +341,26 @@ export function normalizeInterviewConfigs(raw: unknown, now = Date.now()): Inter
   return out;
 }
 
-export function validateInterviewConfigReady(cfg: InterviewConfig): {
+export function validateInterviewConfigReady(
+  cfg: InterviewConfig,
+  career?: CareerProfileUnion,
+): {
   valid: boolean;
   missingFields: string[];
 } {
   const missing: string[] = [];
-  if (!cfg.selectedCvVersionId.trim()) {
+  const selectedId = cfg.selectedCvVersionId.trim();
+  if (!selectedId) {
     missing.push("Select a CV version (the previously linked CV was deleted)");
+  } else if (career && selectedId !== "master") {
+    const drafts = isMasterCareer(career) ? career.cvDrafts : career.resumeVersions;
+    const activeDrafts = drafts.filter((d) => d.status !== "archived");
+    const exactDraft = drafts.find((d) => d.id === selectedId);
+    if (exactDraft && exactDraft.status === "archived") {
+      missing.push("Selected CV version is archived — choose an active CV");
+    } else if (activeDrafts.length === 0) {
+      missing.push("No active CV version is available — restore or create a CV first");
+    }
   }
   if (!cfg.jobDescription.trim()) {
     missing.push("Full job description");
@@ -389,14 +402,20 @@ export function buildInterviewBackgroundSnapshot(
 } {
   const drafts = isMasterCareer(career) ? career.cvDrafts : career.resumeVersions;
   const activeDrafts = drafts.filter((d) => d.status !== "archived");
-  const matchedCv =
-    selectedCvVersionId === "master"
+  const exactDraft =
+    selectedCvVersionId && selectedCvVersionId !== "master"
+      ? drafts.find((d) => d.id === selectedCvVersionId)
+      : undefined;
+  const isArchivedExplicit = Boolean(exactDraft && exactDraft.status === "archived");
+  const matchedCv = isArchivedExplicit
+    ? undefined
+    : selectedCvVersionId === "master"
       ? activeDrafts.find((d) => d.kind === "master")
       : activeDrafts.find((d) => d.id === selectedCvVersionId) ??
         activeDrafts.find((d) => d.kind === "master");
 
   const resolvedCvId = matchedCv?.id ?? (selectedCvVersionId || "master");
-  const resolvedCvName = matchedCv?.name || "Master CV";
+  const resolvedCvName = matchedCv?.name ?? (isArchivedExplicit ? "Unavailable CV" : "Master CV");
   const resolvedCvKind: ResumeVersionKind = matchedCv?.kind ?? "master";
   const resolvedCvUpdatedAt = matchedCv?.updatedAt ?? career.updatedAt;
 

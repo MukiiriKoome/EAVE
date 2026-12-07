@@ -147,10 +147,13 @@ function pruneStagedOriginals(now = Date.now()): void {
   if (!dir) return;
   try {
     const entries: { id: string; createdAt: number }[] = [];
-    for (const file of readdirSync(dir)) {
+    const seenJsonIds = new Set<string>();
+    const allFiles = readdirSync(dir);
+    for (const file of allFiles) {
       if (!file.endsWith(".json")) continue;
       const id = file.slice(0, -".json".length);
       if (!isValidStagingId(id)) continue;
+      seenJsonIds.add(id);
       try {
         const raw = JSON.parse(readFileSync(join(dir, file), "utf-8")) as { createdAt?: unknown };
         const createdAt = typeof raw.createdAt === "number" ? raw.createdAt : 0;
@@ -162,6 +165,19 @@ function pruneStagedOriginals(now = Date.now()): void {
         }
       } catch {
         unlinkStagingFiles(dir, id);
+      }
+    }
+    for (const file of allFiles) {
+      if (!file.endsWith(".bin")) continue;
+      const id = file.slice(0, -".bin".length);
+      if (!isValidStagingId(id) || seenJsonIds.has(id)) continue;
+      try {
+        const st = statSync(join(dir, file));
+        if (now - st.mtimeMs > STAGED_TTL_MS) {
+          unlinkStagingFiles(dir, id);
+        }
+      } catch {
+        // Ignore stat failures during best-effort staging cleanup.
       }
     }
     if (entries.length > MAX_STAGED_ORIGINALS) {
@@ -362,8 +378,30 @@ export function commitOriginalDocument(input: {
 
   const dir = getOriginalsDir();
   const destPath = join(dir, storedFileId);
-  if (!existsSync(destPath)) {
-    writeFileDurable(destPath, buf, { exclusive: true });
+  let shouldWrite = true;
+  if (existsSync(destPath)) {
+    try {
+      const existingHash = createHash("sha256").update(readFileSync(destPath)).digest("hex");
+      if (existingHash === sha256) {
+        shouldWrite = false;
+      }
+    } catch {
+      // Existing binary could not be read; replace atomically.
+    }
+  }
+  if (shouldWrite) {
+    const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      writeFileDurable(tmpPath, buf, { exclusive: true });
+      renameSync(tmpPath, destPath);
+    } catch (err) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // Best-effort temp cleanup.
+      }
+      throw err;
+    }
   }
 
   if (input.stagingId) {

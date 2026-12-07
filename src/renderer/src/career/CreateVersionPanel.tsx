@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Briefcase,
   Code2,
@@ -69,6 +69,15 @@ export function CreateVersionPanel({
   const [targetCompany, setTargetCompany] = useState("");
   const [targetCountry, setTargetCountry] = useState(career.identity.targetCountry || "");
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTab("tailored");
+    setJdText("");
+    setTargetCompany("");
+    setTargetRole(career.targetRoles[0] || career.identity.headline || "");
+    setTargetCountry(career.identity.targetCountry || "");
+  }, [isOpen, career.targetRoles, career.identity.headline, career.identity.targetCountry]);
 
   if (!isOpen) return null;
 

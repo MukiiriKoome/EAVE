@@ -1,15 +1,18 @@
 // tools/ui-audit.mjs
 // Text-only UI audit for Eave. No screenshots, no eyes needed.
-// Usage:  node tools/ui-audit.mjs <label>        e.g. before | after
-// Env:    EAVE_ARGS="."                  args passed to electron (default ".")
-//         EAVE_SETTINGS_SELECTOR="..."   css selector of the button that opens Settings
-// Needs:  npm i -D playwright   (and electron installed in the project)
+// Usage:  node tools/ui-audit.mjs <label> [--cdp]
+// Env:    EAVE_SETTINGS_SELECTOR="..."   css selector of the button that opens Settings
+//         EAVE_CDP_URL="http://localhost:9222"
 
-import { chromium } from 'playwright';
+import { _electron as electron, chromium } from 'playwright';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-const label = process.argv[2] || 'run';
+const rawArgs = process.argv.slice(2);
+const useCdp = rawArgs.includes('--cdp');
+const label = rawArgs.find((a) => !a.startsWith('--')) || 'run';
 const outDir = path.resolve('docs/ui-audit');
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -19,18 +22,18 @@ const SETTINGS_STEP = process.env.EAVE_SETTINGS_SELECTOR
   ? { selector: process.env.EAVE_SETTINGS_SELECTOR }
   : { role: /settings|preferences|customi[sz]e/i };
 
-const careerPages = ['Overview', 'My Career Profile', 'Resume Studio', 'Job Match', 'Applications & Versions', 'Interview Prep', 'Career Memory'];
-const settingsPages = ['General', 'Appearance', 'AI providers', 'Conversation modes', 'Audio', 'Speech recognition', 'Profile', 'Session context', 'Saved context', 'Assistant behaviour', 'Privacy', 'Keyboard shortcuts'];
+const careerPages = ['CV Studio', 'Interview prep', 'Career memory', 'Backup & sync'];
+const settingsPages = ['General', 'Appearance', 'AI providers', 'Conversation modes', 'Audio', 'Speech recognition', 'Profile', 'Session context', 'Saved context', 'Assistant behaviour', 'Privacy', 'Keyboard shortcuts', 'How Eave works'];
 
 // Edit selectors here if navigation fails. "open" screens test menus and popovers.
 const SCREENS = [
   { name: 'session', steps: [] },
-  { name: 'mode-menu', steps: [], open: { text: 'Interview' } },
-  { name: 'setup-popover', steps: [], open: { text: /^Setup|^Ready/ } },
-  ...careerPages.map((p) => ({ name: `career-${slug(p)}`, steps: [{ text: 'Career' }, { text: p }] })),
-  ...settingsPages.map((p) => ({ name: `settings-${slug(p)}`, steps: [SETTINGS_STEP, { text: p }] })),
+  { name: 'mode-menu', steps: [], open: { selector: 'button[aria-label^="Conversation mode"]' } },
+  { name: 'setup-popover', steps: [], open: { selector: 'button:has-text("AI not configured"), button:has-text("Ready"), button:has-text("Setup")' } },
+  ...careerPages.map((p) => ({ name: `career-${slug(p)}`, steps: [{ selector: '[role="tab"]:has-text("Career")' }, { text: p }] })),
+  ...settingsPages.map((p) => ({ name: `settings-${slug(p)}`, steps: [SETTINGS_STEP, { selector: `aside button:has-text("${p}"), nav button:has-text("${p}")` }] })),
 ];
-const SIZES = [[1280, 800], [900, 600]]; // the small size only runs the menu screens
+const SIZES = [[1280, 800], [800, 600]]; // checks both full desktop and compact 800x600 viewport
 
 async function runStep(page, step) {
   let loc;
@@ -44,7 +47,7 @@ async function runStep(page, step) {
 async function reset(page) {
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press('Escape').catch(() => {});
-    const back = page.getByText('Session', { exact: true }).first();
+    const back = page.locator('[role="tab"]:has-text("Live"), button:has-text("Live")').first();
     if (await back.isVisible().catch(() => false)) {
       await back.click({ timeout: 1500 }).catch(() => {});
       await page.waitForTimeout(150);
@@ -206,7 +209,7 @@ const measure = () => {
   for (const e of textEls) {
     const cs = getComputedStyle(e); const size = px(cs.fontSize); const wt = Number(cs.fontWeight) || 400;
     sizes[Math.round(size)] = (sizes[Math.round(size)] || 0) + 1; weights.add(wt);
-    if (['hidden', 'clip'].includes(cs.overflowX) && cs.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1 && !e.matches('input,textarea,select')) add('text-clipped', e, `content ${e.scrollWidth}px in ${e.clientWidth}px box`);
+    if (['hidden', 'clip'].includes(cs.overflowX) && cs.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1 && !e.matches('input,textarea,select,.sr-only,.visually-hidden')) add('text-clipped', e, `content ${e.scrollWidth}px in ${e.clientWidth}px box`);
     if (cs.textTransform === 'uppercase' && px(cs.letterSpacing) > 0.3) add('tracked-uppercase', e, 'uppercase with letter-spacing');
     const isHeading = /^H[1-6]$/.test(e.tagName) || e.getAttribute('role') === 'heading';
     if (size > 16 && !isHeading && e.matches('p,span,div,li,label,button,a')) add('body-text-large', e, `${size}px (target body 14, max 15)`);
@@ -260,51 +263,103 @@ const measure = () => {
   return { violations: V, metrics };
 };
 
-// Connect to running Electron instance via CDP
-const browser = await chromium.connectOverCDP('http://localhost:9222');
-const context = browser.contexts()[0] || await browser.newContext();
-const page = context.pages()[0] || await context.newPage();
+// Launch standalone Electron with isolated temp userData dir (never touches ~/.config/keet), or attach via --cdp
+let browser = null;
+let electronApp = null;
+let tempUserDataDir = null;
+let page = null;
+
+if (useCdp) {
+  browser = await chromium.connectOverCDP(process.env.EAVE_CDP_URL || 'http://localhost:9222');
+  const context = browser.contexts()[0] || await browser.newContext();
+  page = context.pages()[0] || await context.newPage();
+} else {
+  tempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keet-ui-audit-'));
+  fs.writeFileSync(
+    path.join(tempUserDataDir, 'settings.json'),
+    JSON.stringify({ onboarding: { completed: true, skipped: false } }, null, 2),
+    { mode: 0o600 },
+  );
+  electronApp = await electron.launch({
+    args: [path.resolve('out/main/index.js'), `--user-data-dir=${tempUserDataDir}`, '--no-sandbox'],
+    env: { ...process.env, NODE_ENV: 'production', ELECTRON_ENABLE_LOGGING: '0' },
+  });
+  await electronApp.firstWindow();
+  for (let i = 0; i < 40; i++) {
+    const found = electronApp.windows().find((p) => p.url().includes('control.html'));
+    if (found) {
+      page = found;
+      break;
+    }
+    await delay(200);
+  }
+  if (!page) {
+    throw new Error('Timed out waiting for control.html window');
+  }
+}
+
+const runtimeErrors = [];
+page.on('pageerror', (err) => runtimeErrors.push({ screen: 'runtime', rule: 'pageerror', el: 'window', detail: String(err.message || err) }));
+page.on('console', (msg) => {
+  if (msg.type() === 'error') {
+    runtimeErrors.push({ screen: 'runtime', rule: 'console-error', el: 'console', detail: msg.text().slice(0, 200) });
+  }
+});
+
 await page.waitForLoadState('domcontentloaded');
 await page.waitForTimeout(800);
 
 const report = [];
-for (const [w, h] of SIZES) {
-  // Note: Can't resize Electron windows via CDP easily, skip for now
-  await page.waitForTimeout(400);
-  for (const s of SCREENS) {
-    if (h < 700 && !s.open) continue;
-    const name = `${s.name}@${w}x${h}`;
-    await reset(page);
-    try { for (const st of s.steps) await runStep(page, st); }
-    catch (e) { report.push({ screen: name, skipped: true, reason: String(e.message).split('\n')[0] }); continue; }
-    let extra = [];
-    if (s.open) {
-      const before = await headerRects(page);
-      try { await runStep(page, s.open); }
-      catch (e) { report.push({ screen: name, skipped: true, reason: String(e.message).split('\n')[0] }); continue; }
-      const after = await headerRects(page);
-      extra = compareShift(before, after).concat(await menuBounds(page));
+try {
+  for (const [w, h] of SIZES) {
+    if (electronApp) {
+      await electronApp.evaluate(({ BrowserWindow }, { width, height }) => {
+        const win = BrowserWindow.getAllWindows().find((bw) => !bw.isDestroyed() && !bw.isAlwaysOnTop()) || BrowserWindow.getAllWindows()[0];
+        if (win && !win.isDestroyed()) win.setSize(width, height);
+      }, { width: w, height: h });
+    } else {
+      await page.setViewportSize({ width: w, height: h }).catch(() => {});
     }
-    const res = await page.evaluate(measure);
-    report.push({ screen: name, violations: [...extra, ...res.violations], metrics: res.metrics });
+    await page.waitForTimeout(350);
+    for (const s of SCREENS) {
+      if (h < 700 && !s.open && s.name !== 'session' && s.name !== 'settings-privacy' && s.name !== 'career-cv-studio') continue;
+      const name = `${s.name}@${w}x${h}`;
+      await reset(page);
+      try { for (const st of s.steps) await runStep(page, st); }
+      catch (e) { report.push({ screen: name, skipped: true, reason: String(e.message).split('\n')[0] }); continue; }
+      let extra = [];
+      if (s.open) {
+        const before = await headerRects(page);
+        try { await runStep(page, s.open); }
+        catch (e) { report.push({ screen: name, skipped: true, reason: String(e.message).split('\n')[0] }); continue; }
+        const after = await headerRects(page);
+        extra = compareShift(before, after).concat(await menuBounds(page));
+      }
+      const res = await page.evaluate(measure);
+      report.push({ screen: name, violations: [...extra, ...res.violations], metrics: res.metrics });
+    }
   }
+  await reset(page);
+} finally {
+  if (electronApp) await electronApp.close().catch(() => {});
+  if (browser) await browser.close().catch(() => {});
+  if (tempUserDataDir) fs.rmSync(tempUserDataDir, { recursive: true, force: true });
 }
-await reset(page);
-await browser.close();
 
 // Cross-screen: content title left edge must match inside each group
-const globalV = [];
+const globalV = [...runtimeErrors];
 for (const group of ['career-', 'settings-']) {
   const lefts = new Set(report.filter((r) => !r.skipped && r.screen.startsWith(group) && r.screen.endsWith('1280x800') && r.metrics.titleLeft != null).map((r) => r.metrics.titleLeft));
   if (lefts.size > 1) globalV.push({ rule: 'inconsistent-content-edge', el: `${group}* pages`, detail: `title left edges differ: ${[...lefts].join(', ')} px (must be identical)` });
 }
 
 const totals = {};
+const skippedCount = report.filter((r) => r.skipped).length;
 for (const r of report) if (!r.skipped) for (const v of r.violations) totals[v.rule] = (totals[v.rule] || 0) + 1;
 for (const v of globalV) totals[v.rule] = (totals[v.rule] || 0) + 1;
 const total = Object.values(totals).reduce((a, b) => a + b, 0);
 
-let md = `# UI audit: ${label}\n\nTotal violations: ${total}\n\n## Totals by rule\n`;
+let md = `# UI audit: ${label}\n\nTotal violations: ${total}\nSkipped screens: ${skippedCount}\n\n## Totals by rule\n`;
 md += Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([k, v]) => `- ${k}: ${v}`).join('\n') || '- none';
 md += '\n\n## Global\n' + (globalV.map((v) => `- [${v.rule}] ${v.el}: ${v.detail}`).join('\n') || '- none') + '\n';
 for (const r of report) {
@@ -314,7 +369,7 @@ for (const r of report) {
   md += r.violations.length ? r.violations.slice(0, 60).map((v) => `- [${v.rule}] ${v.el}: ${v.detail}`).join('\n') + '\n' : 'No violations.\n';
 }
 fs.writeFileSync(path.join(outDir, `report-${label}.md`), md);
-fs.writeFileSync(path.join(outDir, `report-${label}.json`), JSON.stringify({ totals, global: globalV, report }, null, 2));
-console.log(`UI audit "${label}": ${total} violations. See docs/ui-audit/report-${label}.md`);
+fs.writeFileSync(path.join(outDir, `report-${label}.json`), JSON.stringify({ totals, skippedCount, global: globalV, report }, null, 2));
+console.log(`UI audit "${label}": ${total} violations, ${skippedCount} skipped. See docs/ui-audit/report-${label}.md`);
 for (const [k, v] of Object.entries(totals).sort((a, b) => b[1] - a[1])) console.log(`  ${k}: ${v}`);
-process.exitCode = total ? 1 : 0;
+process.exitCode = total || skippedCount ? 1 : 0;

@@ -617,8 +617,8 @@ export function mergeParsedCvIntoMasterProfile(
   const nextIdentity: MasterIdentity = {
     ...profile.identity,
     fullName: parsed.identity.fullName || profile.identity.fullName,
-    headline: parsed.identity.headline || profile.identity.headline,
-    location: parsed.identity.location || profile.identity.location,
+    headline: parsed.identity.fullName ? parsed.identity.headline : parsed.identity.headline || profile.identity.headline,
+    location: parsed.identity.fullName ? parsed.identity.location : parsed.identity.location || profile.identity.location,
     links: nextLinks,
   };
 
@@ -706,10 +706,10 @@ export function mergeParsedCvIntoMasterProfile(
           ...existing,
           role: pe.role || existing.role,
           company: pe.company || existing.company,
-          startDate: pe.startDate || existing.startDate,
-          endDate: pe.current ? "" : pe.endDate || existing.endDate,
+          startDate: pe.startDate,
+          endDate: pe.current ? "" : pe.endDate,
           current: pe.current,
-          summary: pe.summary || existing.summary,
+          summary: pe.summary,
           bullets: [...mappedBullets, ...preservedAiBullets],
           provenance: { ...existing.provenance, updatedAt: now },
         };
@@ -762,7 +762,7 @@ export function mergeParsedCvIntoMasterProfile(
           ...prev,
           category: ps.category !== "Confirmed" ? ps.category : prev.category,
           proficiency: ps.proficiency || prev.proficiency,
-          evidence: ps.evidence || prev.evidence,
+          evidence: ps.evidence,
         };
       }
       addedCount += 1;
@@ -799,8 +799,8 @@ export function mergeParsedCvIntoMasterProfile(
         matchedCount += 1;
         return {
           ...prev,
-          description: pp.description || prev.description,
-          url: pp.url || prev.url,
+          description: pp.description,
+          url: pp.url,
           provenance: { ...prev.provenance, updatedAt: now },
         };
       }
@@ -843,8 +843,8 @@ export function mergeParsedCvIntoMasterProfile(
         return {
           ...prev,
           institution: pe.institution || prev.institution,
-          dateRange: pe.dateRange || prev.dateRange,
-          details: pe.details || prev.details,
+          dateRange: pe.dateRange,
+          details: pe.details,
         };
       }
       addedCount += 1;

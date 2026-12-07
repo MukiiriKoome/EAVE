@@ -229,21 +229,22 @@ export function buildConversationWithSegments(
   let careerExcludedReason: BuiltConversationContextMeta["careerExcludedReason"];
 
   // 2a. Temporary current-session context (highest contextual priority above optional profile)
-  if (sessionCtx.focus && (!liveSnapshot || !careerAllowed)) {
+  const useLiveSnapshot = Boolean(liveSnapshot && mode === "interview");
+  if (sessionCtx.focus && (!useLiveSnapshot || !careerAllowed)) {
     seenNormalized.add(normalizeDedupKey(sessionCtx.focus));
     contextBlocks.push({
       key: "session:focus",
       category: "session",
-      priority: liveSnapshot ? "essential" : "normal",
+      priority: useLiveSnapshot ? "essential" : "normal",
       content: `Session focus (temporary — current conversation only):\n${sessionCtx.focus}`,
     });
   }
-  if (sessionCtx.instructions && (!liveSnapshot || !careerAllowed)) {
+  if (sessionCtx.instructions && (!useLiveSnapshot || !careerAllowed)) {
     seenNormalized.add(normalizeDedupKey(sessionCtx.instructions));
     contextBlocks.push({
       key: "session:instructions",
       category: "session",
-      priority: liveSnapshot ? "essential" : "normal",
+      priority: useLiveSnapshot ? "essential" : "normal",
       content: `Session instructions (temporary — current conversation only):\n${sessionCtx.instructions}`,
     });
   }

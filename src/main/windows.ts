@@ -26,6 +26,10 @@ import {
 } from "@shared/privacyStatus";
 import type { PrivacyRuntimeStatus, ShortcutRegistrationStatus } from "@shared/types";
 import { getAppIconPath } from "./appIcon";
+import {
+  pauseActiveSessionsOnWindowClose,
+  recoverActiveSessionsInStore,
+} from "./careerStore";
 import { createDebouncedBoundsSaver } from "./overlayBoundsPersistence";
 import { getPlatformInfo } from "./platform";
 import { safeSendToWebContents } from "./safeIpc";
@@ -40,10 +44,34 @@ let panicHidden = false;
 let wasOverlayVisibleBeforePanic = false;
 let wasControlVisibleBeforePanic = true;
 let dragAnchor: { dx: number; dy: number; width: number; height: number } | null = null;
+let lastDragMoveAt = 0;
+let lastDragBounds: Rect | null = null;
+const DRAG_MOVE_THROTTLE_MS = 12;
 let overlayProtectionError: string | null = null;
 let controlProtectionError: string | null = null;
 let shortcutStatuses: ShortcutRegistrationStatus[] = [];
 let pendingOverlayBounds: Rect | null = null;
+const auxWindows = new Set<BrowserWindow>();
+let onOverlayShowSyncHook: (() => void) | null = null;
+let controlCrashReloadTimestamps: number[] = [];
+let isAppQuitting = false;
+
+/** Marks that Electron is performing an app quit rather than a macOS window-only close. */
+export function markAppQuitting(): void {
+  isAppQuitting = true;
+}
+
+export function registerOverlayShowSyncHook(cb: (() => void) | null): void {
+  onOverlayShowSyncHook = cb;
+}
+
+export function trackAuxWindow(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  auxWindows.add(win);
+  win.once("closed", () => {
+    auxWindows.delete(win);
+  });
+}
 
 function writeOverlayBounds(bounds: Rect): void {
   try {
@@ -332,10 +360,42 @@ export function createControlWindow(): BrowserWindow {
     screen.removeListener("display-added", onMainDisplayChanged);
     controlWindow = null;
     controlProtectionError = null;
+    try {
+      if (process.platform === "darwin" && !isAppQuitting) {
+        pauseActiveSessionsOnWindowClose();
+      } else {
+        recoverActiveSessionsInStore();
+      }
+    } catch {
+      // Best-effort active interview session recovery on control window close.
+    }
+    for (const aux of [...auxWindows]) {
+      try {
+        if (!aux.isDestroyed()) aux.close();
+      } catch {
+        // Ignore individual auxiliary window close errors.
+      }
+    }
+    auxWindows.clear();
     // Close the hidden overlay too so closing the main window doesn't leave a zombie process.
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.close();
     }
+  });
+
+  controlWindow.webContents.on("render-process-gone", (_ev, details) => {
+    if (details.reason === "clean-exit" || !controlWindow || controlWindow.isDestroyed()) {
+      return;
+    }
+    const now = Date.now();
+    controlCrashReloadTimestamps = controlCrashReloadTimestamps.filter((ts) => now - ts < 30_000);
+    if (controlCrashReloadTimestamps.length >= 2) {
+      console.error("[Eave] Control renderer exited repeatedly:", details.reason);
+      return;
+    }
+    controlCrashReloadTimestamps.push(now);
+    console.warn(`[Eave] Control renderer crashed (${details.reason}); reloading window.`);
+    loadRoute(controlWindow, "control.html");
   });
 
   attachWindowNavigationGuards(controlWindow);
@@ -462,6 +522,7 @@ export function createOverlayWindow(): BrowserWindow {
     broadcastPrivacyStatus();
   });
   overlayWindow.on("resized", onResized);
+  overlayWindow.on("moved", onResized);
   screen.on("display-metrics-changed", onDisplayChanged);
   screen.on("display-removed", onDisplayChanged);
   screen.on("display-added", onDisplayChanged);
@@ -481,15 +542,46 @@ export function createOverlayWindow(): BrowserWindow {
     broadcastPrivacyStatus();
   });
 
+  overlayWindow.webContents.on("render-process-gone", (_ev, details) => {
+    if (details.reason === "clean-exit") return;
+    const wasVis = Boolean(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible());
+    console.warn(`[Eave] Overlay renderer crashed (${details.reason}); resetting overlay window.`);
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      try {
+        overlayWindow.destroy();
+      } catch {
+        // Ignore destroy failure.
+      }
+    }
+    overlayWindow = null;
+    if (wasVis && !panicHidden) {
+      const recreated = ensureOverlayWindow();
+      reapplyOverlayProtection();
+      clampCurrentOverlayToDisplays(true);
+      recreated.showInactive();
+      onOverlayShowSyncHook?.();
+    }
+    broadcastPrivacyStatus();
+  });
+
   attachWindowNavigationGuards(overlayWindow);
 
   loadRoute(overlayWindow, "overlay.html");
   return overlayWindow;
 }
 
-/** Ensures the overlay exists (recreating it cleanly with protection if previously closed). */
+/** Ensures the overlay exists (recreating it cleanly with protection if previously closed or crashed). */
 export function ensureOverlayWindow(): BrowserWindow {
   if (!overlayWindow || overlayWindow.isDestroyed()) {
+    return createOverlayWindow();
+  }
+  if (overlayWindow.webContents.isCrashed()) {
+    try {
+      overlayWindow.destroy();
+    } catch {
+      // Ignore destroy failure.
+    }
+    overlayWindow = null;
     return createOverlayWindow();
   }
   return overlayWindow;
@@ -545,6 +637,8 @@ export function beginOverlayDrag(): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   const cursor = screen.getCursorScreenPoint();
   const bounds = overlayWindow.getBounds();
+  lastDragMoveAt = 0;
+  lastDragBounds = { ...bounds };
   dragAnchor = {
     dx: cursor.x - bounds.x,
     dy: cursor.y - bounds.y,
@@ -555,6 +649,8 @@ export function beginOverlayDrag(): void {
 
 export function moveOverlayDrag(): void {
   if (!overlayWindow || overlayWindow.isDestroyed() || !dragAnchor) return;
+  const now = Date.now();
+  if (now - lastDragMoveAt < DRAG_MOVE_THROTTLE_MS) return;
   const cursor = screen.getCursorScreenPoint();
   const next = clampOverlayBounds(
     {
@@ -565,10 +661,23 @@ export function moveOverlayDrag(): void {
     },
     getDisplayWorkAreas(),
   );
+  if (
+    lastDragBounds &&
+    lastDragBounds.x === next.x &&
+    lastDragBounds.y === next.y &&
+    lastDragBounds.width === next.width &&
+    lastDragBounds.height === next.height
+  ) {
+    return;
+  }
+  lastDragMoveAt = now;
+  lastDragBounds = { ...next };
   overlayWindow.setBounds(next);
 }
 
 export function endOverlayDrag(): void {
+  lastDragMoveAt = 0;
+  lastDragBounds = null;
   if (!dragAnchor) return;
   dragAnchor = null;
   persistOverlayBoundsImmediate();
@@ -630,6 +739,7 @@ export function setOverlayVisible(visible: boolean): void {
     reapplyOverlayProtection();
     clampCurrentOverlayToDisplays(true);
     win.showInactive();
+    onOverlayShowSyncHook?.();
     broadcastPrivacyStatus();
     if (!wasVisible) emitWindowEvent("overlay-shown");
   } else if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -698,7 +808,10 @@ export function togglePanicHide(): boolean {
     wasOverlayVisibleBeforePanic = overlayVis;
     wasControlVisibleBeforePanic = controlVis;
     panicHidden = true;
-    if (overlayVis) overlayWindow?.hide();
+    if (overlayVis) {
+      overlayWindow?.hide();
+      emitWindowEvent("overlay-hidden");
+    }
     if (controlVis) controlWindow?.hide();
     broadcastPrivacyStatus();
     return true;
@@ -717,6 +830,8 @@ export function togglePanicHide(): boolean {
     reapplyOverlayProtection();
     clampCurrentOverlayToDisplays(true);
     win.showInactive();
+    onOverlayShowSyncHook?.();
+    emitWindowEvent("overlay-shown");
     restoredAny = true;
   }
   if (!restoredAny) {
@@ -724,4 +839,17 @@ export function togglePanicHide(): boolean {
   }
   broadcastPrivacyStatus();
   return false;
+}
+
+export function resetOverlayWindowBoundsToDefault(): void {
+  pendingOverlayBounds = null;
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const { workArea } = screen.getPrimaryDisplay();
+  const defaultBounds: Rect = {
+    width: OVERLAY_DEFAULT_WIDTH,
+    height: OVERLAY_DEFAULT_HEIGHT,
+    x: workArea.x + workArea.width - OVERLAY_DEFAULT_WIDTH - 24,
+    y: workArea.y + 24,
+  };
+  overlayWindow.setBounds(clampOverlayBounds(defaultBounds, getDisplayWorkAreas()));
 }

@@ -185,12 +185,14 @@ export function SettingsPanel({
   onOpenOnboarding,
   onOpenCareer,
   onResetCareer,
+  onEraseAllData,
 }: {
   initialSection?: SettingsSection;
   onBannerAction?: (kind: FeedbackActionKind) => void;
   onOpenOnboarding?: () => void;
   onOpenCareer?: (opts?: { section?: CareerSection; openImport?: boolean }) => void;
   onResetCareer?: () => Promise<void>;
+  onEraseAllData?: () => Promise<void>;
 }): JSX.Element {
   const settings = useStore((s) => s.settings);
   const setSettings = useStore((s) => s.setSettings);
@@ -209,6 +211,9 @@ export function SettingsPanel({
   const [savingProfile, setSavingProfile] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resettingCareer, setResettingCareer] = useState(false);
+  const [eraseAllDialogOpen, setEraseAllDialogOpen] = useState(false);
+  const [eraseAllConfirmed, setEraseAllConfirmed] = useState(false);
+  const [erasingAllData, setErasingAllData] = useState(false);
   const [clearingLegacy, setClearingLegacy] = useState(false);
   const [savingCareerModes, setSavingCareerModes] = useState(false);
   const [career, setCareer] = useState<CareerProfileUnion | null>(null);
@@ -232,6 +237,8 @@ export function SettingsPanel({
   }, []);
 
   if (!settings) return <div className="p-6 text-sm text-ink-muted">Loading settings…</div>;
+
+  const modKey = platformInfo ? (platformInfo.platform === "darwin" ? "⌘" : "Ctrl") : "Ctrl / Cmd";
 
   /** Persists settings and only claims success after disk write actually succeeds. */
   const savePatch = async (
@@ -457,7 +464,7 @@ export function SettingsPanel({
   return (
     <div className="flex h-full bg-bg-app">
       {/* Left Settings Sidebar */}
-      <aside className="flex w-[240px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-3">
+      <aside className="flex w-[196px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-2.5 sm:w-[220px] md:w-[240px] md:p-3">
         <nav className="space-y-3" aria-label="Settings sections">
           {NAV_GROUPS.map((group, groupIndex) => (
             <div key={group.label} className="space-y-1">
@@ -690,7 +697,7 @@ export function SettingsPanel({
                   </div>
                   <ToggleRow
                     label="Click-through mode"
-                    description="Allows mouse clicks to pass through the floating assistant. Press Ctrl/Cmd+Shift+C or use the tray icon to regain control."
+                    description={`Allows mouse clicks to pass through the floating assistant. Press ${modKey}+Shift+C or use the tray icon to regain control.`}
                     checked={settings.overlay.clickThrough}
                     onChange={(v) => {
                       void savePatch({ overlay: { clickThrough: v } });
@@ -820,7 +827,7 @@ export function SettingsPanel({
                   />
                   <ToggleRow
                     label="Hide main window when live session starts"
-                    description="Keeps your desktop clear while audio keeps running. Reopen anytime from the floating assistant, the system tray, or Ctrl/Cmd+Shift+H."
+                    description={`Keeps your desktop clear while audio keeps running. Reopen anytime from the floating assistant, the system tray, or ${modKey}+Shift+H.`}
                     checked={settings.overlay.autoHideMainOnListen}
                     onChange={(v) => void savePatch({ overlay: { autoHideMainOnListen: v } })}
                   />
@@ -884,6 +891,35 @@ export function SettingsPanel({
                     />
                   )}
                 </SettingGroup>
+
+                <SettingGroup title="Local data & uninstall cleanup">
+                  <div className="space-y-3 py-2">
+                    <p className="font-caption1 leading-relaxed text-ink-secondary">
+                      Eave keeps all data inside your user profile directory (<code className="font-mono text-[11px]">settings.json</code>, <code className="font-mono text-[11px]">career-profile.json</code>, <code className="font-mono text-[11px]">conversation-history.json</code>, <code className="font-mono text-[11px]">diagnostics.json</code>, and downloaded local speech models). Standard app uninstallation leaves user data behind unless you erase it first.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-body-strong text-ink-primary">
+                          Erase all local Eave data
+                        </div>
+                        <div className="mt-0.5 font-caption1 text-ink-secondary">
+                          Permanently deletes your CVs, Career Memory, original documents, saved conversations, interview history, API keys, and settings from this computer.
+                        </div>
+                      </div>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => {
+                          setEraseAllConfirmed(false);
+                          setEraseAllDialogOpen(true);
+                        }}
+                      >
+                        <Trash2 size={13} strokeWidth={ICON_STROKE} />
+                        <span>Erase all local data</span>
+                      </Button>
+                    </div>
+                  </div>
+                </SettingGroup>
               </SectionShell>
               );
             })()}
@@ -922,9 +958,9 @@ export function SettingsPanel({
                 >
                   <div className="space-y-4 border-t border-line-subtle px-4 py-3.5">
                     <RangeField
-                      label="Voice sensitivity threshold"
+                      label="Speech detection threshold"
                       valueText={settings.capture.vadThreshold.toFixed(3)}
-                      hint="Lower values pick up quieter speech; higher values ignore background noise."
+                      hint="Use headphones during calls if speakers echo into your mic. Lower picks up quieter speech; higher ignores room noise."
                       min={0.005}
                       max={0.05}
                       step={0.001}
@@ -1232,6 +1268,52 @@ export function SettingsPanel({
                     checked={settings.behavior.autoAnswerQuestionsOnly}
                     onChange={(v) => void savePatch({ behavior: { autoAnswerQuestionsOnly: v } })}
                   />
+                  <ToggleRow
+                    label="Save general conversation history on this device"
+                    description="Keeps non-interview meeting, lecture, sales, and coding chats across restarts. Live Interview and Practice sessions are managed separately."
+                    checked={settings.behavior.retainConversationHistory !== false}
+                    onChange={(v) => {
+                      void savePatch({ behavior: { retainConversationHistory: v } });
+                      if (!v) {
+                        void window.keet.conversation?.clear().catch(() => undefined);
+                      }
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="font-caption2 text-ink-muted">
+                      Stored locally only; API keys and secret patterns are automatically redacted before saving.
+                    </p>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        void window.keet.conversation
+                          ?.clear()
+                          .then(() => {
+                            const cur = useStore.getState();
+                            if (
+                              cur.settings?.context.persona !== "interview" &&
+                              !cur.activeInterviewSession &&
+                              !cur.sessionContext.liveInterviewContext?.locked
+                            ) {
+                              cur.clearConversation();
+                            }
+                            feedback.success(
+                              "Saved general conversation history cleared",
+                              "conversation:saved-cleared",
+                            );
+                          })
+                          .catch((err) => {
+                            feedback.error(
+                              sanitizeErrorText(err) || "Couldn't clear saved conversation history.",
+                              "conversation:clear-failed",
+                            );
+                          });
+                      }}
+                    >
+                      Clear saved conversation
+                    </Button>
+                  </div>
                 </SettingGroup>
               </SectionShell>
             )}
@@ -1632,27 +1714,9 @@ export function SettingsPanel({
               >
                 <Disclosure
                   summary={
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span>
-                        Saved context notes{filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {filledContextCount > 0 && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 font-caption2 text-ink-muted hover:text-state-error"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              setClearContextDialogOpen(true);
-                            }}
-                          >
-                            <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                            <span>Clear context</span>
-                          </Button>
-                        )}
-                      </div>
-                    </div>
+                    <span>
+                      Saved context notes{filledContextCount > 0 ? ` · ${filledContextCount} active` : ""}
+                    </span>
                   }
                   defaultOpen={filledContextCount > 0}
                   className="rounded-lg bg-bg-surface"
@@ -1662,6 +1726,19 @@ export function SettingsPanel({
                       tone="info"
                       compact
                       message="Everything below stays local and applies across sessions until cleared. For single-call agendas or target job interviews, prefer temporary Session context or tailored versions in CV Studio."
+                      action={
+                        filledContextCount > 0 ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="text-ink-muted hover:text-state-error"
+                            onClick={() => setClearContextDialogOpen(true)}
+                          >
+                            <Trash2 size={12} strokeWidth={ICON_STROKE} />
+                            <span>Clear context</span>
+                          </Button>
+                        ) : undefined
+                      }
                     />
                     <Field
                       label="Default call brief or persistent project context"
@@ -1726,7 +1803,7 @@ export function SettingsPanel({
                   <ShortcutRow
                     label="Toggle floating assistant"
                     desc="Show or hide the floating overlay window"
-                    keys="Ctrl / Cmd + \"
+                    keys={`${modKey} + \\`}
                     registered={
                       privacyStatus?.shortcuts.find((s) => s.id === "toggleOverlay")?.registered
                     }
@@ -1734,7 +1811,7 @@ export function SettingsPanel({
                   <ShortcutRow
                     label="Answer now"
                     desc="Immediately draft an answer for the latest remark"
-                    keys="Ctrl / Cmd + Enter"
+                    keys={`${modKey} + Enter`}
                     registered={
                       privacyStatus?.shortcuts.find((s) => s.id === "answerNow")?.registered
                     }
@@ -1742,7 +1819,7 @@ export function SettingsPanel({
                   <ShortcutRow
                     label="Toggle click-through"
                     desc="Enable or disable overlay click-through to regain window control"
-                    keys="Ctrl / Cmd + Shift + C"
+                    keys={`${modKey} + Shift + C`}
                     registered={
                       privacyStatus?.shortcuts.find((s) => s.id === "toggleClickThrough")
                         ?.registered
@@ -1751,7 +1828,7 @@ export function SettingsPanel({
                   <ShortcutRow
                     label="Hide / restore all windows"
                     desc="Instantly hide both Eave windows without stopping audio"
-                    keys="Ctrl / Cmd + Shift + H"
+                    keys={`${modKey} + Shift + H`}
                     registered={
                       privacyStatus?.shortcuts.find((s) => s.id === "panicHide")?.registered
                     }
@@ -1914,6 +1991,64 @@ export function SettingsPanel({
           </>
         }
       />
+
+      {/* Two-step confirmation dialog for erasing ALL local Eave data */}
+      <Dialog
+        open={eraseAllDialogOpen}
+        onClose={() => {
+          if (!erasingAllData) setEraseAllDialogOpen(false);
+        }}
+        title="Erase all local Eave data?"
+        description="This permanently removes every local file Eave created on this device: CVs, Career Memory, original documents, interview history, saved conversations, diagnostics, settings, and API keys. This cannot be undone."
+        footer={
+          <>
+            <Button
+              data-dialog-safe="true"
+              variant="ghost"
+              size="sm"
+              disabled={erasingAllData}
+              onClick={() => setEraseAllDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={!eraseAllConfirmed}
+              loading={erasingAllData}
+              onClick={() => {
+                setErasingAllData(true);
+                const runErase = onEraseAllData
+                  ? onEraseAllData()
+                  : window.keet.app.eraseAllData().then((fresh) => {
+                      setSettings(fresh);
+                      feedback.success("All local Eave data erased from this device", "app:erased-all");
+                    });
+                void runErase
+                  .then(() => {
+                    setEraseAllDialogOpen(false);
+                    setEraseAllConfirmed(false);
+                  })
+                  .finally(() => setErasingAllData(false));
+              }}
+            >
+              Erase everything now
+            </Button>
+          </>
+        }
+      >
+        <label className="flex items-start gap-2 rounded-md border border-line-subtle bg-bg-subtle p-3 font-caption1 text-ink-primary cursor-pointer">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={eraseAllConfirmed}
+            onChange={(e) => setEraseAllConfirmed(e.target.checked)}
+          />
+          <span>
+            I understand this permanently deletes all CVs, original files, conversations, interview sessions, API keys, and settings from this computer.
+          </span>
+        </label>
+      </Dialog>
     </div>
   );
 }

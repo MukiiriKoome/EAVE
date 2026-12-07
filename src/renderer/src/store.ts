@@ -11,6 +11,7 @@ import type {
   LiveInterviewContextSnapshot,
   LlmErrorCategory,
   LlmRequestAction,
+  PersistedConversationSnapshot,
   RendererSettings,
   RollingConversationSummary,
   RollingSummaryStatus,
@@ -174,6 +175,10 @@ interface KeetState {
   setMicCheck: (patch: Partial<SourceCheckState>) => void;
   setSystemCheck: (patch: Partial<SourceCheckState>) => void;
   addTranscript: (e: TranscriptEntry) => void;
+  hydratePersistedConversation: (
+    snapshot: PersistedConversationSnapshot,
+    sessionGeneration?: number,
+  ) => void;
   clearConversation: () => void;
   startAnswer: (meta?: AnswerStartMeta) => void;
   appendAnswer: (delta: string, sessionGeneration?: number) => void;
@@ -342,6 +347,23 @@ export const useStore = create<KeetState>()((set) => ({
         return st;
       }
       return { transcript: [...st.transcript, e].slice(-200) };
+    }),
+  hydratePersistedConversation: (snapshot, sessionGeneration) =>
+    set((st) => {
+      const targetGen = sessionGeneration ?? st.sessionGeneration;
+      return {
+        sessionGeneration: targetGen,
+        transcript: snapshot.transcript.slice(-50).map((t) => ({
+          ...t,
+          sessionGeneration: targetGen,
+        })),
+        previousAnswers: snapshot.previousAnswers.slice(-20),
+        answer: snapshot.answer,
+        activeQuestion: snapshot.lastQuestion,
+        answering: false,
+        answerCancelled: false,
+        error: null,
+      };
     }),
   clearConversation: () =>
     set({

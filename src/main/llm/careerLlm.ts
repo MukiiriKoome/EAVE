@@ -17,7 +17,7 @@ import {
   formatProviderError,
   redactSecrets,
 } from "../../shared/feedback";
-import { getProviderSelectedModel } from "../../shared/providers";
+import { getProviderSelectedModel, isExternalProviderDestination } from "../../shared/providers";
 import type {
   LlmConversation,
   LlmErrorCategory,
@@ -132,7 +132,7 @@ export async function runCareerWorkflowWithTransport(opts: {
   const model = getProviderSelectedModel(settings.llm, provider);
   const secrets = extractKnownSecrets(settings);
 
-  const isExternalCloud = provider !== "ollama";
+  const isExternalCloud = isExternalProviderDestination(provider, settings.endpoints);
   const hasConsent =
     careerProfile.contextSettings.allowExternalAiProcessing ||
     Boolean(request.userConfirmedExternalSend);

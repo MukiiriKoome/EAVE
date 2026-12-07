@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { isCareerProfile, createProvenance } from "@shared/career";
+import { createCareerId, isCareerProfile, createProvenance } from "@shared/career";
 import type { CareerProfileUnion, MasterProfile } from "@shared/career";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { RendererSettings } from "@shared/types";
 import type { DocumentExtractionSuccess } from "@shared/cvImport";
 import { feedback } from "../lib/feedbackService";
 import { ArrowLeft, ArrowRight, Check, FileText, ICON_STROKE, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "../components/icons";
-import { Button, Card, Notice, Textarea, Tabs } from "../components/ui";
+import { Button, Card, Dialog, Notice, Textarea, Tabs } from "../components/ui";
 
 import { clearPendingCvImport, writePendingCvImport } from "./unsavedCvDraft";
 
@@ -88,6 +88,13 @@ export function CvAiImport({
   const [aiLoading, setAiLoading] = useState(false);
   const [pendingConsent, setPendingConsent] = useState(false);
   const [mergeDecisions, setMergeDecisions] = useState<Record<string, MergeDecision>>({});
+  const [mergeDialog, setMergeDialog] = useState<{
+    key: string;
+    label: string;
+    currentValue: string;
+    aiValue: string;
+    draft: string;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<"side-by-side" | "ai-extracted" | "original">("side-by-side");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pickStepRef = useRef<HTMLDivElement>(null);
@@ -255,7 +262,6 @@ export function CvAiImport({
   const applyMergeDecisions = async () => {
     if (!parsedData) return;
 
-    const { createCareerId } = await import("@shared/career");
     const now = Date.now();
     const prov = createProvenance(
       { sourceType: "cv-import", sourceLabel: "CV Import (AI)", verification: "ai-suggested" },
@@ -624,8 +630,13 @@ export function CvAiImport({
               variant={decision?.choice === "merge" ? "primary" : "ghost"}
               size="sm"
               onClick={() => {
-                const merged = prompt(`Merge values:\n\nMine: ${currentValue}\n\nIncoming: ${aiValue}\n\nEnter merged value:`, currentValue);
-                if (merged !== null) handleMergeChoice(key, "merge", merged);
+                setMergeDialog({
+                  key,
+                  label,
+                  currentValue,
+                  aiValue,
+                  draft: decision?.mergedValue ?? currentValue,
+                });
               }}
             >
               Merge
@@ -941,6 +952,57 @@ export function CvAiImport({
           </div>
         </div>
       )}
+      <Dialog
+        open={Boolean(mergeDialog)}
+        onClose={() => setMergeDialog(null)}
+        title={mergeDialog ? `Merge ${mergeDialog.label}` : "Merge field"}
+        description="Edit the combined value to keep in your Career Profile."
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setMergeDialog(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                if (!mergeDialog) return;
+                handleMergeChoice(mergeDialog.key, "merge", mergeDialog.draft);
+                setMergeDialog(null);
+              }}
+            >
+              Apply Merge
+            </Button>
+          </div>
+        }
+      >
+        {mergeDialog && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-2.5">
+                <div className="font-caption2 font-medium text-ink-muted">Mine (verified)</div>
+                <p className="mt-1 whitespace-pre-wrap font-caption1 text-ink-secondary">
+                  {mergeDialog.currentValue || "(empty)"}
+                </p>
+              </div>
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle p-2.5">
+                <div className="font-caption2 font-medium text-ink-muted">Incoming (imported)</div>
+                <p className="mt-1 whitespace-pre-wrap font-caption1 text-ink-secondary">
+                  {mergeDialog.aiValue || "(empty)"}
+                </p>
+              </div>
+            </div>
+            <Textarea
+              label="Merged value"
+              rows={4}
+              value={mergeDialog.draft}
+              onChange={(e) =>
+                setMergeDialog((prev) => (prev ? { ...prev, draft: e.target.value } : null))
+              }
+            />
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

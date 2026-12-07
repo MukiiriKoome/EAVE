@@ -1,18 +1,5 @@
 import type { BrowserWindow } from "electron";
-import {
-  chmodSync,
-  closeSync,
-  copyFileSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   assertCareerProfileNoSecrets,
@@ -42,12 +29,14 @@ import {
 } from "../shared/legacyMigration";
 import { IPC } from "../shared/ipc";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
+import { writeJsonAtomicDurable } from "./atomicWrite";
 import { clearOriginalDocuments } from "./documents/originalDocuments";
 import { safeSendToWebContents } from "./safeIpc";
 
 type CareerProfileUnion = CareerProfile | MasterProfile;
 
 let cache: CareerProfileUnion | null = null;
+let careerRecoveredFromBackupNotice = false;
 let overridePathForTests: string | null = null;
 let resolveControlWindow: (() => BrowserWindow | null) | null = null;
 let resolveUserDataDir: (() => string) | null = null;
@@ -66,6 +55,7 @@ export function registerCareerUserDataDirResolver(fn: () => string): void {
 export function setCareerStorePathForTests(filePath: string | null): void {
   overridePathForTests = filePath;
   cache = null;
+  careerRecoveredFromBackupNotice = false;
 }
 
 function getCareerFilePath(): string {
@@ -126,46 +116,25 @@ function tryReadMasterJson(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function persistCareerProfile(profile: CareerProfileUnion): void {
+function persistCareerProfile(
+  profile: CareerProfileUnion,
+  options?: { skipBackup?: boolean },
+): void {
   const target = getCareerFilePath();
-  if (existsSync(target)) {
-    // Only refresh `.bak` if primary parses as a valid plain object so a corrupt primary never clobbers the last good backup.
-    if (tryReadCareerJson(target) || tryReadMasterJson(target)) {
+  writeJsonAtomicDurable(target, profile, {
+    skipBackup: options?.skipBackup,
+    validate: (parsed) => {
+      if (!isPlainObject(parsed)) return false;
+      if (validateMasterProfile(parsed)) return true;
       try {
-        copyFileSync(target, `${target}.bak`);
-        chmodSync(`${target}.bak`, 0o600);
+        validateCareerRecordShape(parsed, { requireFullSchema: false });
+        return true;
       } catch {
-        // Best-effort backup prior to atomic swap.
+        return false;
       }
-    }
-  }
-  const tmp = `${target}.tmp`;
-  const payload = JSON.stringify(profile, null, 2);
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeFileSync(fd, payload, { encoding: "utf-8" });
-    try {
-      fsyncSync(fd);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== "ENOSYS" && code !== "EINVAL" && code !== "EROFS") {
-        throw err;
-      }
-    }
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // Non-POSIX filesystems ignore POSIX mode bits.
-  }
-  renameSync(tmp, target);
-  try {
-    chmodSync(target, 0o600);
-  } catch {
-    // Non-POSIX filesystems ignore POSIX mode bits.
-  }
+    },
+    checkExistingForBackup: () => Boolean(tryReadCareerJson(target) || tryReadMasterJson(target)),
+  });
 }
 
 function broadcastCareerToControl(profile: CareerProfileUnion): void {
@@ -195,6 +164,9 @@ export function getCareerProfile(): CareerProfileUnion {
   }
 
   const raw = primary ?? tryReadMasterJson(`${target}.bak`) ?? tryReadCareerJson(`${target}.bak`);
+  if (!primary && raw) {
+    careerRecoveredFromBackupNotice = true;
+  }
 
   if (!raw) {
     cache = createDefaultMasterProfile();
@@ -292,6 +264,14 @@ export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileU
   const stripped = stripDangerousKeys(nextInput);
 
   // Validate based on schema version
+  if (
+    typeof stripped.schemaVersion === "number" &&
+    stripped.schemaVersion > CAREER_SCHEMA_VERSION
+  ) {
+    throw new Error(
+      `This Career data was created by a newer version of Eave (schema v${stripped.schemaVersion}; supported up to v${CAREER_SCHEMA_VERSION}). Update Eave before importing it.`,
+    );
+  }
   if (stripped.schemaVersion >= CAREER_SCHEMA_VERSION) {
     if (!validateMasterProfile(stripped)) {
       throw new Error("Invalid MasterProfile structure.");
@@ -316,8 +296,17 @@ export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileU
 /** Clears and resets all local Career Intelligence data and preserved originals on explicit user confirmation. */
 export function resetCareerProfile(): CareerProfileUnion {
   const fresh = createDefaultMasterProfile();
-  persistCareerProfile(fresh);
+  persistCareerProfile(fresh, { skipBackup: true });
+  const target = getCareerFilePath();
+  for (const recoveryPath of [`${target}.bak`, `${target}.corrupt`, `${target}.migrate-backup`]) {
+    try {
+      if (existsSync(recoveryPath)) unlinkSync(recoveryPath);
+    } catch {
+      // Best-effort cleanup of stale recovery snapshots so deleted data never resurfaces.
+    }
+  }
   clearOriginalDocuments();
+  careerRecoveredFromBackupNotice = false;
   cache = fresh;
   broadcastCareerToControl(fresh);
   return fresh;
@@ -363,6 +352,14 @@ export function importCareerProfileJson(json: string): CareerProfileUnion {
   const stripped = stripDangerousKeys(parsed);
   if (
     typeof stripped.schemaVersion === "number" &&
+    stripped.schemaVersion > CAREER_SCHEMA_VERSION
+  ) {
+    throw new Error(
+      `This Career data was created by a newer version of Eave (schema v${stripped.schemaVersion}; supported up to v${CAREER_SCHEMA_VERSION}). Update Eave before importing it.`,
+    );
+  }
+  if (
+    typeof stripped.schemaVersion === "number" &&
     stripped.schemaVersion >= CAREER_SCHEMA_VERSION
   ) {
     if (!validateMasterProfile(stripped)) {
@@ -384,6 +381,15 @@ export function importCareerProfileJson(json: string): CareerProfileUnion {
   return migrated;
 }
 
+export function hasCareerBackupRecoveryNotice(): boolean {
+  getCareerProfile();
+  return careerRecoveredFromBackupNotice;
+}
+
+export function clearCareerBackupRecoveryNotice(): void {
+  careerRecoveredFromBackupNotice = false;
+}
+
 /**
  * Transitions any persisted `"active"` Interview Practice or Live Interview sessions to
  * `"interrupted"` synchronously and atomically (called on app startup AND on `will-quit`).
@@ -395,7 +401,28 @@ export function recoverActiveSessionsInStore(now = Date.now()): {
   recoveredLiveIds: string[];
 } {
   const current = getCareerProfile();
-  const res = recoverInterruptedCareerSessions(current, now);
+  const res = recoverInterruptedCareerSessions(current, now, "interrupted");
+  if (res.changed) {
+    assertCareerProfileNoSecrets(res.career);
+    persistCareerProfile(res.career);
+    cache = res.career;
+    broadcastCareerToControl(res.career);
+  }
+  return res;
+}
+
+/**
+ * Transitions any persisted `"active"` Interview Practice or Live Interview sessions to
+ * `"paused"` synchronously when the macOS control window closes without quitting the app.
+ */
+export function pauseActiveSessionsOnWindowClose(now = Date.now()): {
+  career: CareerProfileUnion;
+  changed: boolean;
+  recoveredPracticeIds: string[];
+  recoveredLiveIds: string[];
+} {
+  const current = getCareerProfile();
+  const res = recoverInterruptedCareerSessions(current, now, "paused");
   if (res.changed) {
     assertCareerProfileNoSecrets(res.career);
     persistCareerProfile(res.career);

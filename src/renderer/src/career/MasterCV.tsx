@@ -308,20 +308,11 @@ export function MasterCV({
   };
 
   const handlePrint = async (): Promise<void> => {
-    // Create a print-friendly window
-    const printWindow = window.open("", "_blank", "width=800,height=1000");
-    if (!printWindow) {
-      feedback.toast("Please allow popups to print", { tone: "warning" });
-      return;
-    }
     const htmlContent = exportResumeToAtsHtml(selectedVersion?.name || "Master CV", draftText);
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-    // Wait for content to load then print
-    printWindow.onload = () => {
-      printWindow.print();
-    };
+    const res = await window.keet.career.printCv(htmlContent);
+    if (!res.ok && res.error) {
+      feedback.toast(res.error, { tone: "error" });
+    }
   };
 
   const handleSave = async (): Promise<void> => {

@@ -5,6 +5,7 @@ import { localWhisperTranscribe } from "./localWhisperClient";
 export interface TranscribeUtteranceMeta {
   requestId?: string;
   sessionGeneration?: number;
+  userConfirmedExternalSend?: boolean;
 }
 
 /** Transcribe one finalized utterance (16 kHz mono) using the selected provider. */
@@ -41,6 +42,9 @@ export async function transcribeUtterance(
         requestId,
         ...(meta?.sessionGeneration !== undefined
           ? { sessionGeneration: meta.sessionGeneration }
+          : {}),
+        ...(meta?.userConfirmedExternalSend !== undefined
+          ? { userConfirmedExternalSend: meta.userConfirmedExternalSend }
           : {}),
       });
       if (signal?.aborted || res.cancelled) {

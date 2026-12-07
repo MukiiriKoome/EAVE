@@ -1,15 +1,7 @@
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isPlainObject } from "../shared/ipcValidation";
+import { writeJsonAtomicDurable } from "./atomicWrite";
 import type {
   CareerRecoveryState,
   PendingCvImportState,
@@ -140,47 +132,24 @@ function hydrateRecoveryState(rawState: CareerRecoveryState): CareerRecoveryStat
 
 function persistRecoveryState(state: CareerRecoveryState): void {
   const target = getCareerRecoveryFilePath();
-  const tmp = `${target}.tmp`;
   const cleanPending = state.pendingCvImport
     ? (() => {
         const { stagedFileAvailable: _transient, ...rest } = state.pendingCvImport;
         return rest;
       })()
     : null;
-  const payload = JSON.stringify(
+  writeJsonAtomicDurable(
+    target,
     {
       version: 1,
       unsavedCvDraft: state.unsavedCvDraft,
       pendingCvImport: cleanPending,
     },
-    null,
-    2,
+    {
+      skipBackup: true,
+      validate: (parsed) => isPlainObject(parsed),
+    },
   );
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeFileSync(fd, payload, { encoding: "utf-8" });
-    try {
-      fsyncSync(fd);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== "ENOSYS" && code !== "EINVAL" && code !== "EROFS") {
-        throw err;
-      }
-    }
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // Non-POSIX filesystems ignore POSIX mode bits.
-  }
-  renameSync(tmp, target);
-  try {
-    chmodSync(target, 0o600);
-  } catch {
-    // Non-POSIX filesystems ignore POSIX mode bits.
-  }
 }
 
 function readRawRecoveryState(): CareerRecoveryState {

@@ -21,6 +21,7 @@ import type {
   BenchmarkRequest,
   RollingSummaryRequest,
   RollingSummaryResult,
+  PersistedConversationSnapshot,
 } from "@shared/types";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -112,6 +113,7 @@ const api: KeetApi = {
       ipcRenderer.invoke(IPC.careerRunWorkflow, req),
     cancelWorkflow: (requestId: string) => ipcRenderer.send(IPC.careerCancelWorkflow, requestId),
     exportFile: (req) => ipcRenderer.invoke(IPC.careerExportFile, req),
+    printCv: (html) => ipcRenderer.invoke(IPC.careerPrintCv, html),
     exportArchive: () => ipcRenderer.invoke(IPC.careerExportArchive),
     inspectBackupFile: () => ipcRenderer.invoke(IPC.careerInspectBackup),
     inspectBackupBuffer: (req) => ipcRenderer.invoke(IPC.careerInspectBackupBuffer, req),
@@ -133,6 +135,12 @@ const api: KeetApi = {
     upsertSession: (record) => ipcRenderer.invoke(IPC.liveInterviewUpsertSession, record),
     deleteSession: (sessionId) => ipcRenderer.invoke(IPC.liveInterviewDeleteSession, sessionId),
   },
+  conversation: {
+    get: () => ipcRenderer.invoke(IPC.conversationGet),
+    save: (snapshot: PersistedConversationSnapshot) =>
+      ipcRenderer.invoke(IPC.conversationSave, snapshot),
+    clear: () => ipcRenderer.invoke(IPC.conversationClear),
+  },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),
     getPrivacyStatus: () => ipcRenderer.invoke(IPC.appGetPrivacyStatus),
@@ -143,6 +151,8 @@ const api: KeetApi = {
       ipcRenderer.send(IPC.appSetMainContentProtection, enabled),
     panicToggle: () => ipcRenderer.send(IPC.panicToggle),
     quit: () => ipcRenderer.send(IPC.appQuit),
+    dismissBackupNotice: () => ipcRenderer.invoke(IPC.appDismissBackupNotice),
+    eraseAllData: () => ipcRenderer.invoke(IPC.appEraseAllData),
     openExternal: (url: string) => ipcRenderer.send(IPC.openExternal, url),
     copyText: (text: string) => clipboard.writeText(text),
     onWindowEvent: (cb) => subscribe<AppWindowEvent>(IPC.appWindowEvent, cb),

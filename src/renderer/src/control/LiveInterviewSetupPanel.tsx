@@ -13,7 +13,7 @@ import {
   type LiveInterviewSetupDraft,
 } from "@shared/liveInterviewContext";
 import { formatShortDate } from "../career/careerUiHelpers";
-import { PROVIDER_CATALOG } from "@shared/providers";
+import { isExternalProviderDestination, PROVIDER_CATALOG } from "@shared/providers";
 import type { LiveInterviewContextSnapshot, RendererSettings } from "@shared/types";
 import { CvImportModal } from "../career/CvImportModal";
 import {
@@ -172,7 +172,7 @@ export function LiveInterviewSetupPanel({
     [effectiveDraft, career],
   );
 
-  const isLocalProvider = settings.llm.provider === "ollama";
+  const isLocalProvider = !isExternalProviderDestination(settings.llm.provider, settings.endpoints);
   const providerLabel = PROVIDER_CATALOG[settings.llm.provider]?.name ?? settings.llm.provider;
   const externalAllowed = Boolean(career?.contextSettings.allowExternalAiProcessing);
   const consentSatisfied = isLocalProvider || externalAllowed || sessionExternalConsent;
@@ -266,7 +266,7 @@ export function LiveInterviewSetupPanel({
       return;
     }
     const snapshot = createLiveInterviewSnapshot(effectiveDraft, career, {
-      externalAiConsented: consentSatisfied,
+      externalAiConsented: externalAllowed || sessionExternalConsent,
     });
     onLockSnapshot(snapshot, startAudio, retentionMode, continueSession?.id);
   };
@@ -692,7 +692,7 @@ export function LiveInterviewSetupPanel({
               className="mt-0.5 shrink-0 text-state-warning"
             />
             <span className="flex-1">
-              Call / system audio loopback is currently off. Only microphone (&ldquo;You&rdquo;) and typed questions will be captured until you enable System Audio.
+              Call / system audio capture is currently off. Only microphone (&ldquo;You&rdquo;) and typed questions will be captured until you enable System Audio.
             </span>
             <Button variant="ghost" size="xs" onClick={() => onOpenSettings("audio")}>
               <SlidersHorizontal size={12} strokeWidth={ICON_STROKE} />

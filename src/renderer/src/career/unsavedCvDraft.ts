@@ -243,6 +243,7 @@ export async function readDurableCareerRecovery(): Promise<CareerRecoveryState> 
       version: 1,
       unsavedCvDraft: chosenDraft,
       pendingCvImport: chosenPending,
+      careerRecoveredFromBackup: Boolean(disk?.careerRecoveredFromBackup),
     };
   } catch {
     return {

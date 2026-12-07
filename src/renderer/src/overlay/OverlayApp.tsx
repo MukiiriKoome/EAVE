@@ -51,7 +51,7 @@ const EMPTY: OverlaySyncPayload = {
   previousAnswers: [],
 };
 
-const MIN_READABLE_OPACITY = 0.72;
+const MIN_READABLE_OPACITY = 0.7;
 
 export function OverlayApp(): JSX.Element {
   const [state, setState] = useState<OverlaySyncPayload>(EMPTY);
@@ -551,12 +551,12 @@ export function OverlayApp(): JSX.Element {
                 <p className="mt-3 text-[14px] font-medium text-ink-primary">
                   {state.listening ? "Listening for questions" : "Ready when you are"}
                 </p>
-                <p className="mt-1 max-w-[260px] text-[12px] leading-relaxed text-ink-muted">
+                <p className="mt-1 max-w-[260px] text-[12px] leading-relaxed text-ink-secondary">
                   {state.listening
                     ? "Suggested answers will appear here automatically."
                     : "Drag the grip at the top to position this window alongside your call."}
                 </p>
-                <div className="mt-3.5 inline-flex items-center gap-1 text-[11.5px] text-ink-muted">
+                <div className="mt-3.5 inline-flex items-center gap-1 text-[11.5px] text-ink-secondary">
                   <Kbd ariaLabel="Command key">{modKey}</Kbd>
                   <Kbd ariaLabel="Backslash key">\</Kbd>
                   <span className="ml-0.5">to hide</span>

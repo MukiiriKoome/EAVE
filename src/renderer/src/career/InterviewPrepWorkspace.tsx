@@ -410,7 +410,7 @@ export function InterviewPrepWorkspace({
         selectedCvName: payload.selectedCvName ?? "Master CV",
         createdAt: Date.now(),
         updatedAt: Date.now(),
-      });
+      }, career);
       if (!readiness.valid) {
         feedback.toast(`Before starting: provide ${readiness.missingFields.join(" & ")}.`, {
           tone: "warning",

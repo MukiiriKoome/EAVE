@@ -164,6 +164,8 @@ export interface BehaviorSettings {
   /** Only auto-answer when the utterance looks like a question/prompt. */
   autoAnswerQuestionsOnly: boolean;
   answerStyle: AnswerStyle;
+  /** Persist ordinary non-interview conversations locally across restarts. Default true. */
+  retainConversationHistory?: boolean;
 }
 
 export type CaptureProtectionLevel = "supported" | "partial" | "unsupported";
@@ -290,6 +292,8 @@ export interface RendererSettings extends Omit<Settings, "apiKeys"> {
    * False when Eave falls back to plaintext local storage (e.g. headless/minimal Linux).
    */
   keyStorageEncrypted?: boolean;
+  /** True when corrupted primary settings fell back to `.bak` during startup recovery. */
+  recoveredFromBackup?: boolean;
 }
 
 export type SettingsPatch = DeepPartial<Omit<Settings, "apiKeys">>;
@@ -618,6 +622,10 @@ export interface RollingSummaryRequest {
   turnsToSummarize: ConversationTurn[];
   fromTurnSeq: number;
   toTurnSeq: number;
+  /** True when the session involves Career Memory, selected CV, Live Interview, or Interview mode. */
+  hasProtectedContext?: boolean;
+  /** Explicit per-session confirmation when global external AI consent is disabled. */
+  userConfirmedExternalSend?: boolean;
 }
 
 export interface RollingSummaryResult {
@@ -750,10 +758,34 @@ export interface SttTranscribeRequest {
   requestId?: string;
   /** Optional session generation counter rejecting stale/post-end completions. */
   sessionGeneration?: number;
+  /** Optional explicit per-session external processing confirmation. */
+  userConfirmedExternalSend?: boolean;
 }
 
 export interface SttTranscribeResult {
   text: string;
   error?: string;
   cancelled?: boolean;
+}
+
+export interface PersistedConversationAnswer {
+  id: string;
+  question: string;
+  text: string;
+  providerLabel: string;
+  durationMs: number | null;
+  createdAt: number;
+  shorter?: boolean;
+  focusRole?: "user" | "other";
+  focusSource?: InputSource;
+}
+
+export interface PersistedConversationSnapshot {
+  version: 1;
+  updatedAt: number;
+  persona: Exclude<PersonaId, "interview">;
+  transcript: TranscriptEntry[];
+  previousAnswers: PersistedConversationAnswer[];
+  lastQuestion: string;
+  answer: string;
 }

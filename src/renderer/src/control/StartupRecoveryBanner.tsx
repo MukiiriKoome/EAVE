@@ -38,6 +38,8 @@ export function StartupRecoveryBanner({
   onRetryCvImport,
   onCareerUpdated,
 }: Props): JSX.Element | null {
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
   const listening = useStore((s) => s.listening);
   const activeInterviewSession = useStore((s) => s.activeInterviewSession);
   const liveInterviewSnapshot = useStore((s) => s.liveInterviewSnapshot);
@@ -46,6 +48,7 @@ export function StartupRecoveryBanner({
   const [pendingImport, setPendingImport] = useState<PendingCvImportState | null>(() =>
     readPendingCvImport(),
   );
+  const [careerRecoveredFromBackup, setCareerRecoveredFromBackup] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,6 +59,7 @@ export function StartupRecoveryBanner({
       if (!active) return;
       setUnsavedDraft(rec.unsavedCvDraft);
       setPendingImport(rec.pendingCvImport);
+      setCareerRecoveredFromBackup(Boolean(rec.careerRecoveredFromBackup));
     });
     return () => {
       active = false;
@@ -83,16 +87,37 @@ export function StartupRecoveryBanner({
   const showPendingImport = Boolean(
     !isLockedOrActive && pendingImport && !dismissedIds.includes("pending-cv-import"),
   );
-  const totalCount = items.length + (showPendingImport ? 1 : 0);
+  const settingsRecovered = Boolean(settings?.recoveredFromBackup);
+  const showBackupNotice = Boolean(
+    !isLockedOrActive &&
+      (settingsRecovered || careerRecoveredFromBackup) &&
+      !dismissedIds.includes("backup-file-recovery"),
+  );
+  const totalCount = items.length + (showPendingImport ? 1 : 0) + (showBackupNotice ? 1 : 0);
 
   if (totalCount === 0) return null;
+
+  const dismissBackupRecovery = async (): Promise<void> => {
+    setDismissedIds((prev) => [...prev, "backup-file-recovery"]);
+    setCareerRecoveredFromBackup(false);
+    try {
+      const next = await window.keet.app.dismissBackupNotice();
+      setSettings(next);
+    } catch {
+      // Notice already dismissed locally for this session.
+    }
+  };
 
   const dismissAll = (): void => {
     setDismissedIds((prev) => [
       ...prev,
       ...items.map((i) => i.id),
       ...(showPendingImport ? ["pending-cv-import"] : []),
+      ...(showBackupNotice ? ["backup-file-recovery"] : []),
     ]);
+    if (showBackupNotice) {
+      void dismissBackupRecovery();
+    }
   };
 
   const handleDiscardItem = async (item: StartupRecoveryItem): Promise<void> => {
@@ -136,7 +161,9 @@ export function StartupRecoveryBanner({
         <div className="flex items-center gap-2 font-caption1 font-semibold text-ink-primary">
           <AlertTriangle size={14} className="shrink-0 text-state-warning" aria-hidden="true" />
           <span>
-            Unfinished session{totalCount > 1 ? `s (${totalCount})` : ""} saved from your previous run
+            {items.length > 0 || showPendingImport
+              ? `Unfinished session${items.length + (showPendingImport ? 1 : 0) > 1 ? `s (${items.length + (showPendingImport ? 1 : 0)})` : ""} saved from your previous run`
+              : "Recovered settings or profile from local backup"}
           </span>
         </div>
         <button
@@ -149,10 +176,38 @@ export function StartupRecoveryBanner({
         </button>
       </div>
       <p className="mt-0.5 font-caption2 text-ink-secondary">
-        Saved locally: role details, CV snapshot, and text notes. Live microphone and call audio are never recorded or restored.
+        {items.length > 0 || showPendingImport
+          ? "Saved locally: role details, CV snapshot, and text notes. Live microphone and call audio are never recorded or restored."
+          : "Nothing was sent online. Your local files stay on this device."}
       </p>
 
       <div className="mt-2 space-y-1.5">
+        {showBackupNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-bg-surface px-2.5 py-1.5">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-caption1 font-medium text-ink-primary">
+                Automatic backup restored{" "}
+                {settingsRecovered && careerRecoveredFromBackup
+                  ? "your settings and Career profile"
+                  : settingsRecovered
+                    ? "your settings"
+                    : "your Career profile"}
+              </div>
+              <div className="truncate font-caption2 text-ink-muted">
+                Eave detected a damaged local file during startup and loaded your most recent verified backup automatically.
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => void dismissBackupRecovery()}
+              >
+                <span>Dismiss</span>
+              </Button>
+            </div>
+          </div>
+        )}
         {items.slice(0, 3).map((item) => (
           <div
             key={item.id}

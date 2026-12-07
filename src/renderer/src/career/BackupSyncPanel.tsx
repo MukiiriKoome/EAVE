@@ -7,6 +7,7 @@ import {
 } from "@shared/career";
 import { clearCareerMemoryOnly, clearInterviewHistory } from "@shared/careerLifecycle";
 import { feedback } from "../lib/feedbackService";
+import { useStore } from "../store";
 import { Archive, Check, Download, FileText, RotateCcw, ShieldCheck, Upload } from "../components/icons";
 import { Button, Card, Dialog, Notice } from "../components/ui";
 import { formatShortDate } from "./careerUiHelpers";
@@ -464,11 +465,24 @@ export function BackupSyncPanel({
                   size="sm"
                   loading={saving}
                   onClick={() => {
+                    const scope = clearHistoryScope;
                     void onSaveCareer(
-                      clearInterviewHistory(career, clearHistoryScope),
+                      clearInterviewHistory(career, scope),
                       "Cleared selected interview history",
                     ).then((ok) => {
-                      if (ok !== false) setClearHistoryOpen(false);
+                      if (ok !== false) {
+                        const st = useStore.getState();
+                        if (scope === "all" || scope === "practice") {
+                          st.setActiveInterviewSession(null);
+                          st.setInterviewError(null);
+                          st.setInterviewConsentRequired(false);
+                        }
+                        if (scope === "all" || scope === "live") {
+                          st.setPendingContinueLiveSession(null);
+                          st.setActiveLiveSessionRecordId(null);
+                        }
+                        setClearHistoryOpen(false);
+                      }
                     });
                   }}
                 >

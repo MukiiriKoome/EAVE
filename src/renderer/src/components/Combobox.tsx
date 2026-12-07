@@ -8,9 +8,9 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "../lib/utils";
 import { AlertCircle, Check, ChevronDown, Loader2, X } from "./icons";
-import { Popover } from "./ui";
 
 export interface ComboboxOption {
   value: string;
@@ -124,30 +124,6 @@ export function Combobox({
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
     const currentEnabledPos = enabledIndices.indexOf(highlightedIndex);
 
-    // Type-ahead: jump to first option matching typed characters
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const searchChar = e.key.toLowerCase();
-      const nextMatch = filteredOptions.findIndex(
-        (opt, idx) => !opt.disabled && idx > highlightedIndex && opt.label.toLowerCase().startsWith(searchChar),
-      );
-      if (nextMatch >= 0) {
-        e.preventDefault();
-        setHighlightedIndex(nextMatch);
-        if (!isOpen) setIsOpen(true);
-        return;
-      }
-      // Wrap around to first match
-      const firstMatch = filteredOptions.findIndex(
-        (opt) => !opt.disabled && opt.label.toLowerCase().startsWith(searchChar),
-      );
-      if (firstMatch >= 0) {
-        e.preventDefault();
-        setHighlightedIndex(firstMatch);
-        if (!isOpen) setIsOpen(true);
-        return;
-      }
-    }
-
     switch (e.key) {
       case "ArrowDown": {
         e.preventDefault();
@@ -254,6 +230,45 @@ export function Combobox({
     }
   }, [filterText, isOpen]);
 
+  const [portalStyle, setPortalStyle] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || disabled) {
+      setPortalStyle(null);
+      return;
+    }
+    const updatePos = (): void => {
+      const el = inputRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const margin = 8;
+      const maxH = 300;
+      const spaceBelow = window.innerHeight - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+      const availHeight = Math.max(120, Math.min(maxH, openAbove ? spaceAbove : spaceBelow));
+      const top = openAbove ? Math.max(margin, rect.top - availHeight - 6) : rect.bottom + 6;
+      setPortalStyle({
+        top,
+        left: Math.max(margin, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 220) - margin)),
+        width: Math.max(rect.width, 220),
+        maxHeight: availHeight,
+      });
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
+  }, [isOpen, disabled]);
+
   const handleClear = (e: MouseEvent<HTMLButtonElement>): void => {
     e.preventDefault();
     e.stopPropagation();
@@ -343,75 +358,83 @@ export function Combobox({
         )}
       </div>
 
-      <Popover
-        open={isOpen && !disabled}
-        onClose={closeAndResetFilter}
-        align="left"
-        widthClass="w-full max-w-[360px]"
-        ariaLabel={ariaLabel}
-        role="presentation"
-        className="max-h-[300px] overflow-auto"
-      >
-        <div id={listboxId} role="listbox" aria-label={ariaLabel} aria-multiselectable="false">
-          {loading ? (
-            <div className="flex items-center gap-2 px-4 py-3 text-ink-muted">
-              <Loader2 size={14} strokeWidth={1.5} className="animate-spin" aria-hidden="true" />
-              <span>{loadingMessage}</span>
-            </div>
-          ) : filteredOptions.length === 0 ? (
-            <div className="px-4 py-3 text-center text-ink-muted">{emptyMessage}</div>
-          ) : (
-            filteredOptions.map((option, index) => {
-              const isHighlighted = index === highlightedIndex;
-              const isSelected = option.value === value && !isEditing;
-              return (
-                <div
-                  key={option.value}
-                  id={`${listboxId}-option-${index}`}
-                  role="option"
-                  aria-selected={isSelected}
-                  aria-disabled={option.disabled || undefined}
-                  className={cn(
-                    "flex cursor-pointer items-start gap-2.5 px-3 py-2",
-                    "hover:bg-bg-hover",
-                    isHighlighted && "bg-accent-soft outline-none",
-                    option.disabled && "pointer-events-none opacity-40",
-                  )}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    if (!option.disabled) selectOption(option);
-                  }}
-                  onMouseEnter={() => !option.disabled && setHighlightedIndex(index)}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={cn(
-                        "truncate font-caption1 leading-snug",
-                        isSelected ? "font-medium text-ink-primary" : "text-ink-secondary",
-                      )}
-                    >
-                      {option.label}
-                    </div>
-                    {option.description && (
-                      <div className="mt-0.5 truncate font-caption2 text-ink-muted">
-                        {option.description}
-                      </div>
-                    )}
-                  </div>
-                  {isSelected && (
-                    <Check
-                      size={14}
-                      strokeWidth={2}
-                      className="mt-0.5 shrink-0 text-accent"
-                      aria-hidden="true"
-                    />
-                  )}
+      {isOpen && !disabled && portalStyle && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel}
+              aria-multiselectable="false"
+              style={{
+                position: "fixed",
+                top: `${portalStyle.top}px`,
+                left: `${portalStyle.left}px`,
+                width: `${portalStyle.width}px`,
+                maxHeight: `${portalStyle.maxHeight}px`,
+              }}
+              className="z-[var(--z-tooltip)] overflow-auto rounded-xl border border-line bg-bg-popover py-1 shadow-popover"
+            >
+              {loading ? (
+                <div className="flex items-center gap-2 px-4 py-3 text-ink-muted">
+                  <Loader2 size={14} strokeWidth={1.5} className="animate-spin" aria-hidden="true" />
+                  <span>{loadingMessage}</span>
                 </div>
-              );
-            })
-          )}
-        </div>
-      </Popover>
+              ) : filteredOptions.length === 0 ? (
+                <div className="px-4 py-3 text-center text-ink-muted">{emptyMessage}</div>
+              ) : (
+                filteredOptions.map((option, index) => {
+                  const isHighlighted = index === highlightedIndex;
+                  const isSelected = option.value === value && !isEditing;
+                  return (
+                    <div
+                      key={option.value}
+                      id={`${listboxId}-option-${index}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-disabled={option.disabled || undefined}
+                      className={cn(
+                        "flex cursor-pointer items-start gap-2.5 px-3 py-2",
+                        "hover:bg-bg-hover",
+                        isHighlighted && "bg-accent-soft outline-none",
+                        option.disabled && "pointer-events-none opacity-40",
+                      )}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        if (!option.disabled) selectOption(option);
+                      }}
+                      onMouseEnter={() => !option.disabled && setHighlightedIndex(index)}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={cn(
+                            "truncate font-caption1 leading-snug",
+                            isSelected ? "font-medium text-ink-primary" : "text-ink-secondary",
+                          )}
+                        >
+                          {option.label}
+                        </div>
+                        {option.description && (
+                          <div className="mt-0.5 truncate font-caption2 text-ink-muted">
+                            {option.description}
+                          </div>
+                        )}
+                      </div>
+                      {isSelected && (
+                        <Check
+                          size={14}
+                          strokeWidth={2}
+                          className="mt-0.5 shrink-0 text-accent"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
 
       <div ref={liveRegionRef} aria-live="polite" aria-atomic="true" className="sr-only" />
     </div>

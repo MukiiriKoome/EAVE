@@ -25,6 +25,7 @@ export interface AudioEngineOptions {
   onError?: (message: string) => void;
   onFeedback?: (fb: FormattedFeedback) => void;
   onChannelStatus?: (status: AudioChannelStatus) => void;
+  onAllSourcesDisconnected?: () => void;
 }
 
 const MIN_UTTERANCE_SEC = 0.35;
@@ -35,7 +36,8 @@ interface Channel {
   speaker: Speaker;
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
-  processor: ScriptProcessorNode;
+  worklet?: AudioWorkletNode;
+  processor?: ScriptProcessorNode;
   sink: GainNode;
   collecting: boolean;
   buffer: Float32Array[];
@@ -209,10 +211,26 @@ export class AudioEngine {
   private channels: Channel[] = [];
   private stopping = false;
   private startSeq = 0;
+  private workletReady = false;
   private onDeviceChange: (() => void) | null = null;
   private channelStatus: AudioChannelStatus = { micActive: false, systemActive: false };
 
   constructor(private opts: AudioEngineOptions) {}
+
+  /** Updates live VAD threshold and silence duration while audio capture is active. */
+  updateTuning(patch: { vadThreshold?: number; silenceMs?: number }): void {
+    if (typeof patch.vadThreshold === "number" && Number.isFinite(patch.vadThreshold)) {
+      this.opts.vadThreshold = Math.max(0.002, Math.min(0.2, patch.vadThreshold));
+    }
+    if (typeof patch.silenceMs === "number" && Number.isFinite(patch.silenceMs)) {
+      this.opts.silenceMs = Math.max(200, Math.min(5000, Math.round(patch.silenceMs)));
+    }
+  }
+
+  /** Returns active clamped VAD threshold and silence duration. */
+  getTuning(): { vadThreshold: number; silenceMs: number } {
+    return { vadThreshold: this.opts.vadThreshold, silenceMs: this.opts.silenceMs };
+  }
 
   private notifyDisconnect(speaker: Speaker, ch?: Channel): void {
     if (this.stopping) return;
@@ -228,6 +246,11 @@ export class AudioEngine {
     this.opts.onChannelStatus?.({ ...this.channelStatus });
     this.opts.onFeedback?.(fb);
     this.opts.onError?.(fb.message);
+    if (this.channels.length > 0 && this.channels.every((c) => c.reportedEnded)) {
+      const onAll = this.opts.onAllSourcesDisconnected;
+      this.stop();
+      onAll?.();
+    }
   }
 
   async start(): Promise<void> {
@@ -256,6 +279,24 @@ export class AudioEngine {
         await ctx.resume();
       }
       if (this.stopping || seq !== this.startSeq) return;
+
+      this.workletReady = false;
+      if (
+        typeof AudioWorkletNode !== "undefined" &&
+        ctx.audioWorklet &&
+        typeof window !== "undefined"
+      ) {
+        try {
+          const workletUrl = new URL("./vadCaptureWorklet.js", window.location.href).href;
+          await ctx.audioWorklet.addModule(workletUrl);
+          if (this.stopping || seq !== this.startSeq) return;
+          this.workletReady = true;
+        } catch {
+          // Gracefully fall back to ScriptProcessorNode if worklet fails under CSP or test mocks.
+          this.workletReady = false;
+        }
+      }
+
       const rate = ctx.sampleRate;
 
       if (this.opts.micEnabled) {
@@ -320,7 +361,8 @@ export class AudioEngine {
       if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
         this.onDeviceChange = (): void => {
           if (this.stopping) return;
-          for (const ch of this.channels) {
+          for (const ch of [...this.channels]) {
+            if (this.stopping) break;
             const tracks = ch.stream.getAudioTracks();
             if (tracks.length > 0 && tracks.every((t) => t.readyState === "ended")) {
               this.notifyDisconnect(ch.speaker, ch);
@@ -335,10 +377,37 @@ export class AudioEngine {
     }
   }
 
+  private processAudioChunk(
+    speaker: Speaker,
+    ch: Channel,
+    input: Float32Array,
+    rate: number,
+    maxSamples: number,
+    cloneForBuffer: boolean,
+  ): void {
+    if (this.stopping) return;
+    const level = rms(input);
+    this.opts.onLevel?.(speaker, level);
+    const now = performance.now();
+
+    if (level > this.opts.vadThreshold) {
+      ch.collecting = true;
+      ch.lastVoiceTs = now;
+      ch.buffer.push(cloneForBuffer ? new Float32Array(input) : input);
+      ch.bufferLen += input.length;
+      if (ch.bufferLen >= maxSamples) this.flush(speaker, ch, rate);
+    } else if (ch.collecting) {
+      ch.buffer.push(cloneForBuffer ? new Float32Array(input) : input);
+      ch.bufferLen += input.length;
+      if (ch.bufferLen >= maxSamples || now - ch.lastVoiceTs >= this.opts.silenceMs) {
+        this.flush(speaker, ch, rate);
+      }
+    }
+  }
+
   private addChannel(speaker: Speaker, stream: MediaStream, rate: number): Channel | undefined {
     if (!this.ctx) return undefined;
     const source = this.ctx.createMediaStreamSource(stream);
-    const processor = this.ctx.createScriptProcessor(4096, 1, 1);
     const sink = this.ctx.createGain();
     sink.gain.value = 0;
 
@@ -346,7 +415,6 @@ export class AudioEngine {
       speaker,
       stream,
       source,
-      processor,
       sink,
       collecting: false,
       buffer: [],
@@ -356,26 +424,33 @@ export class AudioEngine {
 
     const maxSamples = Math.min(MAX_BUFFER_SAMPLES, Math.ceil(rate * MAX_UTTERANCE_SEC));
 
-    processor.onaudioprocess = (e): void => {
-      if (this.stopping) return;
-      const input = e.inputBuffer.getChannelData(0);
-      const level = rms(input);
-      this.opts.onLevel?.(speaker, level);
-      const now = performance.now();
-
-      if (level > this.opts.vadThreshold) {
-        ch.collecting = true;
-        ch.lastVoiceTs = now;
-        ch.buffer.push(new Float32Array(input));
-        ch.bufferLen += input.length;
-        if (ch.bufferLen >= maxSamples) this.flush(speaker, ch, rate);
-      } else if (ch.collecting) {
-        ch.buffer.push(new Float32Array(input));
-        ch.bufferLen += input.length;
-        if (ch.bufferLen >= maxSamples || now - ch.lastVoiceTs >= this.opts.silenceMs) {
-          this.flush(speaker, ch, rate);
-        }
+    if (this.workletReady) {
+      try {
+        const worklet = new AudioWorkletNode(this.ctx, "eave-vad-capture", {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+        });
+        ch.worklet = worklet;
+        worklet.port.onmessage = (ev: MessageEvent<{ chunk?: Float32Array }>): void => {
+          const chunk = ev.data?.chunk;
+          if (!chunk || chunk.length === 0) return;
+          this.processAudioChunk(speaker, ch, chunk, rate, maxSamples, false);
+        };
+        source.connect(worklet);
+        worklet.connect(sink);
+        sink.connect(this.ctx.destination);
+        this.channels.push(ch);
+        return ch;
+      } catch {
+        ch.worklet = undefined;
       }
+    }
+
+    const processor = this.ctx.createScriptProcessor(4096, 1, 1);
+    ch.processor = processor;
+    processor.onaudioprocess = (e): void => {
+      this.processAudioChunk(speaker, ch, e.inputBuffer.getChannelData(0), rate, maxSamples, true);
     };
 
     source.connect(processor);
@@ -415,9 +490,15 @@ export class AudioEngine {
         ch.buffer = [];
         ch.bufferLen = 0;
         ch.collecting = false;
-        ch.processor.onaudioprocess = null;
+        if (ch.worklet) {
+          ch.worklet.port.onmessage = null;
+          ch.worklet.disconnect();
+        }
+        if (ch.processor) {
+          ch.processor.onaudioprocess = null;
+          ch.processor.disconnect();
+        }
         ch.source.disconnect();
-        ch.processor.disconnect();
         ch.sink.disconnect();
         // Explicitly clear onended on the tracked track before stopping.
         if (ch.trackRef) {

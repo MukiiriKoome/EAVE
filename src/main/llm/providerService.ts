@@ -20,6 +20,7 @@ import {
   LLM_PROVIDER_ORDER,
   PROVIDER_CATALOG,
   resolveConnectionTestTarget,
+  validateProviderBaseUrl,
 } from "../../shared/providers";
 import type {
   LlmProviderId,
@@ -77,29 +78,30 @@ export function resolveOpenAiCompatibleTarget(
       baseURL: PROVIDER_CATALOG.fireworks.apiBaseUrl,
     };
   }
-  if (provider === "ollama") {
-    const rawUrl = settings.endpoints.ollamaBaseUrl.trim();
+  if (provider === "ollama" || provider === "openai-compatible") {
+    const rawUrl = (
+      provider === "ollama"
+        ? settings.endpoints.ollamaBaseUrl
+        : settings.endpoints.openaiCompatibleBaseUrl
+    ).trim();
     if (!rawUrl) {
-      const formatted = formatConnectionTestError("ollama", model, null, {
+      const formatted = formatConnectionTestError(provider, model, null, {
         missingEndpoint: true,
       });
-      throw new ProviderConfigError("ollama", model, "missingEndpoint", formatted.message);
+      throw new ProviderConfigError(provider, model, "missingEndpoint", formatted.message);
+    }
+    const urlCheck = validateProviderBaseUrl(rawUrl);
+    if (!urlCheck.ok) {
+      throw new ProviderConfigError(provider, model, "missingEndpoint", urlCheck.error);
+    }
+    if (provider === "ollama") {
+      return {
+        baseURL: `${urlCheck.normalized}/v1`,
+        apiKey: "ollama",
+      };
     }
     return {
-      baseURL: `${rawUrl.replace(/\/$/, "")}/v1`,
-      apiKey: "ollama",
-    };
-  }
-  if (provider === "openai-compatible") {
-    const rawUrl = settings.endpoints.openaiCompatibleBaseUrl.trim();
-    if (!rawUrl) {
-      const formatted = formatConnectionTestError("openai-compatible", model, null, {
-        missingEndpoint: true,
-      });
-      throw new ProviderConfigError("openai-compatible", model, "missingEndpoint", formatted.message);
-    }
-    return {
-      baseURL: rawUrl.replace(/\/$/, ""),
+      baseURL: urlCheck.normalized,
       // Never fall back to settings.apiKeys.openai for custom endpoints so OpenAI credentials cannot leak to third-party servers.
       apiKey: (settings.apiKeys["openai-compatible"] || "").trim() || "none",
     };
@@ -438,7 +440,7 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
         ctrl.abort();
       }, timeoutMs);
       try {
-        return await doFetch(url, { headers, signal: ctrl.signal });
+        return await doFetch(url, { headers, signal: ctrl.signal, redirect: "error" });
       } finally {
         clearTimeout(t);
         listController.signal.removeEventListener("abort", onOuterAbort);
@@ -513,13 +515,14 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
         const json = (await resp.json()) as { data?: unknown[] };
         details = filterOpenAiTextModels(Array.isArray(json.data) ? json.data : []);
       } else if (provider === "ollama") {
-        const base = settings.endpoints.ollamaBaseUrl.trim().replace(/\/$/, "");
-        if (!base) {
+        const rawBase = settings.endpoints.ollamaBaseUrl.trim();
+        const urlCheck = rawBase ? validateProviderBaseUrl(rawBase) : null;
+        if (!urlCheck || !urlCheck.ok) {
           const res = makeFallbackDiscovery(provider, { status: "fallback" });
           opts.sink?.onModelDiscovery?.(provider, res, settings);
           return res;
         }
-        const resp = await fetchWithTimeout(`${base}/api/tags`, {});
+        const resp = await fetchWithTimeout(`${urlCheck.normalized}/api/tags`, {});
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
         }

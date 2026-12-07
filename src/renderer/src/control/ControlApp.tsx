@@ -155,6 +155,13 @@ export function ControlApp(): JSX.Element {
   }, [settings]);
 
   const pipelineRef = useRef<Pipeline | null>(null);
+  const conversationHydratedRef = useRef(false);
+  const skipNextConversationSaveRef = useRef(false);
+  const prevCaptureSourceRef = useRef<{
+    micEnabled: boolean;
+    systemEnabled: boolean;
+    micDeviceId: string;
+  } | null>(null);
 
   const openSettings = useCallback(
     (sec: SettingsSection = "ai"): void => {
@@ -232,6 +239,136 @@ export function ControlApp(): JSX.Element {
     };
   }, [setSettings]);
 
+  // Restore saved general (non-interview) conversation history once on launch when enabled.
+  useEffect(() => {
+    if (!settings || conversationHydratedRef.current) return;
+    conversationHydratedRef.current = true;
+    if (
+      settings.behavior.retainConversationHistory === false ||
+      settings.context.persona === "interview"
+    ) {
+      return;
+    }
+    void window.keet.conversation
+      ?.get()
+      .then((snap) => {
+        if (!snap) return;
+        const st = useStore.getState();
+        if (
+          st.listening ||
+          st.activeInterviewSession ||
+          st.sessionContext.liveInterviewContext?.locked ||
+          st.transcript.length > 0 ||
+          st.previousAnswers.length > 0 ||
+          st.answer.trim().length > 0
+        ) {
+          return;
+        }
+        const curSettings = st.settings;
+        if (
+          !curSettings ||
+          curSettings.behavior.retainConversationHistory === false ||
+          curSettings.context.persona === "interview"
+        ) {
+          return;
+        }
+        const p = pipelineRef.current;
+        if (!p) return;
+        skipNextConversationSaveRef.current = true;
+        if (p.hydrateSavedConversation(snap)) {
+          st.hydratePersistedConversation(snap, p.getSessionGeneration());
+          if (snap.lastQuestion) {
+            setLastFocus(snap.lastQuestion);
+          }
+        }
+      })
+      .catch(() => undefined);
+  }, [settings]);
+
+  // Debounce-persist general (non-interview) conversations to local disk.
+  useEffect(() => {
+    let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastSignature = "";
+
+    const unsubscribe = useStore.subscribe((st) => {
+      if (!conversationHydratedRef.current) return;
+      const s = st.settings;
+      if (!s) return;
+      if (
+        s.behavior.retainConversationHistory === false ||
+        s.context.persona === "interview" ||
+        st.activeInterviewSession ||
+        st.sessionContext.liveInterviewContext?.locked ||
+        st.answering
+      ) {
+        if (saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        return;
+      }
+      if (
+        st.transcript.length === 0 &&
+        st.previousAnswers.length === 0 &&
+        !st.answer.trim()
+      ) {
+        return;
+      }
+      const lastTranscriptId = st.transcript[st.transcript.length - 1]?.id ?? "";
+      const signature = `${st.transcript.length}:${lastTranscriptId}:${st.previousAnswers.length}:${st.answer.length}:${s.context.persona}`;
+      if (signature === lastSignature) return;
+      lastSignature = signature;
+
+      if (skipNextConversationSaveRef.current) {
+        skipNextConversationSaveRef.current = false;
+        return;
+      }
+
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        const latest = useStore.getState();
+        const latestSettings = latest.settings;
+        if (
+          !latestSettings ||
+          latestSettings.behavior.retainConversationHistory === false ||
+          latestSettings.context.persona === "interview" ||
+          latest.activeInterviewSession ||
+          latest.sessionContext.liveInterviewContext?.locked ||
+          latest.answering
+        ) {
+          return;
+        }
+        void window.keet.conversation
+          ?.save({
+            version: 1,
+            updatedAt: Date.now(),
+            persona: latestSettings.context.persona,
+            transcript: latest.transcript.slice(-50),
+            previousAnswers: latest.previousAnswers.slice(-20).map((entry) => ({
+              id: entry.id,
+              question: entry.question,
+              text: entry.text,
+              providerLabel: entry.providerLabel,
+              durationMs: entry.durationMs,
+              createdAt: entry.createdAt,
+              ...(entry.shorter ? { shorter: true } : {}),
+              ...(entry.focusRole ? { focusRole: entry.focusRole } : {}),
+              ...(entry.focusSource ? { focusSource: entry.focusSource } : {}),
+            })),
+            lastQuestion: latest.activeQuestion || lastFocusRef.current || "",
+            answer: latest.answer,
+          })
+          .catch(() => undefined);
+      }, 900);
+    });
+
+    return () => {
+      if (saveTimer) clearTimeout(saveTimer);
+      unsubscribe();
+    };
+  }, []);
+
   // Reset in-flight/local connection test banner when active provider/model changes.
   const activeLlmProvider = settings?.llm.provider;
   const activeLlmModel = settings?.llm.model;
@@ -247,6 +384,43 @@ export function ControlApp(): JSX.Element {
       feedback.resolveBannersByPrefix("ai:missing-");
     }
   }, [settings]);
+
+  // Apply live VAD sensitivity / pause tuning and notify when capture sources change while listening.
+  const captureVadThreshold = settings?.capture.vadThreshold;
+  const captureSilenceMs = settings?.capture.silenceMs;
+  useEffect(() => {
+    if (captureVadThreshold === undefined && captureSilenceMs === undefined) return;
+    pipelineRef.current?.updateCaptureTuning({
+      vadThreshold: captureVadThreshold,
+      silenceMs: captureSilenceMs,
+    });
+  }, [captureVadThreshold, captureSilenceMs]);
+
+  const captureMicEnabled = settings?.capture.micEnabled;
+  const captureSystemEnabled = settings?.capture.systemEnabled;
+  const captureMicDeviceId = settings?.capture.micDeviceId ?? "";
+  useEffect(() => {
+    if (captureMicEnabled === undefined || captureSystemEnabled === undefined) return;
+    const prev = prevCaptureSourceRef.current;
+    const next = {
+      micEnabled: captureMicEnabled,
+      systemEnabled: captureSystemEnabled,
+      micDeviceId: captureMicDeviceId,
+    };
+    prevCaptureSourceRef.current = next;
+    if (
+      prev &&
+      useStore.getState().listening &&
+      (prev.micEnabled !== next.micEnabled ||
+        prev.systemEnabled !== next.systemEnabled ||
+        prev.micDeviceId !== next.micDeviceId)
+    ) {
+      feedback.info(
+        "Audio input changed — pause and resume listening to apply the new source.",
+        "audio:source-changed",
+      );
+    }
+  }, [captureMicEnabled, captureSystemEnabled, captureMicDeviceId]);
 
   // Track window visibility events for overlay button state & subtle feedback.
   useEffect(() => {
@@ -289,6 +463,13 @@ export function ControlApp(): JSX.Element {
       },
       onLevel: (speaker, level) => st().setAudioLevel(speaker, level),
       onChannelStatus: (status) => st().setAudioChannelStatus(status),
+      onAllSourcesDisconnected: () => {
+        st().setListening(false);
+        feedback.toast("Audio input disconnected — listening paused", {
+          tone: "warning",
+          dedupeKey: "audio:all-disconnected",
+        });
+      },
       onTranscribing: (active) => st().setTranscribing(active),
       onStatus: (s) => st().setStatus(s),
       onError: (m, meta) => {
@@ -338,9 +519,17 @@ export function ControlApp(): JSX.Element {
     });
     pipelineRef.current = pipeline;
     const onUnload = (): void => pipeline.endSession("app-shutdown");
+    const onPauseLiveAudio = (): void => {
+      if (pipeline.running) {
+        pipeline.pauseListening();
+        st().setListening(false);
+      }
+    };
     window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("eave:pause-live-audio", onPauseLiveAudio);
     return () => {
       window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("eave:pause-live-audio", onPauseLiveAudio);
       pipeline.endSession("app-shutdown");
     };
   }, []);
@@ -750,6 +939,36 @@ export function ControlApp(): JSX.Element {
       feedback.error(
         sanitizeErrorText(err) || "Couldn't reset Career records.",
         "career:reset-failed",
+      );
+    }
+  }, [setListening]);
+
+  const eraseAllLocalData = useCallback(async (): Promise<void> => {
+    try {
+      pipelineRef.current?.endSession("clear-session");
+      setLastFocus("");
+      setListening(false);
+      const freshSettings = await window.keet.app.eraseAllData();
+      clearUnsavedCvDraft();
+      clearPendingCvImport();
+      clearSelectedCvVersionId();
+      const st = useStore.getState();
+      st.setSettings(freshSettings);
+      st.clearConversation();
+      st.setActiveInterviewSession(null);
+      st.setInterviewError(null);
+      st.setInterviewConsentRequired(false);
+      st.setPendingContinueLiveSession(null);
+      st.setActiveLiveSessionRecordId(null);
+      const freshCareer = await window.keet.career?.get().catch(() => null);
+      if (freshCareer) setCareerProfile(freshCareer);
+      feedback.resolveBannersByPrefix("ai:");
+      feedback.resolveBanner("settings:save-failed");
+      feedback.success("All local Eave data erased from this device", "app:erased-all");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Couldn't erase all local data. Check folder permissions and try again.",
+        "app:erase-failed",
       );
     }
   }, [setListening]);
@@ -1265,9 +1484,16 @@ export function ControlApp(): JSX.Element {
             onAskManual={triggerManual}
             onStartLiveInterview={start}
             onClear={() => {
+              const cur = useStore.getState();
+              const isInterview =
+                cur.settings?.context.persona === "interview" ||
+                Boolean(cur.sessionContext.liveInterviewContext?.locked);
               pipelineRef.current?.endSession("clear-session");
               setLastFocus("");
               useStore.getState().clearConversation();
+              if (!isInterview) {
+                void window.keet.conversation?.clear().catch(() => undefined);
+              }
               feedback.resolveBannersByPrefix("ai:");
               feedback.info("Started a fresh session", "conversation:cleared");
             }}
@@ -1303,6 +1529,7 @@ export function ControlApp(): JSX.Element {
               onOpenOnboarding={() => setOnboardingOpen(true)}
               onOpenCareer={openCareer}
               onResetCareer={resetCareer}
+              onEraseAllData={eraseAllLocalData}
             />
           </Suspense>
         )}

@@ -21,6 +21,7 @@ import type { CareerBackupInspection } from "../../shared/api";
 import { isPlainObject, stripDangerousKeys } from "../../shared/ipcValidation";
 import {
   commitOriginalDocument,
+  deleteOriginalDocument,
   isValidStoredFileId,
   resolveSafeOriginalDocumentPath,
 } from "./originalDocuments";
@@ -328,6 +329,11 @@ function validateBackupProfilePayload(rawText: string): MasterProfile {
   assertRawCareerPayloadWithinLimit(parsed, MAX_CAREER_JSON_BYTES);
   const stripped = stripDangerousKeys(parsed);
 
+  if (typeof stripped.schemaVersion === "number" && stripped.schemaVersion > CAREER_SCHEMA_VERSION) {
+    throw new Error(
+      `This Career data was created by a newer version of Eave (schema v${stripped.schemaVersion}; supported up to v${CAREER_SCHEMA_VERSION}). Update Eave before importing it.`,
+    );
+  }
   if (typeof stripped.schemaVersion === "number" && stripped.schemaVersion >= CAREER_SCHEMA_VERSION) {
     if (!validateMasterProfile(stripped)) {
       throw new Error("Invalid MasterProfile backup format.");
@@ -779,36 +785,56 @@ export function commitStagedBackupRestore(
     throw new Error("Backup review session expired or could not be found. Re-select the backup file.");
   }
 
+  const existingBefore = new Set(
+    staged.profile.sourceDocuments
+      .map((d) => d.storedFileId)
+      .filter((id): id is string => Boolean(id && resolveSafeOriginalDocumentPath(id))),
+  );
   const restoredStoredIds = new Set<string>();
-  for (const orig of staged.originals) {
-    const committed = commitOriginalDocument({
-      fileName: orig.fileName,
-      format: orig.format,
-      data: orig.data,
-    });
-    if (committed.sha256 !== orig.sha256) {
-      throw new Error(`Restored file hash mismatch for "${orig.fileName}".`);
+  const newlyWrittenIds: string[] = [];
+  try {
+    for (const orig of staged.originals) {
+      const committed = commitOriginalDocument({
+        fileName: orig.fileName,
+        format: orig.format,
+        data: orig.data,
+      });
+      if (!existingBefore.has(committed.storedFileId)) {
+        newlyWrittenIds.push(committed.storedFileId);
+      }
+      if (committed.sha256 !== orig.sha256) {
+        throw new Error(`Restored file hash mismatch for "${orig.fileName}".`);
+      }
+      restoredStoredIds.add(committed.storedFileId);
     }
-    restoredStoredIds.add(committed.storedFileId);
+
+    const reconciledDocs = staged.profile.sourceDocuments.map((doc) => {
+      const existsLocally = Boolean(
+        doc.storedFileId &&
+          (restoredStoredIds.has(doc.storedFileId) || resolveSafeOriginalDocumentPath(doc.storedFileId)),
+      );
+      return {
+        ...doc,
+        binaryPreserved: existsLocally,
+      };
+    });
+
+    const nextProfile = normalizeMasterProfile({
+      ...staged.profile,
+      sourceDocuments: reconciledDocs,
+    });
+
+    const saved = saveProfileFn(nextProfile);
+    stagedRestores.delete(inspectionId);
+    return saved;
+  } catch (err) {
+    for (const id of newlyWrittenIds) {
+      try {
+        deleteOriginalDocument(id);
+      } catch {
+        // Best-effort rollback of newly restored binaries when commit fails.
+      }
+    }
+    throw err;
   }
-
-  const reconciledDocs = staged.profile.sourceDocuments.map((doc) => {
-    const existsLocally = Boolean(
-      doc.storedFileId &&
-        (restoredStoredIds.has(doc.storedFileId) || resolveSafeOriginalDocumentPath(doc.storedFileId)),
-    );
-    return {
-      ...doc,
-      binaryPreserved: existsLocally,
-    };
-  });
-
-  const nextProfile = normalizeMasterProfile({
-    ...staged.profile,
-    sourceDocuments: reconciledDocs,
-  });
-
-  const saved = saveProfileFn(nextProfile);
-  stagedRestores.delete(inspectionId);
-  return saved;
 }

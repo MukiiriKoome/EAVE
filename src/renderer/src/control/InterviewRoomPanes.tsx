@@ -426,7 +426,11 @@ export function InterviewEvaluatorPane({
             action={
               <div className="flex items-center gap-1.5">
                 {session.lastFailedSubmission ? (
-                  <Button variant="primary" size="xs" onClick={() => void retryFailedInterviewResponse()}>
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={() => void retryFailedInterviewResponse({ approveExternal: true })}
+                  >
                     Approve &amp; score response
                   </Button>
                 ) : null}
@@ -708,54 +712,53 @@ export function QuickInterviewPickerDialog({
 }): JSX.Element | null {
   const [configs, setConfigs] = useState<InterviewConfig[]>([]);
   const [sessions, setSessions] = useState<InterviewSession[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [archivedCvIds, setArchivedCvIds] = useState<Set<string>>(new Set());
   const busy = useStore((s) => s.interviewBusy);
 
-  if (!open) return null;
-
-  if (!loaded) {
-    setLoaded(true);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
     void window.keet.career
       .get()
       .then((profile) => {
-        if ("cvDrafts" in profile) {
-          setConfigs(profile.interviewConfigs ?? []);
-          setSessions(
-            (profile.interviewSessions ?? []).filter(
-              (s) => s.status === "paused" || s.status === "interrupted" || s.status === "active",
-            ),
-          );
-        }
+        if (!active || !("cvDrafts" in profile)) return;
+        setConfigs(profile.interviewConfigs ?? []);
+        setArchivedCvIds(
+          new Set(
+            (profile.cvDrafts ?? [])
+              .filter((d) => d.status === "archived")
+              .map((d) => d.id),
+          ),
+        );
+        setSessions(
+          (profile.interviewSessions ?? []).filter(
+            (s) => s.status === "paused" || s.status === "interrupted" || s.status === "active",
+          ),
+        );
       })
       .catch(() => undefined);
-  }
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  if (!open) return null;
 
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        setLoaded(false);
-        onClose();
-      }}
+      onClose={onClose}
       title="Start or Resume Practice Interview"
       description="Run a structured practice interview inside Conversations using your Interview Prep setup."
       footer={
         <>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setLoaded(false);
-              onClose();
-            }}
-          >
+          <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
           <Button
             variant="primary"
             size="sm"
             onClick={() => {
-              setLoaded(false);
               onClose();
               onOpenInterviewPrep();
             }}
@@ -791,10 +794,7 @@ export function QuickInterviewPickerDialog({
                   disabled={busy}
                   onClick={() => {
                     void resumeActiveInterview(sess.id).then((ok) => {
-                      if (ok) {
-                        setLoaded(false);
-                        onClose();
-                      }
+                      if (ok) onClose();
                     });
                   }}
                 >
@@ -810,7 +810,12 @@ export function QuickInterviewPickerDialog({
             <div className="font-caption2 font-semibold uppercase tracking-wide text-ink-muted">
               Saved Interview Configurations
             </div>
-            {configs.map((cfg) => (
+            {configs.map((cfg) => {
+              const cvUnavailable =
+                Boolean(cfg.selectedCvVersionId) &&
+                cfg.selectedCvVersionId !== "master" &&
+                archivedCvIds.has(cfg.selectedCvVersionId);
+              return (
               <div
                 key={cfg.id}
                 className="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3 py-2"
@@ -819,6 +824,7 @@ export function QuickInterviewPickerDialog({
                   <div className="font-body-strong text-ink-primary truncate">{cfg.title}</div>
                   <div className="font-caption2 text-ink-muted truncate">
                     {cfg.durationMinutes} min · {cfg.focusAreas.slice(0, 3).join(", ")}
+                    {cvUnavailable ? " · Linked CV archived (update in Prep)" : ""}
                   </div>
                 </div>
                 <Button
@@ -827,17 +833,15 @@ export function QuickInterviewPickerDialog({
                   disabled={busy}
                   onClick={() => {
                     void launchInterviewSession({ configId: cfg.id }).then((ok) => {
-                      if (ok) {
-                        setLoaded(false);
-                        onClose();
-                      }
+                      if (ok) onClose();
                     });
                   }}
                 >
                   Start
                 </Button>
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : sessions.length === 0 ? (
           <p className="font-caption1 text-ink-secondary">

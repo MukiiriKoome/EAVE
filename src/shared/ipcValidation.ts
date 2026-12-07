@@ -1,4 +1,5 @@
 import type { OverlaySyncPayload } from "./ipc";
+import { isLoopbackHostname, validateProviderBaseUrl } from "./providers";
 import type {
   BenchmarkRequest,
   CommunicationStylePreference,
@@ -10,12 +11,15 @@ import type {
   LlmRequest,
   LlmRequestAction,
   PersonaId,
+  PersistedConversationAnswer,
+  PersistedConversationSnapshot,
   RollingConversationSummary,
   RollingSummaryRequest,
   SessionContext,
   SessionLifecycleState,
   SettingsPatch,
   SttTranscribeRequest,
+  TranscriptEntry,
 } from "./types";
 import {
   looksLikeSecretValue,
@@ -222,9 +226,25 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
     } else {
       const next: Record<string, unknown> = {};
       const ollama = asBoundedString(out.endpoints.ollamaBaseUrl, 1024);
-      if (ollama !== undefined) next.ollamaBaseUrl = ollama;
+      if (ollama !== undefined) {
+        const trimmed = ollama.trim();
+        if (trimmed === "") {
+          next.ollamaBaseUrl = "";
+        } else {
+          const checked = validateProviderBaseUrl(trimmed);
+          if (checked.ok) next.ollamaBaseUrl = checked.normalized;
+        }
+      }
       const custom = asBoundedString(out.endpoints.openaiCompatibleBaseUrl, 1024);
-      if (custom !== undefined) next.openaiCompatibleBaseUrl = custom;
+      if (custom !== undefined) {
+        const trimmed = custom.trim();
+        if (trimmed === "") {
+          next.openaiCompatibleBaseUrl = "";
+        } else {
+          const checked = validateProviderBaseUrl(trimmed);
+          if (checked.ok) next.openaiCompatibleBaseUrl = checked.normalized;
+        }
+      }
       out.endpoints = next;
     }
   }
@@ -314,6 +334,10 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       }
       if (out.behavior.answerStyle === "concise" || out.behavior.answerStyle === "detailed") {
         next.answerStyle = out.behavior.answerStyle;
+      }
+      const retainConversationHistory = asBoolean(out.behavior.retainConversationHistory);
+      if (retainConversationHistory !== undefined) {
+        next.retainConversationHistory = retainConversationHistory;
       }
       out.behavior = next;
     }
@@ -818,6 +842,12 @@ export function validateRollingSummaryRequest(input: unknown): RollingSummaryReq
     turnsToSummarize: turns,
     fromTurnSeq: input.fromTurnSeq,
     toTurnSeq: input.toTurnSeq,
+    ...(typeof input.hasProtectedContext === "boolean"
+      ? { hasProtectedContext: input.hasProtectedContext }
+      : {}),
+    ...(typeof input.userConfirmedExternalSend === "boolean"
+      ? { userConfirmedExternalSend: input.userConfirmedExternalSend }
+      : {}),
   };
 }
 
@@ -883,6 +913,9 @@ export function validateSttRequest(input: unknown): SttTranscribeRequest | null 
     wav: wavBuffer,
     ...(requestId !== undefined ? { requestId } : {}),
     ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
+    ...(typeof input.userConfirmedExternalSend === "boolean"
+      ? { userConfirmedExternalSend: input.userConfirmedExternalSend }
+      : {}),
   };
 }
 
@@ -1018,8 +1051,10 @@ export function isAllowedExternalUrl(rawUrl: unknown): boolean {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    return parsed.hostname.length > 0;
+    if (!parsed.hostname) return false;
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:") return isLoopbackHostname(parsed.hostname);
+    return false;
   } catch {
     return false;
   }
@@ -1664,5 +1699,125 @@ export function validatePendingCvImportPayload(input: unknown): PendingCvImportS
     ...(format ? { format } : {}),
     ...(sha256 ? { sha256 } : {}),
     ...(byteSize ? { byteSize } : {}),
+  };
+}
+
+export const CONVERSATION_MAX_TRANSCRIPT_TURNS = 50;
+export const CONVERSATION_MAX_ANSWERS = 20;
+export const CONVERSATION_MAX_ANSWER_CHARS = 16_000;
+export const CONVERSATION_MAX_TURN_CHARS = 4_000;
+export const CONVERSATION_MAX_QUESTION_CHARS = 2_000;
+
+function scrubSecretText(text: string, maxChars: number): string {
+  const sliced = text.slice(0, maxChars);
+  const scrubbedLines = sliced
+    .split(/\r?\n/)
+    .map((line) => (looksLikeSecretValue(line) ? "[redacted credential]" : line));
+  const joined = scrubbedLines.join("\n");
+  return looksLikeSecretValue(joined) ? "[redacted credential]" : joined;
+}
+
+export function validatePersistedConversationPayload(
+  input: unknown,
+): PersistedConversationSnapshot {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid persisted conversation payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const persona = clean.persona;
+  if (persona === "interview") {
+    throw new Error("Interview sessions cannot be saved to general conversation history.");
+  }
+  if (
+    persona !== "meeting" &&
+    persona !== "sales" &&
+    persona !== "lecture" &&
+    persona !== "coding" &&
+    persona !== "custom"
+  ) {
+    throw new Error("Invalid conversation persona.");
+  }
+
+  const rawTranscript = Array.isArray(clean.transcript) ? clean.transcript : [];
+  const transcript: TranscriptEntry[] = [];
+  for (const item of rawTranscript.slice(-CONVERSATION_MAX_TRANSCRIPT_TURNS)) {
+    if (!isPlainObject(item)) continue;
+    const id = asBoundedString(item.id, 120)?.trim();
+    const speaker = item.speaker;
+    const rawText = typeof item.text === "string" ? item.text : "";
+    const text = scrubSecretText(rawText, CONVERSATION_MAX_TURN_CHARS).trim();
+    if (!id || (speaker !== "you" && speaker !== "them") || !text) continue;
+    const ts =
+      typeof item.ts === "number" && Number.isFinite(item.ts) && item.ts > 0
+        ? item.ts
+        : Date.now();
+    const source = item.source === "live" || item.source === "manual" ? item.source : undefined;
+    transcript.push({
+      id,
+      speaker,
+      ...(source ? { source } : {}),
+      text,
+      ts,
+      final: item.final !== false,
+    });
+  }
+
+  const rawAnswers = Array.isArray(clean.previousAnswers) ? clean.previousAnswers : [];
+  const previousAnswers: PersistedConversationAnswer[] = [];
+  for (const item of rawAnswers.slice(-CONVERSATION_MAX_ANSWERS)) {
+    if (!isPlainObject(item)) continue;
+    const id = asBoundedString(item.id, 120)?.trim();
+    const rawQuestion = typeof item.question === "string" ? item.question : "";
+    const rawAnswerText = typeof item.text === "string" ? item.text : "";
+    const question = scrubSecretText(rawQuestion, CONVERSATION_MAX_QUESTION_CHARS).trim();
+    const text = scrubSecretText(rawAnswerText, CONVERSATION_MAX_ANSWER_CHARS).trim();
+    if (!id || !text) continue;
+    const providerLabel = (asBoundedString(item.providerLabel, 120) ?? "").trim();
+    const durationMs =
+      typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
+        ? item.durationMs
+        : null;
+    const createdAt =
+      typeof item.createdAt === "number" && Number.isFinite(item.createdAt) && item.createdAt > 0
+        ? item.createdAt
+        : Date.now();
+    const focusRole =
+      item.focusRole === "user" || item.focusRole === "other" ? item.focusRole : undefined;
+    const focusSource =
+      item.focusSource === "live" || item.focusSource === "manual" ? item.focusSource : undefined;
+    previousAnswers.push({
+      id,
+      question,
+      text,
+      providerLabel,
+      durationMs,
+      createdAt,
+      ...(item.shorter === true ? { shorter: true } : {}),
+      ...(focusRole ? { focusRole } : {}),
+      ...(focusSource ? { focusSource } : {}),
+    });
+  }
+
+  const lastQuestion =
+    typeof clean.lastQuestion === "string"
+      ? scrubSecretText(clean.lastQuestion, CONVERSATION_MAX_QUESTION_CHARS).trim()
+      : "";
+  const answer =
+    typeof clean.answer === "string"
+      ? scrubSecretText(clean.answer, CONVERSATION_MAX_ANSWER_CHARS)
+      : "";
+  const updatedAt =
+    typeof clean.updatedAt === "number" && Number.isFinite(clean.updatedAt) && clean.updatedAt > 0
+      ? clean.updatedAt
+      : Date.now();
+
+  return {
+    version: 1,
+    updatedAt,
+    persona,
+    transcript,
+    previousAnswers,
+    lastQuestion,
+    answer,
   };
 }

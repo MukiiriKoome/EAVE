@@ -1,5 +1,5 @@
 import { app, BrowserWindow, safeStorage } from "electron";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   LLM_DEFAULT_MODELS,
@@ -59,7 +59,7 @@ export const DEFAULT_SETTINGS: Settings = {
     resume: "",
     jobDescription: "",
     extraContext: "",
-    persona: "interview",
+    persona: "meeting",
     customSystemPrompt: "",
   },
   profile: createEmptyProfile(),
@@ -68,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autoAnswer: true,
     autoAnswerQuestionsOnly: true,
     answerStyle: "concise",
+    retainConversationHistory: true,
   },
   overlay: {
     opacity: 0.95,
@@ -104,6 +105,7 @@ interface PersistedSettings extends Omit<Settings, "apiKeys"> {
 }
 
 let cache: Settings | null = null;
+let recoveredFromBackupNotice = false;
 let resolveOverlayWindow: (() => BrowserWindow | null) | null = null;
 
 export function registerOverlayWindowResolver(fn: () => BrowserWindow | null): void {
@@ -191,7 +193,12 @@ export function toRendererSettings(settings: Settings): RendererSettings {
   for (const p of API_KEY_PROVIDERS) {
     apiKeyStatus[p] = maskKey(apiKeys[p]);
   }
-  return { ...rest, apiKeyStatus, keyStorageEncrypted: canEncrypt() };
+  return {
+    ...rest,
+    apiKeyStatus,
+    keyStorageEncrypted: canEncrypt(),
+    recoveredFromBackup: recoveredFromBackupNotice,
+  };
 }
 
 export function toOverlayRendererSettings(settings: Settings): RendererSettings {
@@ -218,6 +225,7 @@ export function getSettings(): Settings {
   const platformInfo = getPlatformInfo();
   const target = settingsPath();
   const loaded = loadPersistedSettingsWithRecovery(target, getLegacySettingsPaths(target));
+  recoveredFromBackupNotice = Boolean(loaded.recoveredFromBackup);
   const raw = loaded.raw as PersistedSettings | null;
 
   if (raw) {
@@ -307,6 +315,40 @@ export function resetSettings(): RendererSettings {
   );
   const fresh = migrateProfileSettings(null, freshPrivacy);
   persist(fresh);
+  recoveredFromBackupNotice = false;
+  cache = fresh;
+  broadcast(fresh);
+  return toRendererSettings(fresh);
+}
+
+/** Dismisses the one-time backup recovery notice after user acknowledgment. */
+export function dismissSettingsBackupRecoveryNotice(): RendererSettings {
+  recoveredFromBackupNotice = false;
+  const current = getSettings();
+  broadcast(current);
+  return toRendererSettings(current);
+}
+
+/**
+ * Deletes persisted settings files (`settings.json`, `.bak`, `.corrupt`), resets
+ * in-memory state and API keys cleanly, and restores unconfigured defaults.
+ */
+export function eraseAllSettingsFiles(): RendererSettings {
+  const target = settingsPath();
+  for (const candidate of [target, `${target}.bak`, `${target}.corrupt`]) {
+    try {
+      rmSync(candidate, { force: true });
+    } catch {
+      // Best-effort removal of settings snapshots.
+    }
+  }
+  const freshPrivacy = migratePrivacySettings(
+    null,
+    structuredClone(DEFAULT_SETTINGS),
+    getPlatformInfo(),
+  );
+  const fresh = migrateProfileSettings(null, freshPrivacy);
+  recoveredFromBackupNotice = false;
   cache = fresh;
   broadcast(fresh);
   return toRendererSettings(fresh);

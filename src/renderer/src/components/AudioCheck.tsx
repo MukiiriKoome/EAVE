@@ -336,7 +336,7 @@ export function AudioCheck(): JSX.Element {
 
         <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
           <span className="font-caption1 text-ink-muted">
-            Source: {systemCheck.sourceLabel || "System loopback (requested when testing)"}
+            Source: {systemCheck.sourceLabel || "System call audio (requested when testing)"}
           </span>
           <LevelMeter level={systemCheck.level} active={testingSystem} label="Call level" />
         </div>
@@ -398,7 +398,7 @@ export function AudioCheck(): JSX.Element {
           </li>
           <li>
             <span className="font-medium text-ink-secondary">Unsupported OS capture:</span> On
-            macOS, install a virtual loopback device (e.g. BlackHole) if desktop audio is not
+            macOS, install a virtual audio driver (e.g. BlackHole) if desktop audio is not
             available natively.
           </li>
         </ul>

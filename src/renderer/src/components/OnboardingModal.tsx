@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { validateApiKey } from "@shared/feedback";
+import { validateProviderBaseUrl } from "@shared/providers";
 import {
   LLM_DEFAULT_MODELS,
   type LlmProviderId,
@@ -36,6 +37,9 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const [showKey, setShowKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState(false);
+  const [baseUrl, setBaseUrl] = useState("");
+  const [baseUrlError, setBaseUrlError] = useState<string | null>(null);
+  const [savingEndpoint, setSavingEndpoint] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
 
@@ -55,8 +59,27 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     if (!justOpened || !settings) return;
     setTestResult(null);
     setKeyError(null);
+    setBaseUrlError(null);
     setStep(isAiReady(settings).ready ? 2 : 1);
   }, [open, settings]);
+
+  useEffect(() => {
+    if (!open || !settings) return;
+    if (settings.llm.provider === "ollama") {
+      setBaseUrl(settings.endpoints.ollamaBaseUrl || "");
+    } else if (settings.llm.provider === "openai-compatible") {
+      setBaseUrl(settings.endpoints.openaiCompatibleBaseUrl || "");
+    } else {
+      setBaseUrl("");
+    }
+    setBaseUrlError(null);
+  }, [
+    open,
+    settings,
+    settings?.llm.provider,
+    settings?.endpoints.ollamaBaseUrl,
+    settings?.endpoints.openaiCompatibleBaseUrl,
+  ]);
 
   const stepPanelRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
@@ -87,6 +110,32 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
       setSettings(updated);
     } catch {
       feedback.toast("Could not switch provider", { tone: "error" });
+    }
+  };
+
+  const handleSaveBaseUrl = async (): Promise<void> => {
+    if (provider !== "ollama" && provider !== "openai-compatible") return;
+    const check = validateProviderBaseUrl(baseUrl);
+    if (!check.ok) {
+      setBaseUrlError(check.error);
+      return;
+    }
+    setSavingEndpoint(true);
+    setBaseUrlError(null);
+    try {
+      const updated = await window.keet.settings.set({
+        endpoints:
+          provider === "ollama"
+            ? { ollamaBaseUrl: check.normalized }
+            : { openaiCompatibleBaseUrl: check.normalized },
+      });
+      setSettings(updated);
+      setBaseUrl(check.normalized);
+      feedback.toast("Server URL saved", { tone: "success", dedupeKey: "onboarding:endpoint" });
+    } catch {
+      setBaseUrlError("Could not save server URL. Check the address and try again.");
+    } finally {
+      setSavingEndpoint(false);
     }
   };
 
@@ -167,7 +216,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const handleSkip = async (): Promise<void> => {
     try {
       const updated = await window.keet.settings.set({
-        onboarding: { completed: false, skipped: true },
+        onboarding: { completed: true, skipped: true },
       });
       setSettings(updated);
     } catch {
@@ -313,6 +362,41 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
               Free-tier limits and model availability depend on Google&apos;s current offering.
             </p>
           )}
+          {(provider === "ollama" || provider === "openai-compatible") && (
+            <div className="space-y-1.5">
+              <label className="block font-caption1 font-medium text-ink-secondary">
+                {provider === "ollama" ? "Ollama server URL" : "OpenAI-compatible base URL"}
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="url"
+                  className="flex-1"
+                  value={baseUrl}
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value);
+                    if (baseUrlError) setBaseUrlError(null);
+                  }}
+                  placeholder={
+                    provider === "ollama"
+                      ? "http://localhost:11434"
+                      : "https://your-endpoint.example/v1"
+                  }
+                  error={Boolean(baseUrlError)}
+                  autoComplete="off"
+                />
+                <Button
+                  variant="secondary"
+                  size="md"
+                  loading={savingEndpoint}
+                  disabled={!baseUrl.trim()}
+                  onClick={() => void handleSaveBaseUrl()}
+                >
+                  Save URL
+                </Button>
+              </div>
+              <FieldMessage message={baseUrlError} />
+            </div>
+          )}
           {needsKey && (
             <div className="space-y-1.5">
               <div className="flex items-center gap-2">
@@ -325,7 +409,15 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                       setApiKey(e.target.value);
                       if (keyError) setKeyError(null);
                     }}
-                    placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
+                    placeholder={
+                      provider === "openai-compatible"
+                        ? aiReady
+                          ? "Optional key configured — enter new key to replace"
+                          : "Optional API key (leave blank if not required)"
+                        : aiReady
+                          ? "Key configured — enter new key to replace"
+                          : "Paste API key"
+                    }
                     error={Boolean(keyError)}
                     autoComplete="off"
                   />
@@ -337,7 +429,15 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                       setApiKey(e.target.value);
                       if (keyError) setKeyError(null);
                     }}
-                    placeholder={aiReady ? "Key configured — enter new key to replace" : "Paste API key"}
+                    placeholder={
+                      provider === "openai-compatible"
+                        ? aiReady
+                          ? "Optional key configured — enter new key to replace"
+                          : "Optional API key (leave blank if not required)"
+                        : aiReady
+                          ? "Key configured — enter new key to replace"
+                          : "Paste API key"
+                    }
                     error={Boolean(keyError)}
                     autoComplete="off"
                   />
@@ -417,7 +517,11 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           <p className="font-body leading-relaxed text-ink-secondary">
             Ask a sample question below without starting a live call. When you&apos;re ready for a
             real meeting, click <strong className="text-ink-primary">Start listening</strong> or
-            toggle the floating assistant with <strong className="text-ink-primary">Ctrl+\</strong>.
+            toggle the floating assistant with{" "}
+            <strong className="text-ink-primary">
+              {typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌘+\\" : "Ctrl+\\"}
+            </strong>
+            .
           </p>
           <div className="flex items-center gap-2">
             <Input

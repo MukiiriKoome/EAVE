@@ -73,6 +73,7 @@ export const IPC = {
   careerRunWorkflow: "career:run-workflow",
   careerCancelWorkflow: "career:cancel-workflow",
   careerExportFile: "career:export-file",
+  careerPrintCv: "career:print-cv",
   careerExportArchive: "career:export-archive",
   careerInspectBackup: "career:inspect-backup",
   careerInspectBackupBuffer: "career:inspect-backup-buffer",
@@ -93,6 +94,11 @@ export const IPC = {
   liveInterviewUpsertSession: "live-interview:upsert-session",
   liveInterviewDeleteSession: "live-interview:delete-session",
 
+  // local general conversation history
+  conversationGet: "conversation:get",
+  conversationSave: "conversation:save",
+  conversationClear: "conversation:clear",
+
   // app
   appGetPlatform: "app:get-platform",
   appGetPrivacyStatus: "app:get-privacy-status",
@@ -101,6 +107,8 @@ export const IPC = {
   appHideControl: "app:hide-control",
   appSetMainContentProtection: "app:set-main-content-protection",
   appWindowEvent: "app:window-event",
+  appDismissBackupNotice: "app:dismiss-backup-notice",
+  appEraseAllData: "app:erase-all-data",
   appQuit: "app:quit",
   openExternal: "app:open-external",
 } as const;

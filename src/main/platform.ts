@@ -48,7 +48,7 @@ export function detectPlatformCapabilities(input: PlatformProbeInput): PlatformI
       captureProtection: "partial",
       captureSummary: "Partial on macOS (app-dependent)",
       captureDetail:
-        "Eave applies NSWindowSharingNone, which blocks legacy screenshots, but modern ScreenCaptureKit apps (Chrome, Zoom, OBS) on macOS 14+ can still capture it during full-desktop sharing. Share a single window or verify with a self-call.",
+        "Eave enables macOS window sharing protection for screenshots, though modern ScreenCaptureKit apps (Chrome, Zoom, OBS) on macOS 14+ can still capture it during full-desktop sharing. Share a single window or verify with a self-call.",
       nativeContentProtection: false,
     };
   }

@@ -17,6 +17,7 @@ import type {
   BenchmarkRunRecord,
   RollingSummaryRequest,
   RollingSummaryResult,
+  PersistedConversationSnapshot,
 } from "./types";
 import type { CareerProfileUnion, LiveInterviewSessionRecord } from "./career";
 import type {
@@ -226,6 +227,7 @@ export interface KeetApi {
       content: string;
       format: "md" | "html" | "txt" | "json" | "pdf";
     }) => Promise<{ cancelled: boolean; fileName?: string; error?: string }>;
+    printCv: (html: string) => Promise<{ ok: boolean; error?: string }>;
     exportArchive: () => Promise<{
       cancelled: boolean;
       fileName?: string;
@@ -311,6 +313,11 @@ export interface KeetApi {
     upsertSession: (record: LiveInterviewSessionRecord) => Promise<CareerProfileUnion>;
     deleteSession: (sessionId: string) => Promise<CareerProfileUnion>;
   };
+  conversation: {
+    get: () => Promise<PersistedConversationSnapshot | null>;
+    save: (snapshot: PersistedConversationSnapshot) => Promise<PersistedConversationSnapshot>;
+    clear: () => Promise<void>;
+  };
   app: {
     getPlatform: () => Promise<PlatformInfo>;
     getPrivacyStatus: () => Promise<PrivacyRuntimeStatus>;
@@ -320,6 +327,8 @@ export interface KeetApi {
     setMainContentProtection: (enabled: boolean) => void;
     panicToggle: () => void;
     quit: () => void;
+    dismissBackupNotice: () => Promise<RendererSettings>;
+    eraseAllData: () => Promise<RendererSettings>;
     openExternal: (url: string) => void;
     copyText: (text: string) => void;
     onWindowEvent: (cb: (event: AppWindowEvent) => void) => () => void;

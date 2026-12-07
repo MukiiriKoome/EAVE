@@ -18,7 +18,7 @@ const FLOW_STEPS = [
     title: "Audio input",
     subtitle: "Control renderer",
     detail:
-      "Captures your microphone and call loopback audio with energy VAD while listening is active.",
+      "Captures your microphone and call audio with automatic speech detection while listening is active.",
     icon: Mic,
   },
   {

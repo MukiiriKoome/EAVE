@@ -9,7 +9,7 @@ import { resolveDefaultCvSelection } from "./careerLifecycle";
 import { selectCareerContextBlocks } from "./careerContext";
 import { assessCvExtractionQuality } from "./cvImport";
 import { looksLikeSecretValue } from "./profile";
-import { PROVIDER_CATALOG } from "./providers";
+import { isExternalProviderDestination, PROVIDER_CATALOG } from "./providers";
 import type {
   ConversationTurn,
   LiveInterviewContextSnapshot,
@@ -18,6 +18,7 @@ import type {
   LiveInterviewEvidenceItem,
   LlmRequest,
   RollingConversationSummary,
+  RollingSummaryRequest,
   Settings,
 } from "./types";
 
@@ -1280,15 +1281,15 @@ export type ExternalConsentEvaluation =
 /**
  * Evaluates whether sending career / live-interview context to the active LLM
  * provider is permitted under `allowExternalAiProcessing` and explicit session consent.
- * Local Ollama is always permitted; cloud providers never silently leak personal Career Memory.
+ * Uses actual endpoint destination so remote Ollama servers still require external consent.
  */
 export function evaluateLiveExternalConsent(
-  settings: Pick<Settings, "llm" | "context">,
+  settings: Pick<Settings, "llm" | "context"> & { endpoints?: Partial<Settings["endpoints"]> },
   career: CareerProfileUnion | null,
   req: Pick<LlmRequest, "sessionContext" | "userConfirmedExternalSend">,
 ): ExternalConsentEvaluation {
   const provider = settings.llm.provider;
-  if (provider === "ollama") {
+  if (!isExternalProviderDestination(provider, settings.endpoints)) {
     return { action: "allow" };
   }
 
@@ -1306,7 +1307,7 @@ export function evaluateLiveExternalConsent(
       return {
         action: "block",
         reason: "external-consent-disabled",
-        message: `External AI processing is off. Allow external AI processing for this session in Live Interview setup/Settings or switch to local Ollama before sending your CV and interview context to ${providerLabel}.`,
+        message: `External AI processing is off. Allow external AI processing for this session in Live Interview setup/Settings or switch to a local model on this device before sending your CV and interview context to ${providerLabel}.`,
       };
     }
     return { action: "allow" };
@@ -1331,4 +1332,58 @@ export function evaluateLiveExternalConsent(
   }
 
   return { action: "allow" };
+}
+
+/**
+ * Evaluates whether background rolling summarization (`llm:summarize`) may call
+ * an external AI provider when protected CV / interview context or Career Memory is active.
+ */
+export function evaluateRollingSummaryExternalConsent(
+  settings: Pick<Settings, "llm" | "context"> & { endpoints?: Partial<Settings["endpoints"]> },
+  career: CareerProfileUnion | null,
+  req: Pick<RollingSummaryRequest, "persona" | "hasProtectedContext" | "userConfirmedExternalSend">,
+): ExternalConsentEvaluation {
+  const provider = settings.llm.provider;
+  if (!isExternalProviderDestination(provider, settings.endpoints)) {
+    return { action: "allow" };
+  }
+  if (!career || career.contextSettings.allowExternalAiProcessing || req.userConfirmedExternalSend) {
+    return { action: "allow" };
+  }
+
+  const careerEnabledForMode = Boolean(
+    career.contextSettings.enabled && career.contextSettings.allowedModes[req.persona],
+  );
+  if (req.hasProtectedContext || req.persona === "interview" || careerEnabledForMode) {
+    return {
+      action: "block",
+      reason: "external-consent-disabled",
+      message: "Background conversation summary paused while external AI processing is off.",
+    };
+  }
+
+  return { action: "allow" };
+}
+
+/**
+ * Evaluates whether Cloud Speech-to-Text (`openai` / `groq`) is permitted to transmit
+ * captured microphone and call audio off-device under external AI consent settings.
+ */
+export function evaluateCloudSttExternalConsent(
+  settings: Pick<Settings, "stt">,
+  career: CareerProfileUnion | null,
+  req?: { userConfirmedExternalSend?: boolean },
+): ExternalConsentEvaluation {
+  if (settings.stt.provider === "local-whisper") {
+    return { action: "allow" };
+  }
+  if (!career || career.contextSettings.allowExternalAiProcessing || req?.userConfirmedExternalSend) {
+    return { action: "allow" };
+  }
+  return {
+    action: "block",
+    reason: "external-consent-disabled",
+    message:
+      "External AI processing is off. Enable External AI processing in Career Memory / Settings or switch transcription to Local Whisper before sending audio to cloud STT.",
+  };
 }

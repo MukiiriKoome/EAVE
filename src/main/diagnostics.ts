@@ -1,5 +1,5 @@
 import { app } from "electron";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   appendRequestMetric,
@@ -25,6 +25,7 @@ import type {
   Settings,
   TestConnectionResult,
 } from "@shared/types";
+import { writeJsonAtomicDurable } from "./atomicWrite";
 import { safeSendToWebContents } from "./safeIpc";
 import { getControlWindow } from "./windows";
 
@@ -87,20 +88,10 @@ function loadStore(): PersistedDiagnostics {
 
 function persistStore(state: PersistedDiagnostics): void {
   try {
-    const target = diagnosticsPath();
-    const tmp = `${target}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
-    try {
-      chmodSync(tmp, 0o600);
-    } catch {
-      // Non-POSIX filesystems ignore POSIX mode bits.
-    }
-    renameSync(tmp, target);
-    try {
-      chmodSync(target, 0o600);
-    } catch {
-      // Non-POSIX filesystems ignore POSIX mode bits.
-    }
+    writeJsonAtomicDurable(diagnosticsPath(), state, {
+      skipBackup: true,
+      validate: (parsed) => isPlainObject(parsed),
+    });
   } catch (err) {
     console.warn("[diagnostics] failed to persist metrics:", err instanceof Error ? err.message : String(err));
   }
@@ -259,4 +250,17 @@ export function clearDiagnosticsHistory(settings: Settings): DiagnosticsSnapshot
   const snap = getDiagnosticsSnapshot(settings);
   broadcastDiagnostics(settings);
   return snap;
+}
+
+/** Deletes local `diagnostics.json` and any `.bak`/`.corrupt` siblings, clearing memory cache. */
+export function eraseDiagnosticsFile(): void {
+  storeCache = { requests: [], benchmarks: [], health: {} };
+  try {
+    const target = diagnosticsPath();
+    for (const candidate of [target, `${target}.bak`, `${target}.corrupt`]) {
+      rmSync(candidate, { force: true });
+    }
+  } catch {
+    // Best-effort cleanup during full local data erase.
+  }
 }

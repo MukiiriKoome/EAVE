@@ -1,5 +1,5 @@
 import { classifyProviderError, formatProviderError, redactSecrets } from "../shared/feedback";
-import { getProviderSelectedModel } from "../shared/providers";
+import { getProviderSelectedModel, isExternalProviderDestination } from "../shared/providers";
 import type { LlmConversation, LlmProviderId, ModelInfo, Settings } from "../shared/types";
 import { isMasterProfile, normalizeMasterProfile, type CareerProfileUnion, type MasterProfile } from "../shared/career";
 import {
@@ -251,7 +251,7 @@ function checkExternalConsent(
   career: CareerProfileUnion,
   userConfirmedExternalSend?: boolean,
 ): boolean {
-  if (settings.llm.provider === "ollama") return true;
+  if (!isExternalProviderDestination(settings.llm.provider, settings.endpoints)) return true;
   if (career.contextSettings.allowExternalAiProcessing) return true;
   return Boolean(userConfirmedExternalSend);
 }
@@ -291,7 +291,7 @@ export async function startInterviewSessionWithTransport(opts: {
     };
   }
 
-  const readyCheck = validateInterviewConfigReady(baseConfig);
+  const readyCheck = validateInterviewConfigReady(baseConfig, opts.career);
   if (!readyCheck.valid) {
     return {
       ok: false,
@@ -317,7 +317,9 @@ export async function startInterviewSessionWithTransport(opts: {
     config: baseConfig,
     career: opts.career,
     conversationId: opts.conversationId,
-    externalAiConsented: externalConsented,
+    externalAiConsented: Boolean(
+      opts.career.contextSettings.allowExternalAiProcessing || opts.userConfirmedExternalSend,
+    ),
     now,
   });
 
@@ -400,6 +402,7 @@ export async function submitInterviewAnswerWithTransport(opts: {
   callerSignal: AbortSignal;
   transport: InterviewEngineTransport;
   getModelInfo?: (provider: LlmProviderId, model: string) => ModelInfo | null | undefined;
+  onBeforeEvaluate?: (session: InterviewSession, career: MasterProfile) => void;
   now?: number;
 }): Promise<InterviewEngineResult> {
   if (!isMasterProfile(opts.career)) {
@@ -579,6 +582,21 @@ export async function submitInterviewAnswerWithTransport(opts: {
     lastResumedAt: now,
     lastFailedSubmission: undefined,
   };
+
+  if (opts.onBeforeEvaluate) {
+    const pendingSession: InterviewSession = {
+      ...existingSession,
+      lastFailedSubmission: {
+        questionId: currentQuestion.id,
+        answerId: answerRecord.id,
+        answerText: answerRecord.text,
+        errorMessage: "Answer evaluation was interrupted before completion. Retry to score this answer.",
+        failedAt: now,
+      },
+      updatedAt: now,
+    };
+    opts.onBeforeEvaluate(pendingSession, upsertConfigAndSession(opts.career, pendingSession));
+  }
 
   const payload = buildInterviewTurnPayload({
     session: sessionWithTime,
@@ -866,6 +884,7 @@ export async function finishInterviewSessionWithTransport(opts: {
   callerSignal: AbortSignal;
   transport: InterviewEngineTransport;
   getModelInfo?: (provider: LlmProviderId, model: string) => ModelInfo | null | undefined;
+  onBeforeEvaluate?: (session: InterviewSession, career: MasterProfile) => void;
   now?: number;
 }): Promise<InterviewEngineResult> {
   if (!isMasterProfile(opts.career)) {
@@ -1253,6 +1272,9 @@ export function createInterviewIpcCoordinator(
             callerSignal: controller.signal,
             getModelInfo: deps.getModelInfo,
             now: getNow(),
+            onBeforeEvaluate: (_pendingSession, pendingCareer) => {
+              deps.saveCareerProfile(pendingCareer);
+            },
             transport: (s, conv, maxTok, sig) =>
               deps.runTransport(s, conv, maxTok, sig, {
                 requestId: valid.requestId,

@@ -1,26 +1,11 @@
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { isPlainObject, stripDangerousKeys } from "../shared/ipcValidation";
+import { enforceOwnerOnlyMode, writeJsonAtomicDurable } from "./atomicWrite";
+
+export { enforceOwnerOnlyMode };
 
 /** Upper bound on persisted `settings.json` payload size to prevent DoS / heap exhaustion on load. */
 export const MAX_SETTINGS_JSON_BYTES = 2 * 1024 * 1024; // 2 MB
-
-export function enforceOwnerOnlyMode(filePath: string): void {
-  try {
-    chmodSync(filePath, 0o600);
-  } catch {
-    // Non-POSIX filesystems ignore POSIX mode bits.
-  }
-}
 
 /**
  * Safely reads, size-checks, parses, and sanitizes a persisted settings JSON file.
@@ -46,23 +31,10 @@ export function readValidatedSettingsJson(filePath: string): Record<string, unkn
  * the existing primary parses as a valid plain object so corruption never clobbers `.bak`.
  */
 export function writeSettingsAtomic(targetFile: string, payload: unknown): void {
-  const dir = dirname(targetFile);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  if (existsSync(targetFile) && readValidatedSettingsJson(targetFile) !== null) {
-    try {
-      copyFileSync(targetFile, `${targetFile}.bak`);
-      enforceOwnerOnlyMode(`${targetFile}.bak`);
-    } catch {
-      // Best-effort backup before atomic replace.
-    }
-  }
-  const tmp = `${targetFile}.tmp`;
-  writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf-8", mode: 0o600 });
-  enforceOwnerOnlyMode(tmp);
-  renameSync(tmp, targetFile);
-  enforceOwnerOnlyMode(targetFile);
+  writeJsonAtomicDurable(targetFile, payload, {
+    validate: (parsed) => isPlainObject(parsed),
+    checkExistingForBackup: () => readValidatedSettingsJson(targetFile) !== null,
+  });
 }
 
 /**

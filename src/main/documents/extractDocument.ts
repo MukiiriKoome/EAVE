@@ -63,6 +63,8 @@ export async function extractResumeDocument(
   let pageCount: number | undefined;
   let isLikelyScanned = false;
   let ocrUsed = false;
+  let ocrMissingTools: ("pdftoppm" | "tesseract")[] = [];
+  let ocrPageLimitHit = false;
 
   try {
     if (format === "txt") {
@@ -77,6 +79,8 @@ export async function extractResumeDocument(
       pageCount = res.pageCount;
       isLikelyScanned = res.isLikelyScanned;
       ocrUsed = Boolean(res.ocrUsed);
+      ocrMissingTools = res.ocrMissingTools ?? [];
+      ocrPageLimitHit = Boolean(res.ocrPageLimitHit);
     }
   } catch (err) {
     if (err instanceof EncryptedPdfError) {
@@ -113,14 +117,17 @@ export async function extractResumeDocument(
   let text = rawText.trim();
   if (!text) {
     if (format === "pdf" && isLikelyScanned) {
+      const missingNote =
+        ocrMissingTools.length > 0
+          ? ` Local OCR requires ${ocrMissingTools.join(" and ")} installed on this computer.`
+          : "";
       return {
         ok: false,
         fileName: safeName,
         format,
         errorCode: "no-extractable-text",
         isLikelyScanned: true,
-        message:
-          "This PDF appears to be scanned or image-only and no local OCR engine could extract readable text. Export a text-based PDF from Word/Google Docs, run local OCR (e.g. ocrmypdf / tesseract), or import a .docx or .txt version instead.",
+        message: `This PDF appears to be scanned or image-only and no local OCR engine could extract readable text.${missingNote} Export a text-based PDF from Word/Google Docs, run local OCR (e.g. ocrmypdf / tesseract), or import a .docx or .txt version instead.`,
       };
     }
     return {
@@ -144,6 +151,17 @@ export async function extractResumeDocument(
     warnings.push({
       code: "ocr-applied",
       message: "Local OCR was used to recover text from this PDF — please review extracted dates, links, and bullets carefully before applying.",
+    });
+    if (ocrPageLimitHit) {
+      warnings.push({
+        code: "partial-extraction",
+        message: `Local OCR processed the first 6 of ${pageCount ?? "multiple"} pages. Pages after page 6 were not OCR'd.`,
+      });
+    }
+  } else if (isLikelyScanned && ocrMissingTools.length > 0) {
+    warnings.push({
+      code: "partial-extraction",
+      message: `Local OCR could not run because ${ocrMissingTools.join(" and ")} ${ocrMissingTools.length > 1 ? "are" : "is"} not installed on this device.`,
     });
   }
 

@@ -10,6 +10,7 @@ import "./lifecycleMatrix.test";
 import "./careerExperiencePolish.test";
 import "./careerDurabilityAndDocuments.test";
 import "./careerModeTransformation.test";
+import "./postAuditRemediation.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";

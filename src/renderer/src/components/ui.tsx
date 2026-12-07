@@ -44,7 +44,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     "border border-transparent bg-transparent text-ink-secondary font-normal hover:bg-bg-hover hover:text-ink-primary disabled:opacity-40",
   destructive:
-    "border border-state-error bg-state-error text-white font-medium hover:opacity-90 disabled:opacity-45",
+    "border border-state-error-border bg-state-error-soft text-state-error font-medium hover:bg-state-error/20 disabled:opacity-45",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -907,7 +907,7 @@ export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: 
 
   return (
     <div
-      role="status"
+      role={isError ? "alert" : "status"}
       aria-live={liveRegion}
       className={`pointer-events-auto animate-entry flex max-w-[440px] items-start gap-space-2.5 rounded-lg border bg-bg-popover px-space-3.5 py-space-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
     >
@@ -945,11 +945,13 @@ export function ToastViewport({ className = "" }: { className?: string }): JSX.E
 
   if (toasts.length === 0) return null;
 
-  // Map legacy ToastItem to new ToastItem format
+  // Map service ToastItem fields into Toast component props.
   const mappedToasts: ToastItem[] = toasts.map((t) => ({
     id: t.id,
+    title: t.title,
     message: t.message,
     tone: t.tone,
+    action: t.action,
   }));
 
   return (
@@ -1735,6 +1737,7 @@ export function SegmentedControl<T>({
 export interface SettingRowProps {
   label: string;
   description?: string;
+  htmlFor?: string;
   children: ReactNode;
   className?: string;
   /** Optional leading icon or status indicator */
@@ -1748,6 +1751,7 @@ export interface SettingRowProps {
 export function SettingRow({
   label,
   description,
+  htmlFor,
   children,
   className = "",
   leading,
@@ -1755,13 +1759,15 @@ export function SettingRow({
   return (
     <div
       className={cn(
-        "flex items-start gap-space-4 px-space-4 py-space-3 rounded-lg border border-line-subtle bg-bg-surface hover:bg-bg-hover transition-colors",
+        "flex flex-wrap sm:flex-nowrap items-start gap-space-4 px-space-4 py-space-3 rounded-lg border border-line-subtle bg-bg-surface hover:bg-bg-hover transition-colors",
         className,
       )}
     >
       {leading && <div className="shrink-0 mt-0.5" aria-hidden="true">{leading}</div>}
       <div className="flex-1 min-w-0">
-        <label className="font-body font-medium text-ink-primary">{label}</label>
+        <label htmlFor={htmlFor} className="font-body font-medium text-ink-primary">
+          {label}
+        </label>
         {description && (
           <p className="mt-0.5 font-caption1 text-ink-secondary leading-snug">{description}</p>
         )}
@@ -1949,6 +1955,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const previousActiveRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   // Filter items by query (fuzzy match on label, description, keywords)
   const filteredItems = useMemo(() => {
@@ -1971,14 +1978,17 @@ export function CommandPalette({
     setSelectedIndex(0);
   }, [query, filteredItems]);
 
-  // Focus input on open
+  // Focus input on open and restore previous focus when closed
   useEffect(() => {
     if (open) {
+      wasOpenRef.current = true;
       previousActiveRef.current = document.activeElement as HTMLElement | null;
       setTimeout(() => inputRef.current?.focus(), 0);
-    } else {
-      previousActiveRef.current?.focus();
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const prev = previousActiveRef.current;
       previousActiveRef.current = null;
+      requestAnimationFrame(() => prev?.focus());
     }
   }, [open]);
 
@@ -2005,10 +2015,13 @@ export function CommandPalette({
         }
         break;
       case "Tab":
-        if (filteredItems[selectedIndex]) {
-          e.preventDefault();
-          onAction(filteredItems[selectedIndex]);
-          onClose();
+        e.preventDefault();
+        if (filteredItems.length > 0) {
+          setSelectedIndex((i) =>
+            e.shiftKey
+              ? (i - 1 + filteredItems.length) % filteredItems.length
+              : (i + 1) % filteredItems.length,
+          );
         }
         break;
     }
@@ -2029,6 +2042,7 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="relative p-3">
           <label htmlFor="command-palette-input" className="sr-only">

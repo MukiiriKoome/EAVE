@@ -79,6 +79,23 @@ function getWorker(): Worker {
   return w;
 }
 
+function resetWorkerAfterInterrupt(reason: string): void {
+  if (worker) {
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    try {
+      worker.terminate();
+    } catch {
+      // Ignore termination errors.
+    }
+    worker = null;
+  }
+  if (pending.size > 0) {
+    rejectAllPending(() => new Error(reason));
+  }
+}
+
 /** Terminates the background Whisper worker and rejects any in-flight promises. */
 export function terminateLocalWhisper(): void {
   if (worker) {
@@ -107,6 +124,7 @@ export function warmupLocalWhisper(model: string): Promise<void> {
       pending.delete(id);
       entry.cleanup();
       entry.reject(new Error("Local speech model download timed out. Check your connection and try again."));
+      resetWorkerAfterInterrupt("Local speech model download timed out.");
     }, WHISPER_WARMUP_TIMEOUT_MS);
 
     pending.set(id, {
@@ -143,6 +161,7 @@ export function localWhisperTranscribe(
       pending.delete(id);
       entry.cleanup();
       entry.reject(new DOMException("Aborted", "AbortError"));
+      resetWorkerAfterInterrupt("Local speech transcription aborted.");
     };
 
     const timer = setTimeout(() => {
@@ -151,6 +170,7 @@ export function localWhisperTranscribe(
       pending.delete(id);
       entry.cleanup();
       entry.reject(new Error("Local speech transcription timed out."));
+      resetWorkerAfterInterrupt("Local speech transcription timed out.");
     }, WHISPER_TRANSCRIBE_TIMEOUT_MS);
 
     const cleanup = (): void => {

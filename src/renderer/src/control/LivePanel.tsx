@@ -442,6 +442,10 @@ export function LivePanel({
     setInspectedQuestionId(null);
   }, [activeInterviewSession?.id, activeInterviewSession?.currentQuestionId]);
 
+  useEffect(() => {
+    setRecapNotes("");
+  }, [sessionContext.liveInterviewContext?.snapshotId, sessionId]);
+
   const summaryOpen = Boolean(
     rollingSummary && sessionState === "active" && summaryOpenSessionId === sessionId,
   );
@@ -784,11 +788,28 @@ export function LivePanel({
         .filter((t) => t.speaker === "them" || t.source === "manual")
         .slice(-10)
         .map((q) => q.text.slice(0, 280));
-      const talkingPoints = st.previousAnswers
-        .slice(0, 6)
-        .map((a) => a.text.split(/\r?\n/)[0]?.trim() || "")
-        .filter(Boolean)
-        .slice(0, 6);
+      const firstLineOf = (raw: string): string =>
+        raw.split(/\r?\n/)[0]?.trim() || "";
+      const answerPoints = [
+        firstLineOf(st.answer),
+        ...st.previousAnswers.slice(0, 6).map((a) => firstLineOf(a.text)),
+      ].filter(Boolean);
+      const talkingPoints = Array.from(new Set(answerPoints)).slice(0, 6);
+      const summaryParts: string[] = [];
+      if (st.rollingSummary?.sections.objective) {
+        summaryParts.push(st.rollingSummary.sections.objective);
+      }
+      if (st.rollingSummary?.sections.establishedFacts?.length) {
+        summaryParts.push(
+          `Key points: ${st.rollingSummary.sections.establishedFacts.slice(0, 4).join("; ")}`,
+        );
+      }
+      if (st.rollingSummary?.sections.nextSteps?.length) {
+        summaryParts.push(
+          `Next steps: ${st.rollingSummary.sections.nextSteps.slice(0, 4).join("; ")}`,
+        );
+      }
+      const rollingSummaryText = summaryParts.join("\n").slice(0, 1_600);
       const updated = await persistLiveInterviewSessionState({
         snapshot,
         status: listening ? "active" : "completed",
@@ -803,15 +824,24 @@ export function LivePanel({
           keyQuestions: questions,
           suggestedTalkingPoints: talkingPoints,
           followUpNotes: recapNotes.trim().slice(0, 2_000),
-          ...(st.rollingSummary?.sections.objective
-            ? { rollingSummary: st.rollingSummary.sections.objective }
-            : {}),
+          ...(rollingSummaryText ? { rollingSummary: rollingSummaryText } : {}),
           savedAt: Date.now(),
         },
       });
-      if (updated) onCareerProfileUpdated?.(updated);
+      if (!updated) {
+        feedback.toast("Could not save interview recap. Check local storage permissions and try again.", {
+          tone: "error",
+        });
+        return;
+      }
+      onCareerProfileUpdated?.(updated);
       setRecapDialogOpen(false);
       feedback.success("Saved post-interview recap to Interview Prep history", "live-interview:recap");
+    } catch (err) {
+      feedback.toast(
+        err instanceof Error ? err.message : "Could not save interview recap.",
+        { tone: "error" },
+      );
     } finally {
       setSavingRecap(false);
     }
@@ -1385,31 +1415,39 @@ export function LivePanel({
                 {isInterviewMode ? "Type your interview answer" : "Ask Eave a question"}
               </label>
               {isInterviewMode ? (
-                <textarea
-                  ref={composerTextareaRef}
-                  id="prompt-input"
-                  name="prompt"
-                  rows={3}
-                  autoComplete="off"
-                  value={manualInput}
-                  onChange={(e) => setManualInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      submitManual();
+                <div className="min-w-0 flex-1 space-y-1">
+                  <textarea
+                    ref={composerTextareaRef}
+                    id="prompt-input"
+                    name="prompt"
+                    rows={3}
+                    maxLength={8000}
+                    autoComplete="off"
+                    value={manualInput}
+                    onChange={(e) => setManualInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitManual();
+                      }
+                    }}
+                    disabled={isBusyComposing}
+                    placeholder={
+                      activeInterviewSession?.status === "paused" ||
+                      activeInterviewSession?.status === "interrupted"
+                        ? "Interview paused — click Resume to answer…"
+                        : activeInterviewSession?.status === "completed"
+                          ? "Interview completed"
+                          : "Type your interview answer…"
                     }
-                  }}
-                  disabled={isBusyComposing}
-                  placeholder={
-                    activeInterviewSession?.status === "paused" ||
-                    activeInterviewSession?.status === "interrupted"
-                      ? "Interview paused — click Resume to answer…"
-                      : activeInterviewSession?.status === "completed"
-                        ? "Interview completed"
-                        : "Type your interview answer…"
-                  }
-                  className="min-h-[68px] max-h-40 min-w-0 flex-1 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-                />
+                    className="min-h-[68px] max-h-40 w-full min-w-0 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                  />
+                  {manualInput.length > 0 && (
+                    <div className="text-right font-caption2 tabular-nums text-ink-muted">
+                      {manualInput.length.toLocaleString()} / 8,000
+                    </div>
+                  )}
+                </div>
               ) : (
                 <input
                   ref={composerRef}
@@ -1442,7 +1480,7 @@ export function LivePanel({
                 onClick={submitManual}
                 aria-label={isInterviewMode ? "Submit interview answer" : "Send question"}
                 title={isInterviewMode ? "Submit answer (Enter)" : "Send question (Enter)"}
-                className="h-7 w-7"
+                className="h-7 w-7 shrink-0"
               >
                 {isBusyComposing ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
               </IconButton>
@@ -1939,52 +1977,97 @@ export function LivePanel({
               </div>
             )}
           </div>
+            </>
+          )}
 
           {/* Mobile/compact persistent manual composer when viewing Answer tab < 720px */}
           <div className="shrink-0 border-t border-line-subtle px-4 py-2.5 min-[720px]:hidden">
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-bg-surface py-1 pl-3 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
+            <div
+              className={`flex gap-2 rounded-lg border border-line bg-bg-surface pl-3 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft ${
+                isInterviewMode ? "items-end py-2" : "items-center py-1"
+              }`}
+            >
               <label htmlFor="prompt-input-compact" className="visually-hidden">
-                Ask Eave a question
+                {isInterviewMode ? "Type your interview answer" : "Ask Eave a question"}
               </label>
-              <input
-                id="prompt-input-compact"
-                name="prompt-compact"
-                type="text"
-                autoComplete="off"
-                value={manualInput}
-                onChange={(e) => setManualInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    submitManual();
-                  }
-                }}
-                disabled={isBusyComposing}
-                placeholder={
-                  isInterviewMode
-                    ? "Type your interview answer…"
-                    : liveSetupRequired
+              {isInterviewMode ? (
+                <div className="min-w-0 flex-1 space-y-1">
+                  <textarea
+                    id="prompt-input-compact"
+                    name="prompt-compact"
+                    rows={2}
+                    maxLength={8000}
+                    autoComplete="off"
+                    value={manualInput}
+                    onChange={(e) => setManualInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitManual();
+                      }
+                    }}
+                    disabled={isBusyComposing}
+                    placeholder={
+                      activeInterviewSession?.status === "paused" ||
+                      activeInterviewSession?.status === "interrupted"
+                        ? "Interview paused — click Resume to answer…"
+                        : activeInterviewSession?.status === "completed"
+                          ? "Interview completed"
+                          : "Type your interview answer…"
+                    }
+                    className="min-h-[52px] max-h-32 w-full min-w-0 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                  />
+                  {manualInput.length > 0 && (
+                    <div className="text-right font-caption2 tabular-nums text-ink-muted">
+                      {manualInput.length.toLocaleString()} / 8,000
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <input
+                  id="prompt-input-compact"
+                  name="prompt-compact"
+                  type="text"
+                  autoComplete="off"
+                  value={manualInput}
+                  onChange={(e) => setManualInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submitManual();
+                    }
+                  }}
+                  disabled={isBusyComposing}
+                  placeholder={
+                    liveSetupRequired
                       ? "Complete Live Interview setup first…"
                       : "Ask a question…"
-                }
-                className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-              />
+                  }
+                  className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                />
+              )}
               <IconButton
                 size="xs"
                 variant="primary"
                 rounded="full"
                 disabled={!manualInput.trim() || isBusyComposing}
                 onClick={submitManual}
-                aria-label="Send question"
-                title="Send question (Enter)"
-                className="h-7 w-7"
+                aria-label={isInterviewMode ? "Submit interview answer" : "Send question"}
+                title={isInterviewMode ? "Submit answer (Enter)" : "Send question (Enter)"}
+                className="h-7 w-7 shrink-0"
               >
-                {answering ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
+                {isBusyComposing ? <Spinner size={13} /> : <ArrowUp size={15} strokeWidth={1.9} />}
               </IconButton>
             </div>
+            {liveSetupRequired && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-state-warning-border bg-state-warning-soft/50 px-2.5 py-1.5 font-caption2 text-ink-secondary">
+                <span>Choose a CV &amp; role before asking questions.</span>
+                <Button variant="secondary" size="xs" onClick={() => setNarrowPane("answer")}>
+                  Complete setup
+                </Button>
+              </div>
+            )}
           </div>
-            </>
-          )}
         </section>
       </div>
 

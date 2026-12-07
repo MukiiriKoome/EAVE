@@ -16,6 +16,10 @@ import {
 } from "@shared/careerLocalAnalysis";
 import { isMasterProfile, normalizeMasterProfile } from "@shared/career";
 import { createInterviewConfig, type InterviewConfig } from "@shared/interview";
+import {
+  evaluateCloudSttExternalConsent,
+  evaluateRollingSummaryExternalConsent,
+} from "@shared/liveInterviewContext";
 import { MAX_CV_FILE_BYTES } from "@shared/cvImport";
 import { IPC, type OverlaySyncPayload } from "@shared/ipc";
 import { CategorizedStreamError, sanitizeErrorText } from "@shared/feedback";
@@ -36,6 +40,7 @@ import {
   validateOptionalDraftIdPayload,
   validateOverlaySyncPayload,
   validatePendingCvImportPayload,
+  validatePersistedConversationPayload,
   validatePreserveOriginalPayload,
   validateRollingSummaryRequest,
   validateSessionGeneration,
@@ -73,9 +78,11 @@ import {
   saveUnsavedCvDraftInStore,
 } from "./careerRecoveryStore";
 import {
+  clearCareerBackupRecoveryNotice,
   deleteLiveInterviewSessionInStore,
   deletePracticeSessionInStore,
   getCareerProfile,
+  hasCareerBackupRecoveryNotice,
   migrateLegacySettingsIntoCareerStore,
   recoverActiveSessionsInStore,
   registerCareerControlWindowResolver,
@@ -84,11 +91,19 @@ import {
   saveCareerProfile,
   upsertLiveInterviewSessionInStore,
 } from "./careerStore";
+import {
+  clearPersistedConversation,
+  loadPersistedConversation,
+  registerConversationUserDataDirResolver,
+  savePersistedConversation,
+} from "./conversationStore";
 import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
 import { safeSendToWebContents } from "./safeIpc";
 import type { ApiKeyProvider } from "@shared/types";
 import {
   clearLegacyCareerFieldsFromSettings,
+  dismissSettingsBackupRecoveryNotice,
+  eraseAllSettingsFiles,
   getOverlayRendererSettings,
   getRendererSettings,
   getSettings,
@@ -108,6 +123,7 @@ import {
 } from "./llm";
 import {
   clearDiagnosticsHistory,
+  eraseDiagnosticsFile,
   getDiagnosticsSnapshot,
   resetProviderHealthOnCredentialChange,
 } from "./diagnostics";
@@ -129,6 +145,8 @@ import {
   moveOverlayBy,
   moveOverlayDrag,
   reapplyAllProtection,
+  registerOverlayShowSyncHook,
+  resetOverlayWindowBoundsToDefault,
   setMainWindowContentProtection,
   setOverlayContentProtection,
   setOverlayFocusable,
@@ -137,6 +155,7 @@ import {
   showControlWindow,
   toggleOverlay,
   togglePanicHide,
+  trackAuxWindow,
 } from "./windows";
 
 type SenderRole = "control" | "overlay";
@@ -256,14 +275,33 @@ export function abortAllActiveLlmStreams(): void {
   benchmarkController = null;
 }
 
+const EXPORT_HTML_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">`;
+
+function hardenExportHtmlWithCsp(html: string): string {
+  if (/http-equiv=["']Content-Security-Policy["']/i.test(html)) {
+    return html;
+  }
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head([\s>])/i, `<head$1${EXPORT_HTML_CSP}`);
+  }
+  return `${EXPORT_HTML_CSP}${html}`;
+}
+
 export function registerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
   registerOverlayWindowResolver(getOverlayWindow);
+  registerOverlayShowSyncHook(() => {
+    const overlay = getOverlayWindow();
+    if (overlay && !overlay.isDestroyed() && overlay.isVisible() && lastOverlayPayload) {
+      safeSendToWebContents(overlay.webContents, IPC.overlaySync, lastOverlayPayload);
+    }
+  });
   registerCareerControlWindowResolver(getControlWindow);
   registerCareerUserDataDirResolver(() => app.getPath("userData"));
   registerCareerRecoveryUserDataDirResolver(() => app.getPath("userData"));
   registerOriginalDocumentsUserDataDirResolver(() => app.getPath("userData"));
+  registerConversationUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -333,6 +371,7 @@ export function registerIpc(): void {
     assertTrustedSender(e, ["control"]);
     cancelOverlayBoundsPersistence();
     const next = resetSettings();
+    resetOverlayWindowBoundsToDefault();
     applyClickThrough(next.overlay.clickThrough);
     reapplyAllProtection();
     setOverlayFocusable(!next.overlay.neverStealFocus);
@@ -352,6 +391,10 @@ export function registerIpc(): void {
     const valid = validateSttRequest(req);
     if (!valid) {
       return { text: "", error: "Invalid audio transcription request." };
+    }
+    const sttConsent = evaluateCloudSttExternalConsent(getSettings(), getCareerProfile(), valid);
+    if (sttConsent.action === "block") {
+      return { text: "", error: sttConsent.message };
     }
     const sender = e.sender;
     if (valid.sessionGeneration !== undefined) {
@@ -429,7 +472,19 @@ export function registerIpc(): void {
   ipcMain.on(IPC.llmStart, async (e, req: unknown) => {
     if (!isTrustedSender(e, ["control"])) return;
     const validReq = validateLlmRequest(req);
-    if (!validReq) return;
+    if (!validReq) {
+      if (req && typeof req === "object" && !Array.isArray(req)) {
+        const rawReqId = (req as { requestId?: unknown }).requestId;
+        if (typeof rawReqId === "string" && rawReqId.trim().length > 0 && rawReqId.trim().length <= 128) {
+          safeSendToWebContents(e.sender, IPC.llmEnd, {
+            requestId: rawReqId.trim(),
+            error: "Request could not be sent (message or context exceeds size limits).",
+            errorCategory: "context-length",
+          });
+        }
+      }
+      return;
+    }
 
     const sender: WebContents = e.sender;
     const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
@@ -569,6 +624,20 @@ export function registerIpc(): void {
     }
     trackSenderGeneration(sender, validReq.sessionGeneration);
 
+    const summaryConsent = evaluateRollingSummaryExternalConsent(
+      getSettings(),
+      getCareerProfile(),
+      validReq,
+    );
+    if (summaryConsent.action === "block") {
+      return {
+        ok: false,
+        status: "unavailable",
+        durationMs: 0,
+        errorCategory: "consent-required",
+      };
+    }
+
     // Abort only an older pending summary for this sender; never disturb live activeLlm streams.
     activeSummaries.get(sender.id)?.abort();
     const controller = new AbortController();
@@ -615,22 +684,22 @@ export function registerIpc(): void {
     if (b !== null) applyClickThrough(b);
   });
   ipcMain.on(IPC.overlaySetContentProtection, (e, enabled: unknown) => {
-    if (!isTrustedSender(e, ["control", "overlay"])) return;
+    if (!isTrustedSender(e, ["control"])) return;
     const b = validateBooleanArg(enabled);
     if (b !== null) setOverlayContentProtection(b);
   });
   ipcMain.on(IPC.overlaySetFocusable, (e, focusable: unknown) => {
-    if (!isTrustedSender(e, ["control", "overlay"])) return;
+    if (!isTrustedSender(e, ["control"])) return;
     const b = validateBooleanArg(focusable);
     if (b !== null) setOverlayFocusable(b);
   });
   ipcMain.on(IPC.overlaySetHideFromDock, (e, hidden: unknown) => {
-    if (!isTrustedSender(e, ["control", "overlay"])) return;
+    if (!isTrustedSender(e, ["control"])) return;
     const b = validateBooleanArg(hidden);
     if (b !== null) applyHideFromDock(b);
   });
   ipcMain.on(IPC.overlaySetVisibleOnAllWorkspaces, (e, enabled: unknown) => {
-    if (!isTrustedSender(e, ["control", "overlay"])) return;
+    if (!isTrustedSender(e, ["control"])) return;
     const b = validateBooleanArg(enabled);
     if (b !== null) setOverlayVisibleOnAllWorkspaces(b);
   });
@@ -665,7 +734,7 @@ export function registerIpc(): void {
     }
     lastOverlayPayload = valid;
     const overlay = getOverlayWindow();
-    if (overlay && !overlay.isDestroyed()) {
+    if (overlay && !overlay.isDestroyed() && overlay.isVisible()) {
       safeSendToWebContents(overlay.webContents, IPC.overlaySync, valid);
     }
   });
@@ -828,6 +897,7 @@ export function registerIpc(): void {
             plugins: true,
           },
         });
+        trackAuxWindow(viewer);
         viewer.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
         viewer.webContents.on("will-navigate", (ev) => {
           ev.preventDefault();
@@ -877,10 +947,15 @@ export function registerIpc(): void {
           nodeIntegration: false,
           contextIsolation: true,
           sandbox: true,
+          javascript: false,
         },
       });
+      trackAuxWindow(viewer);
       viewer.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      await viewer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(viewerHtml)}`);
+      viewer.webContents.on("will-navigate", (ev) => {
+        ev.preventDefault();
+      });
+      await viewer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(hardenExportHtmlWithCsp(viewerHtml))}`);
       return { ok: true };
     } catch (err) {
       return {
@@ -909,7 +984,13 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.documentsDeleteOriginal, (e, raw: unknown) => {
     assertTrustedSender(e, ["control"]);
     const storedFileId = validateStoredOriginalId(raw);
-    deleteOriginalDocument(storedFileId);
+    const current = getCareerProfile();
+    const stillReferenced =
+      isMasterProfile(current) &&
+      current.sourceDocuments.some((d) => d.storedFileId === storedFileId);
+    if (!stillReferenced) {
+      deleteOriginalDocument(storedFileId);
+    }
     return { ok: true };
   });
 
@@ -989,7 +1070,10 @@ export function registerIpc(): void {
 
   ipcMain.handle(IPC.careerGetRecovery, (e) => {
     assertTrustedSender(e, ["control"]);
-    return readCareerRecoveryState();
+    return {
+      ...readCareerRecoveryState(),
+      careerRecoveredFromBackup: hasCareerBackupRecoveryNotice(),
+    };
   });
 
   ipcMain.handle(IPC.careerSaveUnsavedDraft, (e, raw: unknown) => {
@@ -1362,7 +1446,12 @@ export function registerIpc(): void {
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: true,
+            javascript: false,
           },
+        });
+        pdfWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        pdfWindow.webContents.on("will-navigate", (ev) => {
+          ev.preventDefault();
         });
 
         const isFullHtmlDoc = /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(valid.content);
@@ -1411,7 +1500,9 @@ export function registerIpc(): void {
         `;
         }
 
-        await pdfWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullHtml)}`);
+        await pdfWindow.loadURL(
+          `data:text/html;charset=utf-8,${encodeURIComponent(hardenExportHtmlWithCsp(fullHtml))}`,
+        );
         await new Promise((resolve) => setTimeout(resolve, 120));
 
         // Electron `printToPDF` expects margins in inches; CSS `@page { margin: 18mm; size: A4; }`
@@ -1476,6 +1567,66 @@ export function registerIpc(): void {
     }
   });
 
+  ipcMain.handle(IPC.careerPrintCv, async (e, rawHtml: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof rawHtml !== "string" || !rawHtml.trim() || rawHtml.length > 2_000_000) {
+      return { ok: false, error: "Invalid printable CV content." };
+    }
+    let printWindow: BrowserWindow | null = null;
+    try {
+      printWindow = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          javascript: false,
+        },
+      });
+      printWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      printWindow.webContents.on("will-navigate", (ev) => {
+        ev.preventDefault();
+      });
+      await printWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(hardenExportHtmlWithCsp(rawHtml))}`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      const printed = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        if (!printWindow || printWindow.isDestroyed()) {
+          resolve({ ok: false, error: "Print window closed before printing." });
+          return;
+        }
+        printWindow.webContents.print(
+          { silent: false, printBackground: true },
+          (success, failureReason) => {
+            if (success) {
+              resolve({ ok: true });
+            } else {
+              resolve({
+                ok: false,
+                error:
+                  failureReason && failureReason !== "cancelled"
+                    ? sanitizeErrorText(failureReason)
+                    : undefined,
+              });
+            }
+          },
+        );
+      });
+      return printed;
+    } catch (err) {
+      return {
+        ok: false,
+        error: sanitizeErrorText(err) || "Could not open the system print dialog.",
+      };
+    } finally {
+      if (printWindow && !printWindow.isDestroyed()) {
+        printWindow.destroy();
+      }
+    }
+  });
+
   // ---- app ----
   ipcMain.handle(IPC.appGetPlatform, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -1494,7 +1645,7 @@ export function registerIpc(): void {
     hideControlWindow();
   });
   ipcMain.on(IPC.appSetMainContentProtection, (e, enabled: unknown) => {
-    if (!isTrustedSender(e, ["control", "overlay"])) return;
+    if (!isTrustedSender(e, ["control"])) return;
     const b = validateBooleanArg(enabled);
     if (b !== null) setMainWindowContentProtection(b);
   });
@@ -1502,8 +1653,40 @@ export function registerIpc(): void {
     if (!isTrustedSender(e, ["control", "overlay"])) return;
     if (isAllowedExternalUrl(url)) shell.openExternal((url as string).trim());
   });
+  ipcMain.handle(IPC.appDismissBackupNotice, (e) => {
+    assertTrustedSender(e, ["control"]);
+    clearCareerBackupRecoveryNotice();
+    return dismissSettingsBackupRecoveryNotice();
+  });
+  ipcMain.handle(IPC.appEraseAllData, (e) => {
+    assertTrustedSender(e, ["control"]);
+    abortAllActiveLlmStreams();
+    cancelOverlayBoundsPersistence();
+    resetCareerProfile();
+    clearAllCareerRecoveryInStore();
+    clearPersistedConversation();
+    eraseDiagnosticsFile();
+    const fresh = eraseAllSettingsFiles();
+    resetOverlayWindowBoundsToDefault();
+    return fresh;
+  });
   ipcMain.on(IPC.appQuit, (e) => {
     if (!isTrustedSender(e, ["control", "overlay"])) return;
     app.quit();
+  });
+
+  // ---- local general conversation history ----
+  ipcMain.handle(IPC.conversationGet, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return loadPersistedConversation();
+  });
+  ipcMain.handle(IPC.conversationSave, (e, raw: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validatePersistedConversationPayload(raw);
+    return savePersistedConversation(valid);
+  });
+  ipcMain.handle(IPC.conversationClear, (e) => {
+    assertTrustedSender(e, ["control"]);
+    clearPersistedConversation();
   });
 }

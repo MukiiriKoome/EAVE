@@ -22,6 +22,9 @@ export async function launchInterviewSession(opts: {
 }): Promise<boolean> {
   const st = useStore.getState();
   if (st.interviewBusy) return false;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("eave:pause-live-audio"));
+  }
 
   const requestId = makeReqId("istart");
   const sessionGeneration = st.sessionGeneration;
@@ -159,7 +162,9 @@ export async function submitCandidateInterviewResponse(opts: {
   }
 }
 
-export async function retryFailedInterviewResponse(): Promise<boolean> {
+export async function retryFailedInterviewResponse(opts?: {
+  approveExternal?: boolean;
+}): Promise<boolean> {
   const session = useStore.getState().activeInterviewSession;
   const failed = session?.lastFailedSubmission;
   if (!session || !failed) return false;
@@ -168,7 +173,7 @@ export async function retryFailedInterviewResponse(): Promise<boolean> {
     answerText: failed.answerText,
     submissionKey: existingAnswer?.submissionKey || `${session.id}:${failed.questionId}:retry-${failed.answerId}`,
     inputSource: existingAnswer?.inputSource ?? "manual",
-    userConfirmedExternalSend: true,
+    ...(opts?.approveExternal ? { userConfirmedExternalSend: true } : {}),
   });
 }
 
@@ -198,6 +203,9 @@ export async function resumeActiveInterview(sessionId?: string): Promise<boolean
   const st = useStore.getState();
   const id = sessionId ?? st.activeInterviewSession?.id;
   if (!id || st.interviewBusy) return false;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("eave:pause-live-audio"));
+  }
   const sessionGeneration = st.sessionGeneration;
   st.setInterviewBusy(true);
   try {

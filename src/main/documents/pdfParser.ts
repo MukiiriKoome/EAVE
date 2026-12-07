@@ -8,6 +8,7 @@ import { assessCvExtractionQuality } from "../../shared/cvImport";
 const MAX_PDF_STREAM_UNCOMPRESSED = 25 * 1024 * 1024;
 const PDFTOTEXT_TIMEOUT_MS = 3_500;
 const MAX_PDFTOTEXT_BYTES = 10 * 1024 * 1024;
+export const OCR_MAX_PAGES = 6;
 
 export class EncryptedPdfError extends Error {
   constructor(message = "This PDF is encrypted or password-protected and cannot be read automatically.") {
@@ -28,6 +29,8 @@ interface PdfExtractInternalResult {
   pageCount: number;
   isLikelyScanned: boolean;
   ocrUsed?: boolean;
+  ocrMissingTools?: ("pdftoppm" | "tesseract")[];
+  ocrPageLimitHit?: boolean;
   extractionEngine?: "pdf-streams" | "pdftotext" | "local-ocr";
 }
 
@@ -1215,21 +1218,22 @@ function runCommandCapture(
   args: string[],
   timeoutMs: number,
   maxBytes = MAX_PDFTOTEXT_BYTES,
-): Promise<{ ok: boolean; stdout: string }> {
+): Promise<{ ok: boolean; stdout: string; notFound?: boolean }> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (ok: boolean, stdout: string): void => {
+    const finish = (ok: boolean, stdout: string, notFound = false): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok, stdout });
+      resolve({ ok, stdout, ...(notFound ? { notFound: true } : {}) });
     };
 
     let child;
     try {
       child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      finish(false, "");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      finish(false, "", code === "ENOENT");
       return;
     }
 
@@ -1248,38 +1252,58 @@ function runCommandCapture(
       totalBytes += chunk.length;
       if (totalBytes <= maxBytes) chunks.push(chunk);
     });
-    child.on("error", () => finish(false, ""));
+    child.on("error", (err) => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      finish(false, "", code === "ENOENT");
+    });
     child.on("close", (code) => {
       finish(code === 0, Buffer.concat(chunks).toString("utf8"));
     });
   });
 }
 
-async function tryLocalOcrFallback(buffer: Buffer): Promise<string | null> {
+async function tryLocalOcrFallback(
+  buffer: Buffer,
+  pageCount: number,
+): Promise<{
+  text: string | null;
+  missingTools: ("pdftoppm" | "tesseract")[];
+  ocrPageLimitHit: boolean;
+}> {
   const workDir = mkdtempSync(join(tmpdir(), "eave-pdf-ocr-"));
+  const missingTools: ("pdftoppm" | "tesseract")[] = [];
+  const ocrPageLimitHit = pageCount > OCR_MAX_PAGES;
   try {
     const pdfPath = join(workDir, "input.pdf");
     const pagePrefix = join(workDir, "page");
     writeFileSync(pdfPath, buffer);
 
-    // Render up to first 6 pages via local poppler `pdftoppm` if installed.
+    // Render up to first OCR_MAX_PAGES pages via local poppler `pdftoppm` if installed.
     const rendered = await runCommandCapture(
       "pdftoppm",
-      ["-png", "-r", "160", "-f", "1", "-l", "6", pdfPath, pagePrefix],
+      ["-png", "-r", "160", "-f", "1", "-l", String(OCR_MAX_PAGES), pdfPath, pagePrefix],
       8_000,
     );
-    if (!rendered.ok) return null;
+    if (!rendered.ok) {
+      if (rendered.notFound) missingTools.push("pdftoppm");
+      return { text: null, missingTools, ocrPageLimitHit };
+    }
 
     const images = readdirSync(workDir)
       .filter((name) => /^page-\d+\.png$/i.test(name))
       .sort();
-    if (images.length === 0) return null;
+    if (images.length === 0) {
+      return { text: null, missingTools, ocrPageLimitHit };
+    }
 
     const pageTexts: string[] = [];
     for (const img of images) {
       const ocr = await runCommandCapture("tesseract", [join(workDir, img), "stdout", "--psm", "6"], 7_000);
       if (!ocr.ok) {
-        if (pageTexts.length === 0) return null;
+        if (ocr.notFound && !missingTools.includes("tesseract")) {
+          missingTools.push("tesseract");
+        }
+        if (pageTexts.length === 0) return { text: null, missingTools, ocrPageLimitHit };
         break;
       }
       const cleaned = ocr.stdout.trim();
@@ -1287,9 +1311,13 @@ async function tryLocalOcrFallback(buffer: Buffer): Promise<string | null> {
     }
 
     const combined = normalizeExtractedDocumentText(pageTexts.join("\n\n"), pageTexts);
-    return combined || null;
+    return {
+      text: combined || null,
+      missingTools,
+      ocrPageLimitHit,
+    };
   } catch {
-    return null;
+    return { text: null, missingTools, ocrPageLimitHit };
   } finally {
     try {
       rmSync(workDir, { recursive: true, force: true });
@@ -1435,14 +1463,19 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
         (i.code === "garbled-unicode" && i.severity === "error"),
     );
 
+  let ocrMissingTools: ("pdftoppm" | "tesseract")[] = [];
+  let ocrPageLimitHit = false;
+
   if (needsOcrRecovery) {
-    const ocrText = await tryLocalOcrFallback(buffer);
-    if (ocrText) {
+    const ocrRes = await tryLocalOcrFallback(buffer, pageCount);
+    ocrMissingTools = ocrRes.missingTools;
+    if (ocrRes.text) {
       const currentScore = scoreExtractionCandidate(text, buffer.byteLength, pageCount);
-      const ocrScore = scoreExtractionCandidate(ocrText, buffer.byteLength, pageCount);
+      const ocrScore = scoreExtractionCandidate(ocrRes.text, buffer.byteLength, pageCount);
       if (isLikelyScanned || ocrScore > currentScore) {
-        text = ocrText;
+        text = ocrRes.text;
         ocrUsed = true;
+        ocrPageLimitHit = ocrRes.ocrPageLimitHit;
         extractionEngine = "local-ocr";
         isLikelyScanned = text.replace(/\s+/g, "").length < minExpectedChars;
       }
@@ -1454,6 +1487,8 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
     pageCount,
     isLikelyScanned,
     ocrUsed,
+    ...(ocrMissingTools.length > 0 ? { ocrMissingTools } : {}),
+    ...(ocrPageLimitHit ? { ocrPageLimitHit: true } : {}),
     extractionEngine,
   };
 }

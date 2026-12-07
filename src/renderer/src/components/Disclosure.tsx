@@ -1,4 +1,4 @@
-import { forwardRef, useState, type ReactNode } from "react";
+import { forwardRef, useId, useState, type ReactNode } from "react";
 import { cn } from "../lib/utils";
 import { ChevronRight } from "./icons";
 
@@ -17,6 +17,7 @@ export interface DisclosureProps {
 export const Disclosure = forwardRef<HTMLDetailsElement, DisclosureProps>(
   function Disclosure({ summary, children, defaultOpen = false, className = "" }, ref) {
     const [isOpen, setIsOpen] = useState(defaultOpen);
+    const panelId = useId();
 
     return (
       <details
@@ -29,6 +30,8 @@ export const Disclosure = forwardRef<HTMLDetailsElement, DisclosureProps>(
         )}
       >
         <summary
+          aria-expanded={isOpen}
+          aria-controls={panelId}
           className={cn(
             "flex cursor-pointer list-none items-center justify-between px-4 py-3",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-bg-app",
@@ -45,7 +48,9 @@ export const Disclosure = forwardRef<HTMLDetailsElement, DisclosureProps>(
             aria-hidden="true"
           />
         </summary>
-        <div className="animate-disclosure border-t border-line px-4 pb-3 pt-2">{children}</div>
+        <div id={panelId} className="animate-disclosure border-t border-line px-4 pb-3 pt-2">
+          {children}
+        </div>
       </details>
     );
   },

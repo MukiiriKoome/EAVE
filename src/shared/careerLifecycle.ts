@@ -84,6 +84,8 @@ export interface CareerRecoveryState {
   version: 1;
   unsavedCvDraft: UnsavedCvDraftState | null;
   pendingCvImport: PendingCvImportState | null;
+  /** True when corrupted primary Career profile fell back to `.bak` during startup load. */
+  careerRecoveredFromBackup?: boolean;
 }
 
 export interface StartupRecoveryItem {
@@ -540,6 +542,7 @@ export function clearCareerMemoryOnly(career: MasterProfile, now = Date.now()): 
 export function recoverInterruptedCareerSessions(
   career: CareerProfileUnion,
   now = Date.now(),
+  targetStatus: "interrupted" | "paused" = "interrupted",
 ): {
   career: CareerProfileUnion;
   changed: boolean;
@@ -558,6 +561,17 @@ export function recoverInterruptedCareerSessions(
     if (sess.status !== "active") return sess;
     changed = true;
     recoveredPracticeIds.push(sess.id);
+    if (targetStatus === "paused") {
+      const elapsedMs =
+        typeof sess.lastResumedAt === "number" ? Math.max(0, now - sess.lastResumedAt) : 0;
+      return {
+        ...sess,
+        status: "paused" as const,
+        activeDurationMs: (sess.activeDurationMs ?? 0) + elapsedMs,
+        lastResumedAt: undefined,
+        updatedAt: now,
+      };
+    }
     return {
       ...sess,
       status: "interrupted" as const,
@@ -570,6 +584,14 @@ export function recoverInterruptedCareerSessions(
     if (sess.status !== "active") return sess;
     changed = true;
     recoveredLiveIds.push(sess.id);
+    if (targetStatus === "paused") {
+      return {
+        ...sess,
+        status: "paused" as const,
+        interruptedAt: undefined,
+        updatedAt: now,
+      };
+    }
     return {
       ...sess,
       status: "interrupted" as const,
