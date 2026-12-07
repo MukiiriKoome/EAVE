@@ -83,17 +83,19 @@ export function OverlayApp(): JSX.Element {
   const stickToBottomRef = useRef(true);
   const dragPointerId = useRef<number | null>(null);
   const lastGenerationRef = useRef(0);
+  const expectedSessionIdRef = useRef<string | null>(null);
 
   useApplyTheme(settings?.appearance?.theme);
 
   useEffect(() => {
     const off = window.keet.overlay.onSync((incoming) => {
-      if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current)) {
+      if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current, expectedSessionIdRef.current)) {
         return;
       }
       const nextGen = incoming.sessionGeneration ?? lastGenerationRef.current;
-      const sessionChanged = nextGen > lastGenerationRef.current;
+      const sessionChanged = nextGen > lastGenerationRef.current || incoming.sessionId !== expectedSessionIdRef.current;
       lastGenerationRef.current = nextGen;
+      expectedSessionIdRef.current = incoming.sessionId ?? null;
       if (sessionChanged || incoming.sessionState === "ended") {
         setHistoryOpen(false);
         setExpandedPrevId(null);

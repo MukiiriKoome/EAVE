@@ -42,6 +42,7 @@ import {
 } from "../components/icons";
 import { SetupPopover } from "../components/SetupPopover";
 import { OnboardingModal } from "../components/OnboardingModal";
+import { ExperienceSelectionModal } from "../components/ExperienceSelectionModal";
 import {
   Button,
   FOCUS_RING,
@@ -136,6 +137,7 @@ export function ControlApp(): JSX.Element {
   const [readinessOpen, setReadinessOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [experienceSelectionOpen, setExperienceSelectionOpen] = useState(false);
   const [overlayVisible, setOverlayVisible] = useState(false);
 
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSnapshot | null>(null);
@@ -696,18 +698,19 @@ export function ControlApp(): JSX.Element {
     }
   }, [openSettings]);
 
-  const isLiveInterviewSetupLocked = (): boolean => {
+  /** Returns true only when in interview persona and live interview setup is incomplete. */
+  const isLiveInterviewSetupRequired = (): boolean => {
     const st = useStore.getState();
     const cur = st.settings;
     if (!cur || cur.context.persona !== "interview" || st.activeInterviewSession) {
-      return true;
+      return false;
     }
-    return Boolean(st.sessionContext.liveInterviewContext?.locked);
+    return !st.sessionContext.liveInterviewContext?.locked;
   };
 
   const start = async (): Promise<void> => {
     if (starting) return;
-    if (!isLiveInterviewSetupLocked()) {
+    if (isLiveInterviewSetupRequired()) {
       feedback.info(
         "Complete Live Interview setup (CV, role, and job description) before starting.",
         "live-interview:setup-required",
@@ -814,13 +817,6 @@ export function ControlApp(): JSX.Element {
         p.answerLatest();
         return;
       }
-      if (!isLiveInterviewSetupLocked()) {
-        feedback.info(
-          "Complete Live Interview setup (CV, role, and job description) before asking questions.",
-          "live-interview:setup-required",
-        );
-        return;
-      }
       if (!p.startManualSession()) return;
     }
     if (text) {
@@ -836,13 +832,6 @@ export function ControlApp(): JSX.Element {
     if (!p) return;
     const clean = question.trim();
     if (!clean) return;
-    if (!isLiveInterviewSetupLocked()) {
-      feedback.info(
-        "Complete Live Interview setup (CV, role, and job description) before asking questions.",
-        "live-interview:setup-required",
-      );
-      return;
-    }
     if (p.getSessionState() !== "active" && !p.startManualSession()) {
       return;
     }
@@ -1537,7 +1526,33 @@ export function ControlApp(): JSX.Element {
 
       <ToastViewport />
       {onboardingOpen && (
-        <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
+        <OnboardingModal
+          open={onboardingOpen}
+          onClose={() => {
+            setOnboardingOpen(false);
+            // Show experience selection after onboarding completes (not skipped)
+            const st = useStore.getState();
+            const onboarding = st.settings?.onboarding;
+            if (onboarding?.completed && !onboarding?.skipped) {
+              setExperienceSelectionOpen(true);
+            }
+          }}
+        />
+      )}
+      {experienceSelectionOpen && (
+        <ExperienceSelectionModal
+          open={experienceSelectionOpen}
+          onClose={() => setExperienceSelectionOpen(false)}
+          onSelect={(experience) => {
+            if (experience === "live-interview") {
+              // Switch to interview persona and open career workspace for setup
+              void window.keet.settings.set({ context: { persona: "interview" } });
+              setView("career");
+            }
+            // For "conversation", stay on session view with default persona
+            setExperienceSelectionOpen(false);
+          }}
+        />
       )}
     </div>
   );

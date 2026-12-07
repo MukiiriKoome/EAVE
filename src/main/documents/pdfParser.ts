@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
-import { assessCvExtractionQuality } from "../../shared/cvImport";
+import { assessCvExtractionQuality, parseResumeText } from "../../shared/cvImport";
 
 const MAX_PDF_STREAM_UNCOMPRESSED = 25 * 1024 * 1024;
 const PDFTOTEXT_TIMEOUT_MS = 3_500;
@@ -753,22 +753,91 @@ function parsePdfObjectsAndPages(buffer: Buffer): ParsedPdfDocument {
   };
 }
 
+type Matrix2D = [number, number, number, number, number, number];
+const IDENTITY_MATRIX: Matrix2D = [1, 0, 0, 1, 0, 0];
+
+/**
+ * Post-multiplies two PDF 2D affine matrices [a, b, c, d, e, f] representing:
+ * [a b 0; c d 0; e f 1]. For PDF row vectors [x y 1], M_eff = M1 * M2 applies M1 then M2.
+ */
+function multiplyMatrix(m1: Matrix2D, m2: Matrix2D): Matrix2D {
+  return [
+    m1[0] * m2[0] + m1[1] * m2[2],
+    m1[0] * m2[1] + m1[1] * m2[3],
+    m1[2] * m2[0] + m1[3] * m2[2],
+    m1[2] * m2[1] + m1[3] * m2[3],
+    m1[4] * m2[0] + m1[5] * m2[2] + m2[4],
+    m1[4] * m2[1] + m1[5] * m2[3] + m2[5],
+  ];
+}
+
+function estimateRunWidth(text: string, fontSize: number): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === " ") {
+      width += fontSize * 0.28;
+    } else if ("iltfjIr.,:;|'!/[]()-".includes(ch)) {
+      width += fontSize * 0.28;
+    } else if ("MWmw@%—".includes(ch)) {
+      width += fontSize * 0.80;
+    } else if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9")) {
+      width += fontSize * 0.66;
+    } else {
+      width += fontSize * 0.54;
+    }
+  }
+  return Math.max(fontSize * 0.25, width);
+}
+
+function readPdfLiteralStringAt(
+  stream: string,
+  startIdx: number,
+  font: FontDecodeTable | null,
+): { decoded: string; nextIdx: number } {
+  let depth = 1;
+  let raw = "";
+  let i = startIdx + 1;
+  while (i < stream.length && depth > 0) {
+    const c = stream[i];
+    if (c === "\\") {
+      raw += c;
+      if (i + 1 < stream.length) {
+        raw += stream[i + 1];
+        i += 2;
+        continue;
+      }
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")") {
+      depth--;
+      if (depth === 0) {
+        i++;
+        break;
+      }
+    }
+    raw += c;
+    i++;
+  }
+  return { decoded: decodePdfLiteralString(raw, font), nextIdx: i };
+}
+
 function extractRunsFromContentStream(
   streamText: string,
   fontMap: Map<string, FontDecodeTable>,
   fallbackFont: FontDecodeTable | null,
 ): PositionedRun[] {
   const runs: PositionedRun[] = [];
-  const btBlocks = streamText.match(/\bBT\b[\s\S]*?\bET\b/g);
-  if (!btBlocks || btBlocks.length === 0) {
+  if (!/\bBT\b/.test(streamText)) {
     return runs;
   }
 
   let activeFont: FontDecodeTable | null = fallbackFont;
-  let tx = 0;
-  let ty = 0;
-  let lineX = 0;
-  let lineY = 0;
+  let ctm: Matrix2D = [...IDENTITY_MATRIX];
+  const ctmStack: Matrix2D[] = [];
+  let tm: Matrix2D = [...IDENTITY_MATRIX];
+  let tlm: Matrix2D = [...IDENTITY_MATRIX];
+  let inTextObject = false;
   let leading = 14;
   let fontSize = 11;
   const numStack: number[] = [];
@@ -780,231 +849,298 @@ function extractRunsFromContentStream(
       .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
       .replace(/\u00a0/g, " ");
     if (!cleaned.trim() && cleaned !== " ") return;
+    const eff = multiplyMatrix(tm, ctm);
+    const scaleY = Math.hypot(eff[2], eff[3]);
+    const scaleX = Math.hypot(eff[0], eff[1]);
+    const effScale = scaleY > 0.01 ? scaleY : scaleX > 0.01 ? scaleX : 1;
+    const effFontSize = Math.max(4, Math.min(96, fontSize * effScale));
     if (cleaned.trim()) {
-      runs.push({ x: tx, y: ty, fontSize, text: cleaned });
+      runs.push({
+        x: eff[4],
+        y: eff[5],
+        fontSize: effFontSize,
+        text: cleaned,
+      });
     }
-    // Advance rough horizontal cursor by average glyph width so subsequent adjacent strings join properly
-    tx += cleaned.length * Math.max(3.2, fontSize * 0.55);
+    // Advance text matrix cursor in text-space along baseline so subsequent inline runs join cleanly
+    const textAdvance = estimateRunWidth(cleaned, fontSize);
+    tm = multiplyMatrix([1, 0, 0, 1, textAdvance, 0], tm);
   };
 
-  for (const block of btBlocks) {
-    tx = 0;
-    ty = 0;
-    lineX = 0;
-    lineY = 0;
-    numStack.length = 0;
+  let i = 0;
+  while (i < streamText.length) {
+    const ch = streamText[i];
 
-    let i = 0;
-    while (i < block.length) {
-      const ch = block[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
 
-      if (/\s/.test(ch)) {
-        i++;
-        continue;
+    if (ch === "%") {
+      while (i < streamText.length && streamText[i] !== "\n" && streamText[i] !== "\r") i++;
+      continue;
+    }
+
+    // Skip dictionary delimiters << >>
+    if (ch === "<" && streamText[i + 1] === "<") {
+      i += 2;
+      continue;
+    }
+    if (ch === ">" && streamText[i + 1] === ">") {
+      i += 2;
+      continue;
+    }
+
+    // Literal string (...)
+    if (ch === "(") {
+      const lit = readPdfLiteralStringAt(streamText, i, activeFont);
+      i = lit.nextIdx;
+      let k = i;
+      while (k < streamText.length && /\s/.test(streamText[k])) k++;
+      if (inTextObject && (streamText[k] === "'" || streamText[k] === '"')) {
+        tlm = multiplyMatrix([1, 0, 0, 1, 0, -leading], tlm);
+        tm = [...tlm];
+        i = k + 1;
+        numStack.length = 0;
+        pushTextRun(lit.decoded);
+      } else if (inTextObject && streamText.startsWith("Tj", k)) {
+        i = k + 2;
+        numStack.length = 0;
+        pushTextRun(lit.decoded);
+      } else if (inTextObject) {
+        pushTextRun(lit.decoded);
       }
+      continue;
+    }
 
-      if (ch === "%") {
-        while (i < block.length && block[i] !== "\n" && block[i] !== "\r") i++;
-        continue;
-      }
-
-      // Literal string (...)
-      if (ch === "(") {
-        let depth = 1;
-        let raw = "";
-        i++;
-        while (i < block.length && depth > 0) {
-          const c = block[i];
-          if (c === "\\") {
-            raw += c;
-            if (i + 1 < block.length) {
-              raw += block[i + 1];
-              i += 2;
-              continue;
-            }
-          } else if (c === "(") depth++;
-          else if (c === ")") {
-            depth--;
-            if (depth === 0) {
-              i++;
-              break;
-            }
-          }
-          raw += c;
-          i++;
-        }
-        const decoded = decodePdfLiteralString(raw, activeFont);
+    // Hex string <...>
+    if (ch === "<") {
+      const close = streamText.indexOf(">", i + 1);
+      if (close > i) {
+        const decoded = inTextObject
+          ? decodeHexToCodeUnitString(streamText.slice(i + 1, close), activeFont)
+          : "";
+        i = close + 1;
         let k = i;
-        while (k < block.length && /\s/.test(block[k])) k++;
-        if (block[k] === "'" || block[k] === '"') {
-          ty -= leading;
-          lineY = ty;
-          tx = lineX;
-          i = k + 1;
-        } else if (block.startsWith("Tj", k)) {
+        while (k < streamText.length && /\s/.test(streamText[k])) k++;
+        if (inTextObject && streamText.startsWith("Tj", k)) {
           i = k + 2;
         }
-        pushTextRun(decoded);
+        if (inTextObject) {
+          pushTextRun(decoded);
+        }
         continue;
       }
+    }
 
-      // Hex string <...>
-      if (ch === "<" && block[i + 1] !== "<") {
-        const close = block.indexOf(">", i + 1);
-        if (close > i) {
-          const decoded = decodeHexToCodeUnitString(block.slice(i + 1, close), activeFont);
-          i = close + 1;
-          pushTextRun(decoded);
+    // Array [...] TJ
+    if (ch === "[") {
+      let end = i + 1;
+      let buf = "";
+      let kernOffsetUnits = 0;
+      while (end < streamText.length && streamText[end] !== "]") {
+        if (streamText[end] === "(") {
+          const lit = readPdfLiteralStringAt(streamText, end, activeFont);
+          if (inTextObject) buf += lit.decoded;
+          end = lit.nextIdx;
           continue;
         }
-      }
-
-      // Array [...] TJ
-      if (ch === "[") {
-        let end = i + 1;
-        let buf = "";
-        while (end < block.length && block[end] !== "]") {
-          if (block[end] === "(") {
-            let depth = 1;
-            let raw = "";
-            end++;
-            while (end < block.length && depth > 0) {
-              const c = block[end];
-              if (c === "\\") {
-                raw += c;
-                if (end + 1 < block.length) {
-                  raw += block[end + 1];
-                  end += 2;
-                  continue;
-                }
-              } else if (c === "(") depth++;
-              else if (c === ")") {
-                depth--;
-                if (depth === 0) {
-                  end++;
-                  break;
-                }
-              }
-              raw += c;
-              end++;
+        if (streamText[end] === "<" && streamText[end + 1] !== "<") {
+          const close = streamText.indexOf(">", end + 1);
+          if (close > end) {
+            if (inTextObject) {
+              buf += decodeHexToCodeUnitString(streamText.slice(end + 1, close), activeFont);
             }
-            buf += decodePdfLiteralString(raw, activeFont);
+            end = close + 1;
             continue;
           }
-          if (block[end] === "<" && block[end + 1] !== "<") {
-            const close = block.indexOf(">", end + 1);
-            if (close > end) {
-              buf += decodeHexToCodeUnitString(block.slice(end + 1, close), activeFont);
-              end = close + 1;
-              continue;
-            }
-          }
-          if (block[end] === "-" || (block[end] >= "0" && block[end] <= "9")) {
-            const numMatch = block.slice(end).match(/^-?\d+(?:\.\d+)?/);
-            if (numMatch) {
-              const val = Number.parseFloat(numMatch[0]);
+        }
+        if (streamText[end] === "-" || (streamText[end] >= "0" && streamText[end] <= "9")) {
+          const numMatch = streamText.slice(end).match(/^-?\d+(?:\.\d+)?/);
+          if (numMatch) {
+            const val = Number.parseFloat(numMatch[0]);
+            if (inTextObject) {
               if (val <= -120 && buf && !buf.endsWith(" ")) {
                 buf += " ";
               }
-              end += numMatch[0].length;
-              continue;
+              kernOffsetUnits += -val / 1000;
             }
+            end += numMatch[0].length;
+            continue;
           }
-          end++;
         }
-        i = end + 1;
-        let k = i;
-        while (k < block.length && /\s/.test(block[k])) k++;
-        if (block.startsWith("TJ", k) || block.startsWith("Tj", k)) {
-          i = k + 2;
-        }
+        end++;
+      }
+      i = end + 1;
+      let k = i;
+      while (k < streamText.length && /\s/.test(streamText[k])) k++;
+      if (streamText.startsWith("TJ", k) || streamText.startsWith("Tj", k)) {
+        i = k + 2;
+      }
+      if (inTextObject) {
         pushTextRun(buf);
-        continue;
-      }
-
-      // PDF Name /Foo
-      if (ch === "/") {
-        let end = i + 1;
-        while (end < block.length && !/[\s/<>[\]()%]/.test(block[end])) end++;
-        lastName = block.slice(i + 1, end);
-        i = end;
-        continue;
-      }
-
-      // Numeric operand
-      if (ch === "-" || ch === "+" || ch === "." || (ch >= "0" && ch <= "9")) {
-        const numMatch = block.slice(i).match(/^[+-]?(?:\d+\.?\d*|\.\d+)/);
-        if (numMatch) {
-          numStack.push(Number.parseFloat(numMatch[0]));
-          if (numStack.length > 8) numStack.shift();
-          i += numMatch[0].length;
-          continue;
+        if (kernOffsetUnits > 0.05) {
+          tm = multiplyMatrix([1, 0, 0, 1, kernOffsetUnits * fontSize, 0], tm);
         }
       }
+      continue;
+    }
 
-      // Operators
+    // PDF Name /Foo
+    if (ch === "/") {
       let end = i + 1;
-      while (end < block.length && !/[\s/<>[\]()%]/.test(block[end])) end++;
-      const op = block.slice(i, end);
+      while (end < streamText.length && !/[\s/<>[\]()%]/.test(streamText[end])) end++;
+      lastName = streamText.slice(i + 1, end);
       i = end;
+      continue;
+    }
 
-      if (op === "Tf") {
-        if (numStack.length >= 1) {
-          const sz = numStack.pop()!;
-          if (Number.isFinite(sz) && sz > 0) fontSize = sz;
-        }
-        if (lastName && fontMap.has(lastName)) {
-          activeFont = fontMap.get(lastName)!;
-        }
-        numStack.length = 0;
-      } else if (op === "Tm" && numStack.length >= 6) {
-        const f = numStack.pop()!;
-        const e = numStack.pop()!;
-        numStack.length = 0;
-        tx = e;
-        ty = f;
-        lineX = e;
-        lineY = f;
-      } else if ((op === "Td" || op === "TD") && numStack.length >= 2) {
-        const dy = numStack.pop()!;
-        const dx = numStack.pop()!;
-        numStack.length = 0;
-        if (op === "TD" && dy !== 0) leading = Math.abs(dy);
-        lineX += dx;
-        lineY += dy;
-        tx = lineX;
-        ty = lineY;
-      } else if (op === "T*") {
-        lineY -= leading;
-        tx = lineX;
-        ty = lineY;
-        numStack.length = 0;
-      } else if (op === "TL" && numStack.length >= 1) {
-        const l = Math.abs(numStack.pop()!);
-        if (l > 0) leading = l;
-        numStack.length = 0;
-      } else if (op !== "BT" && op !== "ET") {
-        numStack.length = 0;
+    // Numeric operand
+    if (ch === "-" || ch === "+" || ch === "." || (ch >= "0" && ch <= "9")) {
+      const numMatch = streamText.slice(i).match(/^[+-]?(?:\d+\.?\d*|\.\d+)/);
+      if (numMatch) {
+        numStack.push(Number.parseFloat(numMatch[0]));
+        if (numStack.length > 10) numStack.shift();
+        i += numMatch[0].length;
+        continue;
       }
+    }
+
+    // Operators
+    let end = i + 1;
+    while (end < streamText.length && !/[\s/<>[\]()%]/.test(streamText[end])) end++;
+    const op = streamText.slice(i, end);
+    i = end;
+
+    if (op === "q") {
+      if (ctmStack.length < 64) {
+        ctmStack.push([...ctm]);
+      }
+      numStack.length = 0;
+    } else if (op === "Q") {
+      const prev = ctmStack.pop();
+      if (prev) ctm = prev;
+      numStack.length = 0;
+    } else if (op === "cm" && numStack.length >= 6) {
+      const f = numStack.pop()!;
+      const e = numStack.pop()!;
+      const d = numStack.pop()!;
+      const c = numStack.pop()!;
+      const b = numStack.pop()!;
+      const a = numStack.pop()!;
+      ctm = multiplyMatrix([a, b, c, d, e, f], ctm);
+      numStack.length = 0;
+    } else if (op === "BT") {
+      inTextObject = true;
+      tm = [...IDENTITY_MATRIX];
+      tlm = [...IDENTITY_MATRIX];
+      numStack.length = 0;
+    } else if (op === "ET") {
+      inTextObject = false;
+      numStack.length = 0;
+    } else if (inTextObject && op === "Tf") {
+      if (numStack.length >= 1) {
+        const sz = numStack.pop()!;
+        if (Number.isFinite(sz) && sz > 0) fontSize = sz;
+      }
+      if (lastName && fontMap.has(lastName)) {
+        activeFont = fontMap.get(lastName)!;
+      }
+      numStack.length = 0;
+    } else if (inTextObject && op === "Tm" && numStack.length >= 6) {
+      const f = numStack.pop()!;
+      const e = numStack.pop()!;
+      const d = numStack.pop()!;
+      const c = numStack.pop()!;
+      const b = numStack.pop()!;
+      const a = numStack.pop()!;
+      numStack.length = 0;
+      tm = [a, b, c, d, e, f];
+      tlm = [a, b, c, d, e, f];
+    } else if (inTextObject && (op === "Td" || op === "TD") && numStack.length >= 2) {
+      const dy = numStack.pop()!;
+      const dx = numStack.pop()!;
+      numStack.length = 0;
+      if (op === "TD" && dy !== 0) leading = Math.abs(dy);
+      tlm = multiplyMatrix([1, 0, 0, 1, dx, dy], tlm);
+      tm = [...tlm];
+    } else if (inTextObject && op === "T*") {
+      tlm = multiplyMatrix([1, 0, 0, 1, 0, -leading], tlm);
+      tm = [...tlm];
+      numStack.length = 0;
+    } else if (inTextObject && op === "TL" && numStack.length >= 1) {
+      const l = Math.abs(numStack.pop()!);
+      if (l > 0) leading = l;
+      numStack.length = 0;
+    } else if (op === "BI") {
+      // Skip inline image binary block up to `EI` on whitespace boundary
+      const idIdx = streamText.indexOf("ID", i);
+      if (idIdx >= i) {
+        const eiMatch = streamText.slice(idIdx + 2).search(/\sEI(?:\s|$)/);
+        if (eiMatch >= 0) {
+          i = idIdx + 2 + eiMatch + 3;
+        }
+      }
+      numStack.length = 0;
+    } else {
+      numStack.length = 0;
     }
   }
 
   return runs;
 }
 
-function groupRunsToLines(runs: PositionedRun[]): string[] {
+function clusterSortedRows(runs: PositionedRun[]): Array<{ y: number; avgFontSize: number; runs: PositionedRun[] }> {
   if (runs.length === 0) return [];
   const sorted = [...runs].sort((a, b) => b.y - a.y || a.x - b.x);
-  const rows: Array<{ y: number; runs: PositionedRun[] }> = [];
+  const rows: Array<{ y: number; avgFontSize: number; runs: PositionedRun[] }> = [];
 
   for (const run of sorted) {
     const prev = rows[rows.length - 1];
-    if (prev && Math.abs(prev.y - run.y) <= 2.6) {
+    const yTol = prev ? Math.max(2.6, Math.min(prev.avgFontSize, run.fontSize) * 0.35) : 2.6;
+    if (prev && Math.abs(prev.y - run.y) <= yTol) {
       prev.runs.push(run);
+      const count = prev.runs.length;
+      prev.avgFontSize = (prev.avgFontSize * (count - 1) + run.fontSize) / count;
     } else {
-      rows.push({ y: run.y, runs: [run] });
+      rows.push({ y: run.y, avgFontSize: run.fontSize, runs: [run] });
     }
   }
+  return rows;
+}
+
+function hasTabularRowLayout(rows: Array<{ y: number; avgFontSize: number; runs: PositionedRun[] }>): boolean {
+  let multiCellRows = 0;
+  const distinctColStarts: number[] = [];
+
+  for (const row of rows) {
+    const ordered = [...row.runs].sort((a, b) => a.x - b.x);
+    let cellsInRow = 0;
+    let prevEnd = -Infinity;
+    for (const seg of ordered) {
+      const piece = seg.text.trim();
+      if (!piece) continue;
+      const gap = seg.x - prevEnd;
+      if (cellsInRow === 0 || gap >= Math.max(14, seg.fontSize * 1.45)) {
+        cellsInRow += 1;
+        if (!distinctColStarts.some((cx) => Math.abs(cx - seg.x) <= 14)) {
+          distinctColStarts.push(seg.x);
+        }
+      }
+      prevEnd = Math.max(prevEnd, seg.x + estimateRunWidth(piece, seg.fontSize));
+    }
+    if (cellsInRow >= 3) {
+      multiCellRows += 1;
+    }
+  }
+
+  return multiCellRows >= 2 && distinctColStarts.length >= 3;
+}
+
+function groupRunsToLines(runs: PositionedRun[], preserveTableColumns = false): string[] {
+  const rows = clusterSortedRows(runs);
+  if (rows.length === 0) return [];
+  const tableMode = preserveTableColumns || hasTabularRowLayout(rows);
 
   const lines: string[] = [];
   for (let r = 0; r < rows.length; r++) {
@@ -1015,19 +1151,30 @@ function groupRunsToLines(runs: PositionedRun[]): string[] {
     for (const seg of row.runs) {
       const piece = seg.text.trim();
       if (!piece) continue;
-      const spaceGap = Math.max(2.6, seg.fontSize * 0.28);
-      if (line && seg.x - prevEndX > spaceGap && !line.endsWith(" ") && !piece.startsWith(" ")) {
-        line += " ";
+      const gap = seg.x - prevEndX;
+      const spaceGap = Math.max(2.2, seg.fontSize * 0.24);
+      const colGap = Math.max(16, seg.fontSize * 1.6);
+      const endsWithSeparatorPunct = /[.:;—–]$/.test(line);
+      if (line) {
+        if (tableMode && gap >= colGap && !line.endsWith("|")) {
+          line += " | ";
+        } else if (
+          (gap > spaceGap || (endsWithSeparatorPunct && gap > seg.fontSize * 0.12)) &&
+          !line.endsWith(" ") &&
+          !piece.startsWith(" ")
+        ) {
+          line += " ";
+        }
       }
       line += piece;
-      prevEndX = Math.max(prevEndX, seg.x + piece.length * Math.max(3.2, seg.fontSize * 0.55));
+      prevEndX = Math.max(prevEndX, seg.x + estimateRunWidth(piece, seg.fontSize));
     }
     const trimmed = line.replace(/\s+/g, " ").trim();
     if (!trimmed) continue;
 
     if (lines.length > 0 && r > 0) {
       const yGap = rows[r - 1].y - row.y;
-      if (yGap > 21) {
+      if (yGap > Math.max(19, row.avgFontSize * 1.75)) {
         lines.push("");
       }
     }
@@ -1038,23 +1185,44 @@ function groupRunsToLines(runs: PositionedRun[]): string[] {
 
 function reconstructPageText(runs: PositionedRun[]): string {
   if (runs.length === 0) return "";
+  const rows = clusterSortedRows(runs);
+  // Multi-column tables (e.g. 3-4 column project tables) must be read horizontally row-by-row, never split vertically
+  if (hasTabularRowLayout(rows)) {
+    return groupRunsToLines(runs, true).join("\n");
+  }
+
   const xs = runs.map((r) => r.x);
   const minX = Math.min(...xs);
   const maxX = Math.max(...xs);
   const width = maxX - minX;
 
-  // Detect two-column layout cleanly when there is a wide empty horizontal gutter near page center
+  // Detect true two-column layout when there is a wide empty horizontal gutter near page center
   if (width >= 220 && runs.length >= 16) {
     const splitX = minX + width * 0.44;
     const gutterWidth = 18;
     const crossingRuns = runs.filter(
-      (r) => r.x < splitX - gutterWidth / 2 && r.x + r.text.length * 4.5 > splitX + gutterWidth / 2,
+      (r) =>
+        r.x < splitX - gutterWidth / 2 &&
+        r.x + estimateRunWidth(r.text, r.fontSize) > splitX + gutterWidth / 2,
     );
     const leftRuns = runs.filter((r) => r.x < splitX);
     const rightRuns = runs.filter((r) => r.x >= splitX);
-    // Split columns only if the middle gutter has minimal full-width header/paragraph overlap
-    if (leftRuns.length >= 6 && rightRuns.length >= 6 && crossingRuns.length <= 4) {
-      // Keep full-width header rows above columns together, then read left col -> right col
+    const alignedRowCount = rows.filter((row) => {
+      const hasLeft = row.runs.some((r) => r.x < splitX - 8);
+      const hasRight = row.runs.some((r) => r.x >= splitX + 8);
+      return hasLeft && hasRight;
+    }).length;
+    const rightRowCount = clusterSortedRows(rightRuns).length;
+    const leftRowCount = clusterSortedRows(leftRuns).length;
+    const independentYBaselines = Math.abs(leftRowCount - rightRowCount) >= 3 || alignedRowCount <= 3;
+
+    // Split columns only if there is a true horizontal gutter and rows do not mirror a single flat table
+    if (
+      leftRuns.length >= 6 &&
+      rightRuns.length >= 6 &&
+      crossingRuns.length <= 4 &&
+      (alignedRowCount < 6 || independentYBaselines)
+    ) {
       const colTopY = Math.min(
         Math.max(...leftRuns.map((r) => r.y)),
         Math.max(...rightRuns.map((r) => r.y)),
@@ -1071,6 +1239,25 @@ function reconstructPageText(runs: PositionedRun[]): string {
   }
 
   return groupRunsToLines(runs).join("\n");
+}
+
+/** Converts wide tabular runs in `pdftotext -layout` output into pipe-delimited cells before space collapse. */
+function preserveLayoutTables(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      const cells = line.trim().split(/ {3,}/).map((c) => c.trim()).filter(Boolean);
+      if (cells.length >= 3 && line.trim().length <= 260) {
+        return cells.join(" | ");
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function isStandalonePageNumber(line: string): boolean {
+  const t = line.trim();
+  return /^(?:page\s*)?\d{1,3}(?:\s*(?:of|\/)\s*\d{1,3})?$/i.test(t);
 }
 
 /** Normalizes ligatures, Private Use Area bullet markers, soft hyphens, and repeated page headers/footers. */
@@ -1117,7 +1304,7 @@ export function normalizeExtractedDocumentText(rawText: string, pageTexts?: stri
 
     const isRepeatedHeaderFooter = (line: string): boolean => {
       if (!line) return false;
-      if (/^(?:page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|\d+\s*(?:of|\/)\s*\d+)$/i.test(line)) {
+      if (isStandalonePageNumber(line)) {
         return true;
       }
       return (edgeFreq.get(line) ?? 0) >= 2 && line.length <= 140;
@@ -1127,20 +1314,23 @@ export function normalizeExtractedDocumentText(rawText: string, pageTexts?: stri
       const nonEmptyIndices = pLines
         .map((l, idx) => (l ? idx : -1))
         .filter((idx) => idx >= 0);
-      if (nonEmptyIndices.length > 2) {
+      if (nonEmptyIndices.length >= 2) {
         const firstIdx = nonEmptyIndices[0];
         const lastIdx = nonEmptyIndices[nonEmptyIndices.length - 1];
-        if (pageIdx > 0 && isRepeatedHeaderFooter(pLines[firstIdx])) {
+        if ((pageIdx > 0 && isRepeatedHeaderFooter(pLines[firstIdx])) || isStandalonePageNumber(pLines[firstIdx])) {
           pLines[firstIdx] = "";
         }
-        if (isRepeatedHeaderFooter(pLines[lastIdx])) {
+        if (isRepeatedHeaderFooter(pLines[lastIdx]) || isStandalonePageNumber(pLines[lastIdx])) {
           pLines[lastIdx] = "";
         }
       }
       return pLines
         .filter((l, idx) => {
           if (!l) return true;
-          if (/^(?:page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|\d+)$/i.test(l) && idx > 0) {
+          if (/^(?:page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|\d+\s*(?:of|\/)\s*\d+)$/i.test(l)) {
+            return false;
+          }
+          if (/^\d{1,3}$/.test(l) && idx > 0) {
             return false;
           }
           return true;
@@ -1334,18 +1524,21 @@ function scoreExtractionCandidate(
 ): number {
   const trimmed = text.trim();
   if (!trimmed) return -10_000;
+  const parsed = parseResumeText(trimmed);
   const quality = assessCvExtractionQuality({
     text: trimmed,
     format: "pdf",
     byteSize,
     pageCount,
     isLikelyScanned: false,
+    parsed,
   });
   let score = 100;
   for (const issue of quality.issues) {
     score -= issue.severity === "error" ? 45 : 12;
   }
   score += Math.min(25, quality.metrics.detectedHeadingCount * 5);
+  score += Math.min(15, parsed.experience.length * 3);
   score -= Math.min(60, quality.metrics.replacementCharCount * 6);
   score -= Math.min(60, quality.metrics.controlCharCount * 4);
   score -= Math.min(60, quality.metrics.puaOrMojibakeCount * 3);
@@ -1401,6 +1594,7 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
   let text = normalizeExtractedDocumentText(pageTexts.join("\n\n"), pageTexts);
   let extractionEngine: PdfExtractInternalResult["extractionEngine"] = "pdf-streams";
 
+  const pureParsed = text ? parseResumeText(text) : undefined;
   const pureQuality = text
     ? assessCvExtractionQuality({
         text,
@@ -1408,11 +1602,12 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
         byteSize: buffer.byteLength,
         pageCount,
         isLikelyScanned: false,
+        parsed: pureParsed,
       })
     : null;
 
-  // Try Poppler `pdftotext` (reading-order UTF-8) whenever pure-Node is sparse, misses fonts/columns,
-  // or produces any quality warning/error (not just `< 60` chars!).
+  // Try Poppler `pdftotext` whenever pure-Node is sparse, misses fonts/columns,
+  // or produces any quality warning/error.
   const shouldCheckPdftotext =
     !pureQuality ||
     pureQuality.status !== "ok" ||
@@ -1420,20 +1615,37 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
     doc.pageContentStreamIds.length === 0;
 
   if (shouldCheckPdftotext) {
-    const popplerRaw = await tryPdftotextFallback(buffer, false);
-    if (popplerRaw) {
-      const popplerPages = popplerRaw.split("\f").map((p) => p.trim()).filter(Boolean);
-      const normalizedPoppler = normalizeExtractedDocumentText(
-        popplerPages.join("\n\n"),
-        popplerPages.length >= 2 ? popplerPages : undefined,
-      );
-      if (normalizedPoppler) {
-        const pureScore = scoreExtractionCandidate(text, buffer.byteLength, pageCount);
-        const popplerScore = scoreExtractionCandidate(normalizedPoppler, buffer.byteLength, pageCount);
-        if (popplerScore > pureScore || !text) {
-          text = normalizedPoppler;
-          extractionEngine = "pdftotext";
+    const [popplerLayoutRaw, popplerFlowRaw] = await Promise.all([
+      tryPdftotextFallback(buffer, true),
+      tryPdftotextFallback(buffer, false),
+    ]);
+    const candidates: string[] = [];
+    if (popplerLayoutRaw) {
+      const prepared = preserveLayoutTables(popplerLayoutRaw);
+      const pages = prepared.split("\f").map((p) => p.trim()).filter(Boolean);
+      const norm = normalizeExtractedDocumentText(pages.join("\n\n"), pages.length >= 2 ? pages : undefined);
+      if (norm) candidates.push(norm);
+    }
+    if (popplerFlowRaw) {
+      const pages = popplerFlowRaw.split("\f").map((p) => p.trim()).filter(Boolean);
+      const norm = normalizeExtractedDocumentText(pages.join("\n\n"), pages.length >= 2 ? pages : undefined);
+      if (norm) candidates.push(norm);
+    }
+    if (candidates.length > 0) {
+      let bestCandidate = candidates[0];
+      let bestScore = scoreExtractionCandidate(bestCandidate, buffer.byteLength, pageCount);
+      for (let idx = 1; idx < candidates.length; idx++) {
+        const s = scoreExtractionCandidate(candidates[idx], buffer.byteLength, pageCount);
+        if (s > bestScore) {
+          bestScore = s;
+          bestCandidate = candidates[idx];
         }
+      }
+      const pureScore = scoreExtractionCandidate(text, buffer.byteLength, pageCount);
+      const pureHasIssues = !pureQuality || pureQuality.status !== "ok";
+      if (!text || bestScore > pureScore || (pureHasIssues && bestScore >= pureScore)) {
+        text = bestCandidate;
+        extractionEngine = "pdftotext";
       }
     }
   }
@@ -1449,6 +1661,7 @@ export async function extractPdfBuffer(buffer: Buffer): Promise<PdfExtractIntern
         byteSize: buffer.byteLength,
         pageCount,
         isLikelyScanned,
+        parsed: parseResumeText(text),
       })
     : null;
 

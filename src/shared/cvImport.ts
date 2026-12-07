@@ -48,7 +48,11 @@ export type CvQualityIssueCode =
   | "duplicate-or-truncated-links"
   | "content-loss-short"
   | "scanned-pdf"
-  | "duplicated-content";
+  | "duplicated-content"
+  | "reading-order-inverted"
+  | "skills-prose-contamination"
+  | "malformed-experience-entries"
+  | "malformed-projects";
 
 export interface CvQualityIssue {
   code: CvQualityIssueCode;
@@ -110,6 +114,7 @@ export interface ParsedCvExperience {
   company: string;
   dateRange: string;
   location: string;
+  metadata?: string;
   bullets: string[];
   rawHeader: string;
 }
@@ -123,9 +128,15 @@ export interface ParsedCvEducation {
 
 export interface ParsedCvProject {
   name: string;
+  dateRange?: string;
   description: string;
   technologies: string[];
   url?: string;
+}
+
+export interface ParsedCvSkillGroup {
+  category: string;
+  skills: string[];
 }
 
 export interface ParsedCvAdditionalSection {
@@ -143,6 +154,7 @@ export interface ParsedCvStructure {
   summary: string;
   experience: ParsedCvExperience[];
   skills: string[];
+  skillGroups?: ParsedCvSkillGroup[];
   education: ParsedCvEducation[];
   certifications: string[];
   projects: ParsedCvProject[];
@@ -263,8 +275,9 @@ const SECTION_HEADING_MAP: Array<{ section: string; patterns: RegExp[] }> = [
   {
     section: "projects",
     patterns: [
-      /^(?:[\w&/,+-]+\s+){0,4}(?:projects|portfolio)$/i,
-      /^open\s+source$/i,
+      /^(?:[\w&/,+-]+\s+){0,4}projects$/i,
+      /^(?:selected|featured|design|technical|architecture)\s+portfolio$/i,
+      /^open\s+source(?:\s+projects)?$/i,
     ],
   },
   {
@@ -294,6 +307,10 @@ function classifyHeading(line: string): string | null {
   const trimmed = line.trim();
   // `### ...` is a role/subsection heading, never a top-level CV section heading
   if (trimmed.startsWith("### ")) return null;
+  // Contact / key-value URL lines are never section headings
+  if (trimmed.includes("|") || /https?:\/\/|linkedin\.com|github\.com|mailto:|@/i.test(trimmed)) {
+    return null;
+  }
   const cleaned = cleanHeadingLine(line);
   if (!cleaned || cleaned.length > 68 || cleaned.split(/\s+/).length > 8) {
     return null;
@@ -361,7 +378,9 @@ function isCustomSectionHeading(
 }
 
 const DATE_RANGE_REGEX =
-  /\b(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:19|20)\d{2})\s*(?:[-–—to]{1,3}|\/)\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:19|20)\d{2}|Present|Current|Now)\b/i;
+  /\b(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|(?:19|20)\d{2})\s*(?:[-–—to]{1,3}|\/)\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:19|20)\d{2}|Present|Current|Now)\b/i;
+
+const SINGLE_YEAR_SUFFIX_REGEX = /(?:\||—|–|,|\()\s*((?:19|20)\d{2})\s*\)?\s*$/;
 
 function normalizeExtractedLine(line: string): string {
   return line
@@ -378,15 +397,110 @@ function stripBulletPrefix(line: string): string {
   return line.replace(/^(?:[-*•▪◦‣–—]|\d+[.)])\s+/, "").trim();
 }
 
+function isPageMarkerLine(line: string): boolean {
+  const t = line.trim();
+  return /^(?:page\s*\d+(?:\s*(?:of|\/)\s*\d+)?|\d{1,3})$/i.test(t);
+}
+
+/** Joins a wrapped continuation line cleanly onto the previous text, closing hyphenated or slash breaks. */
+function joinWrappedText(prev: string, next: string): string {
+  const a = prev.trimEnd();
+  const b = next.trimStart();
+  if (!a) return b;
+  if (!b) return a;
+  // Rejoin end-of-line word hyphenation (`auto-\nformat` or `4-\nrole` stays hyphenated when modifier)
+  if (a.endsWith("/")) {
+    return `${a}${b}`;
+  }
+  // Hyphenated compound split across lines (`auto-` + `format`, `M-` + `Pesa`, `(Final-` + `Year)`) keeps the hyphen, drops the break
+  if (/^[A-Za-z(]/.test(b) && /[A-Za-z0-9]-$/.test(a) && !/\s-$/.test(a)) {
+    return `${a}${b}`;
+  }
+  return `${a} ${b}`;
+}
+
+/** Splits delimited tokens (`,`, `;`, `•`, `·`, `|`) ONLY outside parentheses, preserving slashes like `Next.js 14/15` & `C/C++`. */
+function splitOutsideParens(text: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === "," || ch === ";" || ch === "•" || ch === "·" || ch === "|")) {
+      const t = current.trim();
+      if (t) tokens.push(t);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
+function looksLikeProseFragment(token: string): boolean {
+  const t = token.trim();
+  if (!t) return true;
+  if (t.length > 78) return true;
+  const wordCount = t.split(/\s+/).length;
+  if (wordCount >= 7 && /[.!?]$/.test(t)) return true;
+  if (
+    wordCount >= 5 &&
+    /\b(?:seeking|delivering|specializ(?:ing|ed)|architected|designed|engineered|experienc(?:e|ed)\s+in|challenges)\b/i.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseCategorizedSkillLine(line: string): { category: string; items: string[] } {
+  const cleaned = stripBulletPrefix(line).replace(/\*\*(.+?)\*\*/g, "$1").trim();
+  let category = "Confirmed";
+  let body = cleaned;
+
+  const catMatch = cleaned.match(/^([A-Za-z][A-Za-z0-9 /&+-]{1,36}):\s*(.+)$/);
+  if (catMatch && !/^https?$/i.test(catMatch[1])) {
+    const rawCat = catMatch[1].trim();
+    const isGenericLabel = /^(?:core skills|technical skills|skills|technologies|tech stack)$/i.test(rawCat);
+    category = isGenericLabel ? "Confirmed" : rawCat;
+    body = catMatch[2].trim();
+  }
+
+  const rawTokens = splitOutsideParens(body);
+  const expandedTokens: string[] = [];
+  for (const tok of rawTokens) {
+    // Expand classic short slash pairs like `C/C++` only when explicitly two short language names (`C/C++` stays intact or splits if <=3 chars; keep compound UI terms like `Next.js 14/15`, `shadcn/ui/Radix`, `CI/CD` intact!)
+    expandedTokens.push(tok);
+  }
+
+  const items = expandedTokens
+    .map((s) => s.replace(/\s+/g, " ").replace(/^[•·,;|-]+|[•·,;|-]+$/g, "").trim())
+    .filter((s) => {
+      if (!s || s.length > 68) return false;
+      if (s.length === 1 && !/^[CR]$/i.test(s)) return false;
+      if (looksLikeProseFragment(s)) return false;
+      return true;
+    });
+
+  return { category, items };
+}
+
 function splitSkillLine(line: string): string[] {
-  const cleaned = stripBulletPrefix(line).replace(
-    /^(?:languages|frameworks|tools|cloud|databases|platforms|core skills|technical skills|skills)\s*:\s*/i,
-    "",
-  );
-  return cleaned
-    .split(/[,|•·;/]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2 && s.length <= 64);
+  return parseCategorizedSkillLine(line).items;
 }
 
 function extractUrls(text: string): string[] {
@@ -405,6 +519,18 @@ function extractUrls(text: string): string[] {
   return out.slice(0, 8);
 }
 
+const BULLET_VERB_PREFIX_RE =
+  /^(?:Built|Designed|Implemented|Developed|Engineered|Architected|Created|Shipped|Led|Managed|Owned|Migrated|Reduced|Increased|Automated|Integrated|Deployed|Maintained|Refactored|Optimized|Established|Coordinated|Collaborated|Delivered|Trained|Tested|Verified)\b/i;
+
+function isExperienceMetadataLine(line: string): boolean {
+  const t = line.trim();
+  return (
+    /^(?:Live\b[^:]*:|Stack:|Tech(?:\s+Stack)?:|Environment:|Tools?:|Key\s+Stack:|Website:|URL:|Separate\s+entity\b)/i.test(
+      t,
+    ) || /\|\s*(?:Stack|Tech(?:\s+Stack)?|Environment)\s*:/i.test(t)
+  );
+}
+
 function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
   const entries: ParsedCvExperience[] = [];
   let current: ParsedCvExperience | null = null;
@@ -417,9 +543,29 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
     current = null;
   };
 
-  for (const rawLine of lines) {
-    const trimmedRaw = rawLine.trim();
-    if (!trimmedRaw) continue;
+  // Pre-merge lines cleanly:
+  // - Skip standalone page numbers (`1`, `2`, `Page 2`)
+  // - Join two-line role headers ending with trailing separator (`Wande Realty |\n2023–2025`)
+  const mergedLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || isPageMarkerLine(raw)) continue;
+    const next = i + 1 < lines.length ? lines[i + 1].trim() : "";
+    if (
+      !raw.startsWith("### ") &&
+      !isBulletLine(raw) &&
+      /[|—–]$/.test(raw) &&
+      next &&
+      (DATE_RANGE_REGEX.test(next) || /^(?:19|20)\d{2}$/.test(next))
+    ) {
+      mergedLines.push(`${raw} ${next}`);
+      i += 1;
+      continue;
+    }
+    mergedLines.push(raw);
+  }
+
+  for (const trimmedRaw of mergedLines) {
     const isMdRoleHeading = trimmedRaw.startsWith("### ");
     const line = trimmedRaw.replace(/^#{1,6}\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").trim();
 
@@ -441,13 +587,35 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
       continue;
     }
 
+    // Wrapped italic metadata inside canonical Markdown (`*Live ... | Stack: ...*`)
+    if (/^\*[^*]+\*$/.test(line) && current && current.bullets.length === 0) {
+      const meta = line.slice(1, -1).trim();
+      current.metadata = current.metadata ? `${current.metadata} · ${meta}` : meta;
+      continue;
+    }
+
+    if (current && current.bullets.length === 0 && isExperienceMetadataLine(line)) {
+      current.metadata = current.metadata ? `${current.metadata} · ${line}` : line;
+      continue;
+    }
+
     const dateMatch = line.match(DATE_RANGE_REGEX);
-    const hasSep = /\s(?:\||—|–|-|at|@|,)\s/i.test(line);
+    const singleYearMatch = !dateMatch ? line.match(SINGLE_YEAR_SUFFIX_REGEX) : null;
+    const effectiveDate = dateMatch ? dateMatch[0].trim() : singleYearMatch ? singleYearMatch[1].trim() : "";
+
+    const hasRoleSep = /\s(?:\||—|–|▪|@|at)\s|\s-\s/i.test(line);
+    const startsWithVerbOrMeta = BULLET_VERB_PREFIX_RE.test(line) || isExperienceMetadataLine(line);
+    const looksLikeContinuation =
+      current !== null &&
+      current.bullets.length > 0 &&
+      !isMdRoleHeading &&
+      !effectiveDate &&
+      (!hasRoleSep || startsWithVerbOrMeta || /^[a-z]/.test(line) || line.includes("://"));
+
     const looksLikeRoleHeader =
       isMdRoleHeading ||
-      Boolean(dateMatch) ||
-      (hasSep && line.length <= 120 && !/[.!?]$/.test(line)) ||
-      (current !== null && current.bullets.length > 0 && line.length <= 96 && !/[.!?]$/.test(line));
+      (Boolean(effectiveDate) && !startsWithVerbOrMeta) ||
+      (!looksLikeContinuation && hasRoleSep && !startsWithVerbOrMeta && line.length <= 120 && !/[.!?]$/.test(line));
 
     if (looksLikeRoleHeader) {
       // Check if previous line was a role title without date and this line just adds company/dates
@@ -455,11 +623,12 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
         current &&
         current.bullets.length === 0 &&
         !current.dateRange &&
-        dateMatch &&
-        line.length <= 96
+        effectiveDate &&
+        line.length <= 96 &&
+        !/\s(?:—|–|\||at|@)\s/i.test(line)
       ) {
-        current.dateRange = dateMatch[0].trim();
-        const withoutDate = line.replace(dateMatch[0], "").replace(/[|,\-–—]+$/g, "").trim();
+        current.dateRange = effectiveDate;
+        const withoutDate = line.replace(dateMatch ? dateMatch[0] : effectiveDate, "").replace(/[|,\-–—()\s]+$/g, "").trim();
         if (withoutDate && !current.company) {
           current.company = withoutDate;
         }
@@ -467,20 +636,24 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
       }
 
       pushCurrent();
-      const dateRange = dateMatch ? dateMatch[0].trim() : "";
-      const withoutDate = dateMatch
-        ? line.replace(dateMatch[0], "").replace(/\(\s*\)|[|,\-–—]+$/g, "").trim()
-        : line;
+      let withoutDate = line;
+      if (dateMatch) {
+        withoutDate = line.replace(dateMatch[0], "");
+      } else if (singleYearMatch && singleYearMatch.index !== undefined) {
+        withoutDate = line.slice(0, singleYearMatch.index);
+      }
+      withoutDate = withoutDate.replace(/\(\s*\)|[|,\-–—]+$/g, "").trim();
+
       let title = withoutDate;
       let company = "";
       const atMatch = withoutDate.match(/^(.+?)\s+(?:at|@)\s+(.+)$/i);
-      const pipeParts = withoutDate.split(/\s*(?:\||—|–)\s*/).filter(Boolean);
+      const pipeParts = withoutDate.split(/\s*(?:\||—|–|▪|\s-\s)\s*/).filter(Boolean);
       if (atMatch) {
         title = atMatch[1].trim();
         company = atMatch[2].trim();
       } else if (pipeParts.length >= 2) {
         title = pipeParts[0].trim();
-        company = pipeParts[1].trim();
+        company = pipeParts.slice(1).join(" · ").trim();
       } else if (withoutDate.includes(",")) {
         const commaParts = withoutDate.split(",").map((p) => p.trim()).filter(Boolean);
         if (commaParts.length >= 2 && commaParts[0].length <= 60) {
@@ -491,7 +664,7 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
       current = {
         title,
         company,
-        dateRange,
+        dateRange: effectiveDate,
         location: "",
         bullets: [],
         rawHeader: line,
@@ -508,10 +681,14 @@ function parseExperienceSection(lines: string[]): ParsedCvExperience[] {
         bullets: [],
         rawHeader: line,
       };
-    } else if (!current.company && !current.bullets.length && line.length <= 96) {
+    } else if (current.bullets.length > 0) {
+      // Join PDF-wrapped continuation text cleanly onto the active bullet instead of creating a fake role/bullet
+      const lastIdx = current.bullets.length - 1;
+      current.bullets[lastIdx] = joinWrappedText(current.bullets[lastIdx], line);
+    } else if (!current.company && !isExperienceMetadataLine(line) && line.length <= 80 && !/[.!?]$/.test(line)) {
       current.company = line;
     } else {
-      current.bullets.push(line);
+      current.metadata = current.metadata ? `${current.metadata} ${line}` : line;
     }
   }
 
@@ -525,6 +702,9 @@ function parseEducationSection(lines: string[]): ParsedCvEducation[] {
 
   const flush = (): void => {
     if (pending && (pending.institution || pending.degree)) {
+      pending.institution = pending.institution.replace(/\(\s*\)/g, "").trim();
+      pending.degree = pending.degree.replace(/\(\s*\)/g, "").trim();
+      pending.details = pending.details.replace(/\(\s*\)/g, "").replace(/[;\s]+$/g, "").trim();
       const key = `${pending.institution.trim().toLowerCase()}|${pending.degree.trim().toLowerCase()}|${pending.dateRange.trim().toLowerCase()}`;
       if (
         !out.some(
@@ -540,78 +720,333 @@ function parseEducationSection(lines: string[]): ParsedCvEducation[] {
   };
 
   for (const rawLine of lines) {
-    const line = stripBulletPrefix(rawLine.trim());
+    const trimmed = rawLine.trim();
+    if (!trimmed || isPageMarkerLine(trimmed)) continue;
+    const line = stripBulletPrefix(trimmed).replace(/\*\*(.+?)\*\*/g, "$1").trim();
     if (!line) continue;
+
     const dateMatch = line.match(DATE_RANGE_REGEX) ?? line.match(/\b(?:19|20)\d{2}\b/);
     const dateRange = dateMatch ? dateMatch[0].trim() : "";
-    const withoutDate = dateRange ? line.replace(dateRange, "").replace(/[|,\-–—]+$/g, "").trim() : line;
+    const withoutDate = (dateRange ? line.replace(dateRange, "") : line)
+      .replace(/\(\s*\)/g, "")
+      .replace(/[|,\-–—]+$/g, "")
+      .trim();
 
     const degreePattern =
-      /\b(?:B\.?Sc?\.?|B\.?A\.?|M\.?Sc?\.?|M\.?A\.?|M\.?B\.?A\.?|Ph\.?D\.?|B\.?Eng\.?|M\.?Eng\.?|Bachelor|Master|Doctor|Associate|Diploma|Degree)\b/i;
-    const schoolPattern = /\b(?:University|College|Institute|School|Academy|Polytechnic)\b/i;
+      /\b(?:B\.?Sc?\.?|B\.?A\.?|M\.?Sc?\.?|M\.?A\.?|M\.?B\.?A\.?|Ph\.?D\.?|B\.?Eng\.?|M\.?Eng\.?|Bachelor|Master|Doctor|Associate|Diploma|Certificate|Nanodegree|Fellowship|Bootcamp|Degree|Software\s+Engineering)\b/i;
+    const schoolPattern = /\b(?:University|College|Institute|School|Academy|Polytechnic|Africa|Coursera|Udacity)\b/i;
+    const hasSepAndDate = /\s(?:\||—|–)\s/.test(withoutDate) && Boolean(dateRange);
     const looksDegree = degreePattern.test(withoutDate);
     const looksSchool = schoolPattern.test(withoutDate);
 
-    if (looksSchool || looksDegree || !pending) {
-      if (pending && !pending.degree && looksDegree && !looksSchool) {
+    if (looksSchool || looksDegree || hasSepAndDate || !pending) {
+      if (pending && !pending.degree && looksDegree && !looksSchool && !hasSepAndDate) {
         pending.degree = withoutDate;
         if (!pending.dateRange && dateRange) pending.dateRange = dateRange;
         continue;
       }
-      if (pending && !pending.institution && looksSchool && !looksDegree) {
+      if (pending && !pending.institution && looksSchool && !looksDegree && !hasSepAndDate) {
         pending.institution = withoutDate;
         if (!pending.dateRange && dateRange) pending.dateRange = dateRange;
         continue;
       }
       flush();
-      const parts = withoutDate.split(/\s*(?:\||—|–|,)\s*/).filter(Boolean);
-      const schoolPart = parts.find((p) => schoolPattern.test(p));
-      const degreePart = parts.find((p) => degreePattern.test(p) && p !== schoolPart);
+      const parts = withoutDate.split(/\s*(?:\||—|–)\s*/).filter(Boolean);
+      const flatParts = parts.length >= 2 ? parts : withoutDate.split(/\s*,\s*/).filter(Boolean);
+      const schoolPart = flatParts.find((p) => schoolPattern.test(p) && !degreePattern.test(p)) ?? flatParts.find((p) => schoolPattern.test(p));
+      const degreePart = flatParts.find((p) => degreePattern.test(p) && p !== schoolPart);
       const institution =
-        schoolPart ?? (parts.length >= 2 && looksDegree ? parts[1] : parts[0] ?? withoutDate);
+        schoolPart ?? (flatParts.length >= 2 && looksDegree ? flatParts[1] : flatParts[0] ?? withoutDate);
       const degree =
         degreePart ??
-        (parts.length >= 2 && schoolPart
-          ? parts.find((p) => p !== schoolPart) ?? ""
+        (flatParts.length >= 2 && schoolPart
+          ? flatParts.find((p) => p !== schoolPart) ?? ""
           : looksDegree
-            ? parts[0] ?? withoutDate
-            : parts[1] ?? "");
-      const remaining = parts.filter((p) => p !== institution && p !== degree);
+            ? flatParts[0] ?? withoutDate
+            : flatParts[1] ?? "");
+      const remaining = flatParts.filter((p) => p !== institution && p !== degree);
       pending = {
-        institution,
-        degree,
+        institution: institution.trim(),
+        degree: degree.trim(),
         dateRange,
         details: remaining.join(", "),
       };
     } else {
-      pending.details = pending.details ? `${pending.details}; ${withoutDate}` : withoutDate;
+      pending.details = pending.details ? `${pending.details}; ${line}` : line;
     }
   }
   flush();
   return out.slice(0, 10);
 }
 
-function parseProjectsSection(lines: string[]): ParsedCvProject[] {
+const TABLE_HEADER_WORDS = new Set(["project", "period", "stack", "highlights", "dates", "tech stack", "technologies", "summary", "description", "role"]);
+
+function isProjectTableHeaderRow(line: string): boolean {
+  const cells = line.split("|").map((c) => c.trim().toLowerCase()).filter(Boolean);
+  if (cells.length >= 3 && cells.every((c) => TABLE_HEADER_WORDS.has(c))) return true;
+  if (cells.length === 1 && TABLE_HEADER_WORDS.has(cells[0])) return true;
+  return false;
+}
+
+/** Splits a leading date expression (`2023–2024`, `Sep 2025–Apr 2026`, `2024–Present`, `2024`) from trailing cell text. */
+function splitLeadingDate(cell: string): { date: string; rest: string } | null {
+  const m =
+    /^((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}(?:\s*[–—-]\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*)?(?:(?:19|20)\d{2}|Present|Current|Now)?)?)(?=\s|$)\s*(.*)$/i.exec(
+      cell.trim(),
+    );
+  if (!m) return null;
+  return { date: m[1].replace(/[–—-]\s*$/, (d) => d.trim()).trim(), rest: m[2].trim() };
+}
+
+/** Joins Flagship role/stack lines that wrap mid-stack (`… Cloudinary,` + `Mapbox, PostgreSQL - …`). */
+function mergeWrappedRoleStackLines(lines: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (
+      /^(?:Solo|Author|Creator|Maintainer|Lead|Developer|Founder|Builder|Architect)[^|]{0,56}\|/.test(line.trim()) &&
+      /,$/.test(line.trim())
+    ) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j < lines.length) {
+        line = `${line.trim()} ${lines[j].trim()}`;
+        i = j;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function parseProjectsSection(inputLines: string[]): ParsedCvProject[] {
+  const lines = mergeWrappedRoleStackLines(inputLines);
   const out: ParsedCvProject[] = [];
   let current: ParsedCvProject | null = null;
+  let inTableMode = false;
+  let sawBlankSinceLastLine = false;
+  let currentTableStackRaw = "";
+
   const flush = (): void => {
-    if (current && current.name) out.push(current);
+    if (current) {
+      if (currentTableStackRaw) {
+        const techs = splitOutsideParens(currentTableStackRaw).filter(
+          (t) => t.length <= 48 && !/[.!?]$/.test(t),
+        );
+        current.technologies = Array.from(new Set([...current.technologies, ...techs]));
+      }
+      current.name = current.name.replace(/\s+/g, " ").trim();
+      current.dateRange = current.dateRange?.replace(/\s+/g, " ").trim();
+      current.description = current.description.replace(/\s+/g, " ").trim();
+      if (current.name && !TABLE_HEADER_WORDS.has(current.name.toLowerCase())) {
+        out.push(current);
+      }
+    }
     current = null;
+    currentTableStackRaw = "";
   };
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      sawBlankSinceLastLine = true;
+      continue;
+    }
+    if (isPageMarkerLine(trimmed)) continue;
+    if (isProjectTableHeaderRow(trimmed)) {
+      inTableMode = true;
+      continue;
+    }
+
+    const isMdProjectHeading = trimmed.startsWith("### ");
+    const line = trimmed.replace(/^#{1,6}\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").trim();
     const url = extractUrls(line)[0];
+
+    // Canonical markdown `### Project Name (Period)` exits table mode cleanly
+    if (isMdProjectHeading) {
+      inTableMode = false;
+      flush();
+      const parenDate = /\(([^()]+)\)\s*$/.exec(line);
+      let name = line;
+      let dateRange = "";
+      if (parenDate && (DATE_RANGE_REGEX.test(parenDate[1]) || /\b(?:19|20)\d{2}\b/.test(parenDate[1]))) {
+        dateRange = parenDate[1].trim();
+        name = line.slice(0, parenDate.index).trim();
+      }
+      current = { name, dateRange, description: "", technologies: [], url };
+      sawBlankSinceLastLine = false;
+      continue;
+    }
+
+    // `*Stack: ...*` or `Stack: ...` metadata line on active project
+    if (current) {
+      const strippedItalic = /^\*[^*]+\*$/.test(line) ? line.slice(1, -1).trim() : line;
+      const stackMatch = strippedItalic.match(/^(?:Tech(?:\s+Stack)?|Stack)\s*:\s*(.+)$/i);
+      if (stackMatch) {
+        const techs = splitOutsideParens(stackMatch[1]).filter(Boolean);
+        current.technologies = Array.from(new Set([...current.technologies, ...techs]));
+        sawBlankSinceLastLine = false;
+        continue;
+      }
+    }
+
     if (isBulletLine(line) && current) {
+      inTableMode = false;
       const desc = stripBulletPrefix(line);
       current.description = current.description ? `${current.description} ${desc}` : desc;
       if (url && !current.url) current.url = url;
+      sawBlankSinceLastLine = false;
       continue;
     }
+
+    const pipeCells = line.split(/\s*\|\s*/).filter(Boolean);
+
+    // Flagship / prose `Project Name — Subtitle` (no table pipe columns) exits table mode cleanly
+    if (inTableMode && pipeCells.length === 1 && /\s[—–]\s/.test(line) && !/^[a-z]/.test(line)) {
+      inTableMode = false;
+    }
+
+    // Inside a tabular Projects section (`Project | Period | Stack | Highlights`):
+    // - A row whose Column 1 has a date/year (`Mdaftari | 2023–2024`, `vaafiti | 2024–Present`) starts a new row
+    // - Wrapped sub-lines (`Year) | 2026`, `TypeScript, | ...`, `Biometric Auth`) merge cleanly into `current`
+    if (inTableMode) {
+      const c1Lead = pipeCells.length >= 2 ? splitLeadingDate(pipeCells[1]) : null;
+      const c1HasDate =
+        pipeCells.length >= 2 &&
+        (Boolean(c1Lead) ||
+          /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*$/i.test(pipeCells[1]));
+      const looksLikeNewTableRowStart =
+        !current ||
+        (pipeCells.length >= 2 &&
+          !current.name.endsWith("-") &&
+          !/^(?:Biometric|Year\)|20\d{2}|19\d{2})$/i.test(pipeCells[0]) &&
+          !/,$/.test(pipeCells[0]) &&
+          (c1HasDate || (sawBlankSinceLastLine && pipeCells.length >= 3)));
+
+      if (looksLikeNewTableRowStart && pipeCells.length >= 2) {
+        flush();
+        const [c0, c1, ...rest] = pipeCells;
+        let dateRange = "";
+        let stackCell = "";
+        let descCells: string[] = rest;
+        if (c1Lead) {
+          // `2023–2024 React,` -> date + stack fragment; `2024–Present Three.js/R3F, 3D SaaS…` -> date + stack + highlights
+          dateRange = c1Lead.date;
+          if (rest.length > 0) {
+            stackCell = c1Lead.rest;
+          } else {
+            const stackPrefix = /^((?:[^,;]{1,30},\s*)+)(.*)$/.exec(c1Lead.rest);
+            stackCell = stackPrefix ? stackPrefix[1].trim() : "";
+            descCells = [stackPrefix ? stackPrefix[2] : c1Lead.rest];
+          }
+          if (rest.length > 0 && !stackCell) {
+            stackCell = rest[0];
+            descCells = rest.slice(1);
+          }
+        } else if (/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(c1)) {
+          dateRange = c1.trim();
+          stackCell = rest[0] ?? "";
+          descCells = rest.slice(1);
+        } else {
+          stackCell = c1;
+        }
+        currentTableStackRaw = stackCell.trim();
+        current = {
+          name: c0.trim(),
+          ...(dateRange ? { dateRange } : {}),
+          description: descCells.join(" ").trim(),
+          technologies: [],
+          url,
+        };
+        sawBlankSinceLastLine = false;
+        continue;
+      }
+
+      if (current) {
+        if (pipeCells.length >= 3) {
+          // Wrapped row containing partial name/period/stack/highlight slices in columns
+          const [p0, p1, p2, ...pRest] = pipeCells;
+          if (/^\d{4}$/.test(p0) || /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\d{4}\s*[–-])/i.test(p0)) {
+            current.dateRange = current.dateRange ? joinWrappedText(current.dateRange, p0) : p0;
+            currentTableStackRaw = joinWrappedText(currentTableStackRaw, p1);
+            current.description = joinWrappedText(current.description, [p2, ...pRest].join(" "));
+          } else if (pipeCells.length === 4) {
+            current.name = joinWrappedText(current.name, p0);
+            current.dateRange = current.dateRange ? joinWrappedText(current.dateRange, p1) : p1;
+            currentTableStackRaw = joinWrappedText(currentTableStackRaw, p2);
+            current.description = joinWrappedText(current.description, pRest.join(" "));
+          } else {
+            current.name = joinWrappedText(current.name, p0);
+            if (/^\d{4}$/.test(p1) || DATE_RANGE_REGEX.test(p1)) {
+              current.dateRange = current.dateRange ? joinWrappedText(current.dateRange, p1) : p1;
+            } else {
+              currentTableStackRaw = joinWrappedText(currentTableStackRaw, p1);
+            }
+            current.description = joinWrappedText(current.description, [p2, ...pRest].join(" "));
+          }
+        } else if (pipeCells.length === 2) {
+          const [p0, p1] = pipeCells;
+          if (/^(?:20\d{2}|19\d{2}|20\d{2}[–-]20\d{2})$/.test(p0)) {
+            current.dateRange = current.dateRange ? joinWrappedText(current.dateRange, p0) : p0;
+            currentTableStackRaw = joinWrappedText(currentTableStackRaw, p1);
+          } else {
+            currentTableStackRaw = joinWrappedText(currentTableStackRaw, p0);
+            current.description = joinWrappedText(current.description, p1);
+          }
+        } else {
+          currentTableStackRaw = joinWrappedText(currentTableStackRaw, line);
+        }
+        sawBlankSinceLastLine = false;
+        continue;
+      }
+    }
+
+    // Handle `Name — Subtitle` / Flagship Project headers
+    const inlineRoleStackMatch = line.match(
+      /^((?:Solo|Author|Creator|Maintainer|Lead|Developer|Founder|Builder|Architect)[^|]{0,56})\s*\|\s*(.+)$/,
+    );
+    if (inlineRoleStackMatch && current) {
+      inTableMode = false;
+      const right = inlineRoleStackMatch[2].trim();
+      const bulletSplitIdx = right.search(/\s+\|\s+-\s+|\s+-\s+(?=[A-Z0-9])/);
+      const stackRaw = bulletSplitIdx >= 0 ? right.slice(0, bulletSplitIdx).replace(/\|\s*$/, "").trim() : right;
+      const bulletsRaw = bulletSplitIdx >= 0 ? right.slice(bulletSplitIdx).replace(/^\s*\|\s*/, "").trim() : "";
+      const techs = splitOutsideParens(stackRaw).filter((t) => t.length <= 48 && !/[.!?]$/.test(t));
+      current.technologies = Array.from(new Set([...current.technologies, ...techs]));
+      if (bulletsRaw) {
+        current.description = current.description
+          ? `${current.description} ${bulletsRaw.replace(/^\s*-\s+/, "")}`
+          : bulletsRaw.replace(/^\s*-\s+/, "");
+      }
+      sawBlankSinceLastLine = false;
+      continue;
+    }
+
+    if (pipeCells.length >= 3) {
+      flush();
+      const [c0, c1, c2, ...rest] = pipeCells;
+      const c1IsDate = DATE_RANGE_REGEX.test(c1) || /\b(?:19|20)\d{2}\b/.test(c1);
+      const dateRange = c1IsDate ? c1.trim() : "";
+      const stackCell = c1IsDate ? c2 : c1;
+      const descCells = c1IsDate ? rest : [c2, ...rest];
+      const technologies = splitOutsideParens(stackCell).filter((t) => t.length <= 48 && !/[.!?]$/.test(t));
+      current = {
+        name: c0.trim(),
+        ...(dateRange ? { dateRange } : {}),
+        description: descCells.join(" ").trim(),
+        technologies,
+        url,
+      };
+      sawBlankSinceLastLine = false;
+      continue;
+    }
+
     const colonIdx = line.indexOf(":");
-    const sepMatch = line.match(/^(.{2,64}?)\s*(?:\||—|–)\s*(.+)$/);
-    if (colonIdx > 1 && colonIdx < 54 && !line.startsWith("http")) {
+    const sepMatch = line.match(/^(.{2,72}?)\s*(?:\||—|–|\s-\s)\s*(.+)$/);
+    const startsWithContinuationWord =
+      /^(?:[a-z]|-\s|[0-9]+%|[<>=])/.test(line) && !/^[\w.-]{2,40}\s[—–]\s[A-Z0-9]/.test(line);
+    if (colonIdx > 1 && colonIdx < 54 && !line.startsWith("http") && !isBulletLine(line) && !startsWithContinuationWord) {
+      inTableMode = false;
       flush();
       current = {
         name: line.slice(0, colonIdx).trim(),
@@ -619,7 +1054,8 @@ function parseProjectsSection(lines: string[]): ParsedCvProject[] {
         technologies: [],
         url,
       };
-    } else if (sepMatch) {
+    } else if (sepMatch && !startsWithContinuationWord) {
+      inTableMode = false;
       flush();
       current = {
         name: sepMatch[1].trim(),
@@ -627,8 +1063,7 @@ function parseProjectsSection(lines: string[]): ParsedCvProject[] {
         technologies: [],
         url,
       };
-    } else if (!current || (line.length <= 72 && !/[.!?]$/.test(line))) {
-      flush();
+    } else if (!current) {
       current = {
         name: stripBulletPrefix(line),
         description: "",
@@ -636,13 +1071,13 @@ function parseProjectsSection(lines: string[]): ParsedCvProject[] {
         url,
       };
     } else {
-      current.description = current.description
-        ? `${current.description} ${stripBulletPrefix(line)}`
-        : stripBulletPrefix(line);
+      current.description = joinWrappedText(current.description, stripBulletPrefix(line));
+      if (url && !current.url) current.url = url;
     }
+    sawBlankSinceLastLine = false;
   }
   flush();
-  return out.slice(0, 12);
+  return out.slice(0, 16);
 }
 
 /**
@@ -676,6 +1111,8 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
       }
       continue;
     }
+
+    if (isPageMarkerLine(line)) continue;
 
     const heading = classifyHeading(line);
     if (heading) {
@@ -725,15 +1162,17 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
   const looseSummaryLines: string[] = [];
 
   for (const hLine of headerLines) {
+    const cleanHLine = hLine.replace(/^#\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1").trim();
     const isContactOnly =
-      (email && hLine.includes(email)) ||
-      (phone && hLine.includes(phone)) ||
-      /^https?:\/\//i.test(hLine) ||
-      /linkedin\.com|github\.com/i.test(hLine);
+      (email && cleanHLine.includes(email)) ||
+      (phone && cleanHLine.includes(phone)) ||
+      /^https?:\/\//i.test(cleanHLine) ||
+      /linkedin\.com|github\.com|portfolio:/i.test(cleanHLine) ||
+      /^(?:github|linkedin|portfolio|website|email|phone):$/i.test(cleanHLine);
 
-    if (!fullName && !isContactOnly && hLine.length <= 64 && !/[.!?]$/.test(hLine)) {
-      const parts = hLine.split(/\s*[|—–]\s*/).filter(Boolean);
-      fullName = parts[0] ?? hLine;
+    if (!fullName && !isContactOnly && cleanHLine.length <= 64 && !/[.!?]$/.test(cleanHLine)) {
+      const parts = cleanHLine.split(/\s*[|—–]\s*/).filter(Boolean);
+      fullName = parts[0] ?? cleanHLine;
       if (parts.length > 1 && !headline) {
         headline = parts.slice(1).join(" · ");
       }
@@ -743,25 +1182,25 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     if (
       !headline &&
       !isContactOnly &&
-      hLine.length <= 96 &&
-      !/[.!?]$/.test(hLine) &&
-      !/^\d/.test(hLine)
+      cleanHLine.length <= 96 &&
+      !/[.!?]$/.test(cleanHLine) &&
+      !/^\d/.test(cleanHLine)
     ) {
-      headline = hLine;
+      headline = cleanHLine;
       continue;
     }
 
     if (
       !location &&
       isContactOnly &&
-      /[A-Za-z]+,\s*[A-Za-z]{2,}/.test(hLine)
+      /[A-Za-z]+,\s*[A-Za-z]{2,}/.test(cleanHLine)
     ) {
-      const locMatch = hLine.match(/\b([A-Za-z .-]+,\s*[A-Za-z]{2,})\b/);
+      const locMatch = cleanHLine.match(/\b([A-Za-z .-]+,\s*[A-Za-z]{2,})\b/);
       if (locMatch) location = locMatch[1].trim();
     }
 
-    if (!isContactOnly && hLine.length > 25) {
-      looseSummaryLines.push(hLine);
+    if (!isContactOnly && cleanHLine.length > 25) {
+      looseSummaryLines.push(cleanHLine);
     }
   }
 
@@ -773,18 +1212,53 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     headline = experience[0].title;
   }
 
+  // Rejoin PDF-wrapped skill lines onto preceding categorized line when continuation lacks `Category:`
+  const rawSkillLines = sectionBuckets.get("skills") ?? [];
+  const mergedSkillLines: string[] = [];
+  for (const sLine of rawSkillLines) {
+    if (!sLine.trim()) continue;
+    const prev = mergedSkillLines[mergedSkillLines.length - 1];
+    if (prev) {
+      const openCount = (prev.match(/\(/g) ?? []).length;
+      const closeCount = (prev.match(/\)/g) ?? []).length;
+      const startsNewCat = /^[A-Za-z][A-Za-z0-9 /&+-]{1,36}:\s*/.test(sLine);
+      const prevHasCat = /^[A-Za-z][A-Za-z0-9 /&+-]{1,36}:\s*/.test(prev);
+      if (!startsNewCat && (openCount > closeCount || /[,/]$/.test(prev) || prevHasCat)) {
+        mergedSkillLines[mergedSkillLines.length - 1] = joinWrappedText(prev, sLine);
+        continue;
+      }
+    }
+    mergedSkillLines.push(sLine);
+  }
+
   const rawSkills: string[] = [];
   const skillSet = new Set<string>();
-  for (const line of sectionBuckets.get("skills") ?? []) {
-    if (!line.trim()) continue;
-    for (const token of splitSkillLine(line)) {
+  const skillGroupMap = new Map<string, string[]>();
+  const skillGroupOrder: string[] = [];
+
+  for (const line of mergedSkillLines) {
+    const parsedCat = parseCategorizedSkillLine(line);
+    if (parsedCat.items.length === 0) continue;
+    if (!skillGroupMap.has(parsedCat.category)) {
+      skillGroupMap.set(parsedCat.category, []);
+      skillGroupOrder.push(parsedCat.category);
+    }
+    const groupList = skillGroupMap.get(parsedCat.category)!;
+    for (const token of parsedCat.items) {
       const key = token.toLowerCase();
       if (!skillSet.has(key)) {
         skillSet.add(key);
         rawSkills.push(token);
       }
+      if (!groupList.some((g) => g.toLowerCase() === key)) {
+        groupList.push(token);
+      }
     }
   }
+  const skillGroups: ParsedCvSkillGroup[] = skillGroupOrder.map((category) => ({
+    category,
+    skills: skillGroupMap.get(category) ?? [],
+  }));
 
   const education = parseEducationSection(sectionBuckets.get("education") ?? []);
   const certifications = (sectionBuckets.get("certifications") ?? [])
@@ -829,6 +1303,7 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     summary,
     experience,
     skills: rawSkills.slice(0, 80),
+    ...(skillGroups.length > 0 ? { skillGroups } : {}),
     education,
     certifications,
     projects,
@@ -839,6 +1314,120 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
     detectedSections,
     rawTextLength: rawText.length,
   };
+}
+
+/**
+ * Faithfully composes canonical Eave CV Markdown directly from a single parsed CV structure.
+ * Never mixes records from Career Memory and never summarises or omits roles, dates, or sections.
+ */
+export function composeParsedCvMarkdown(parsed: ParsedCvStructure): string {
+  const lines: string[] = [];
+
+  if (parsed.fullName) {
+    lines.push(`# ${parsed.fullName}`);
+  }
+  if (parsed.headline) {
+    lines.push(`**${parsed.headline}**`);
+  }
+  const contactItems = [parsed.location, parsed.email, parsed.phone, ...parsed.links]
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (contactItems.length > 0) {
+    lines.push(contactItems.join(" | "));
+  }
+
+  if (parsed.summary) {
+    lines.push("", "## Professional Summary", "", parsed.summary);
+  }
+
+  if ((parsed.skillGroups && parsed.skillGroups.length > 0) || parsed.skills.length > 0) {
+    lines.push("", "## Technical Skills", "");
+    const meaningfulGroups = parsed.skillGroups?.filter((g) => g.skills.length > 0) ?? [];
+    const hasNamedCategories = meaningfulGroups.some((g) => g.category !== "Confirmed");
+    if (hasNamedCategories) {
+      for (const group of meaningfulGroups) {
+        if (group.category === "Confirmed") {
+          lines.push(group.skills.join(" • "));
+        } else {
+          lines.push(`**${group.category}:** ${group.skills.join(", ")}`);
+        }
+      }
+    } else {
+      lines.push(parsed.skills.join(" • "));
+    }
+  }
+
+  if (parsed.experience.length > 0) {
+    lines.push("", "## Experience");
+    for (const exp of parsed.experience) {
+      const titleCompany = [exp.title || "Role", exp.company].filter(Boolean).join(" — ");
+      const dates = exp.dateRange ? ` (${exp.dateRange})` : "";
+      lines.push("", `### ${titleCompany}${dates}`);
+      if (exp.location) lines.push(exp.location);
+      if (exp.metadata) lines.push(`*${exp.metadata}*`);
+      for (const bullet of exp.bullets) {
+        if (bullet.trim()) lines.push(`- ${bullet.trim()}`);
+      }
+    }
+  }
+
+  if (parsed.projects.length > 0) {
+    lines.push("", "## Projects");
+    for (const proj of parsed.projects) {
+      if (proj.dateRange || proj.technologies.length > 0) {
+        lines.push("", `### ${proj.name}${proj.dateRange ? ` (${proj.dateRange})` : ""}`);
+        if (proj.technologies.length > 0) {
+          lines.push(`*Stack: ${proj.technologies.join(", ")}*`);
+        }
+        if (proj.description) {
+          lines.push(`- ${proj.description}`);
+        }
+        if (proj.url) {
+          lines.push(`- Link: ${proj.url}`);
+        }
+      } else {
+        const descPart = proj.description ? `: ${proj.description}` : "";
+        const urlPart = proj.url ? ` (${proj.url})` : "";
+        lines.push(`- **${proj.name}**${descPart}${urlPart}`);
+      }
+    }
+  }
+
+  if (parsed.education.length > 0) {
+    lines.push("", "## Education");
+    for (const edu of parsed.education) {
+      const head = [edu.degree, edu.institution].filter(Boolean).join(" — ");
+      const datePart = edu.dateRange ? ` (${edu.dateRange})` : "";
+      const detailPart = edu.details ? ` — ${edu.details}` : "";
+      lines.push(`- **${head || edu.institution}**${datePart}${detailPart}`);
+    }
+  }
+
+  if (parsed.certifications.length > 0) {
+    lines.push("", "## Certifications");
+    for (const cert of parsed.certifications) {
+      lines.push(`- ${cert}`);
+    }
+  }
+
+  if (parsed.publicationsAndAwards.length > 0) {
+    lines.push("", "## Publications & Awards");
+    for (const pub of parsed.publicationsAndAwards) {
+      lines.push(`- ${pub}`);
+    }
+  }
+
+  if (parsed.languages.length > 0) {
+    lines.push("", "## Languages", "", parsed.languages.join(", "));
+  }
+
+  for (const sec of parsed.additionalSections) {
+    if (sec.heading.trim() && sec.content.trim()) {
+      lines.push("", `## ${sec.heading.trim()}`, "", sec.content.trim());
+    }
+  }
+
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function truncateCleanly(
@@ -1202,19 +1791,35 @@ export function assessCvExtractionQuality(params: {
     });
   }
 
-  // Heading counts & duplicate headings
-  const headingCounts = new Map<string, number>();
+  // Heading counts & duplicate headings (exact normalized heading labels so valid subsections like
+  // "Independent Projects (Solo)" + "Flagship Projects" are not falsely flagged as duplicates)
+  const headingLabelCounts = new Map<string, { section: string; count: number }>();
+  const headingLineIndices: Array<{ idx: number; section: string }> = [];
   let detectedHeadingCount = 0;
-  for (const line of lines) {
+  lines.forEach((line, idx) => {
     const section = classifyHeading(line);
     if (section) {
       detectedHeadingCount += 1;
-      headingCounts.set(section, (headingCounts.get(section) ?? 0) + 1);
+      headingLineIndices.push({ idx, section });
+      const labelKey = line
+        .trim()
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^\*\*|\*\*$/g, "")
+        .replace(/[:\-–—_]+$/, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      const prev = headingLabelCounts.get(labelKey);
+      headingLabelCounts.set(labelKey, { section, count: (prev?.count ?? 0) + 1 });
     }
-  }
-  const duplicateHeadings = Array.from(headingCounts.entries())
-    .filter(([, count]) => count > 1)
-    .map(([name]) => name);
+  });
+  const duplicateHeadings = Array.from(
+    new Set(
+      Array.from(headingLabelCounts.values())
+        .filter((entry) => entry.count > 1)
+        .map((entry) => entry.section),
+    ),
+  );
 
   if (compactLen > 140 && detectedHeadingCount === 0) {
     issues.push({
@@ -1231,6 +1836,71 @@ export function assessCvExtractionQuality(params: {
       title: "Duplicate section headings detected",
       detail: `Repeated section heading${duplicateHeadings.length === 1 ? "" : "s"}: ${duplicateHeadings.join(", ")}. Check for multi-column interleaved extraction.`,
     });
+  }
+
+  // Reading-order inversion check (e.g. negative-Y coordinate flip placing header/email after sections)
+  if (headingLineIndices.length >= 2 && lines.length >= 12) {
+    const firstHeadingIdx = headingLineIndices[0].idx;
+    const headerSlice = lines.slice(0, Math.max(1, firstHeadingIdx)).join("\n");
+    const bottomSliceStart = Math.max(firstHeadingIdx + 1, Math.floor(lines.length * 0.65));
+    const bottomSlice = lines.slice(bottomSliceStart).join("\n");
+    const hasEmailOrLinkAtTop =
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|github\.com|linkedin\.com/i.test(headerSlice);
+    const hasEmailAndLinksAtBottom =
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(bottomSlice) &&
+      /(?:github\.com|linkedin\.com)/i.test(bottomSlice);
+    const topStartsWithLonePageNum = /^\s*1\s*$/.test(lines.find((l) => l.trim().length > 0) ?? "");
+    if ((!hasEmailOrLinkAtTop && hasEmailAndLinksAtBottom && firstHeadingIdx <= 5) || (topStartsWithLonePageNum && hasEmailAndLinksAtBottom)) {
+      issues.push({
+        code: "reading-order-inverted",
+        severity: "error",
+        title: "Document reading order appears inverted",
+        detail: "Header contact details appeared after main CV sections (typical of flipped PDF page coordinates).",
+      });
+    }
+  }
+
+  // Structural integrity checks against parsed CV sections
+  const parsedForCheck = params.parsed;
+  if (parsedForCheck) {
+    const proseLikeSkills = parsedForCheck.skills.filter(
+      (s) => s.length > 62 || (/^[a-z]/.test(s) && s.split(/\s+/).length >= 4 && /[.]$/.test(s)),
+    );
+    if (proseLikeSkills.length >= 2 || (parsedForCheck.skills.length >= 4 && proseLikeSkills.length / parsedForCheck.skills.length >= 0.25)) {
+      issues.push({
+        code: "skills-prose-contamination",
+        severity: proseLikeSkills.length >= 4 ? "error" : "warning",
+        title: "Prose sentences leaked into Skills",
+        detail: `Found ${proseLikeSkills.length} sentence-like fragment${proseLikeSkills.length === 1 ? "" : "s"} parsed as skills.`,
+      });
+    }
+
+    const suspiciousRoles = parsedForCheck.experience.filter(
+      (exp) =>
+        (!exp.title && exp.bullets.length > 0) ||
+        (!exp.company && !exp.dateRange && exp.bullets.length === 0) ||
+        (!exp.company && /^[a-z]/.test(exp.title)),
+    );
+    if (suspiciousRoles.length >= 2 || (parsedForCheck.experience.length >= 4 && suspiciousRoles.length >= 1 && suspiciousRoles.length / parsedForCheck.experience.length >= 0.35)) {
+      issues.push({
+        code: "malformed-experience-entries",
+        severity: suspiciousRoles.length >= 3 ? "error" : "warning",
+        title: "Experience entries may be split across wrapped lines",
+        detail: `Detected ${suspiciousRoles.length} incomplete or fragment experience entr${suspiciousRoles.length === 1 ? "y" : "ies"} without employer or dates.`,
+      });
+    }
+
+    const suspiciousProjects = parsedForCheck.projects.filter(
+      (p) => p.name.length <= 4 && !p.description && !p.url,
+    );
+    if (suspiciousProjects.length >= 2) {
+      issues.push({
+        code: "malformed-projects",
+        severity: "warning",
+        title: "Project entries look fragmented",
+        detail: `Detected ${suspiciousProjects.length} short project fragment${suspiciousProjects.length === 1 ? "" : "s"} (possibly from a multi-column table).`,
+      });
+    }
   }
 
   // Detect duplicated consecutive or repeated Education / Experience entries (>= 35 chars repeated 2+ times)

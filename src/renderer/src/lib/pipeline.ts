@@ -115,6 +115,8 @@ export interface PipelineDeps {
   terminateWhisper?: () => void;
   invalidateSession?: (generation: number) => void;
   createId?: () => string;
+  /** Optional override for auto-answer debounce (default: 2500ms). Set to 0 to disable. */
+  autoAnswerDebounceMs?: number;
 }
 
 export interface AnswerOptions {
@@ -247,6 +249,10 @@ export class Pipeline {
   private cancelAnswer: (() => void) | null = null;
   private transcriptionControllers: AbortController[] = [];
 
+  // H3: Auto-answer debounce/coalescing for rapid "them" utterances
+  private autoAnswerDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAutoAnswerContext: string[] = [];
+
   private diagnostics: SessionDiagnosticsState = createInitialSessionDiagnostics();
 
   private readonly createEngine: (opts: AudioEngineOptions) => AudioEngineLike;
@@ -257,6 +263,7 @@ export class Pipeline {
   private readonly terminateWhisperFn: () => void;
   private readonly invalidateSessionFn: (generation: number) => void;
   private readonly createId: () => string;
+  private readonly autoAnswerDebounceMs: number;
 
   constructor(
     private cb: PipelineCallbacks,
@@ -280,6 +287,7 @@ export class Pipeline {
         }
       });
     this.createId = deps?.createId ?? (() => crypto.randomUUID());
+    this.autoAnswerDebounceMs = deps?.autoAnswerDebounceMs ?? 2500;
   }
 
   get running(): boolean {
@@ -416,6 +424,13 @@ export class Pipeline {
     this.nextEmitSeq = 0;
     this.pendingUtterances.clear();
     this.cb.onTranscribing?.(false);
+
+    // H3: Clear auto-answer debounce timer
+    if (this.autoAnswerDebounceTimer) {
+      clearTimeout(this.autoAnswerDebounceTimer);
+      this.autoAnswerDebounceTimer = null;
+      this.pendingAutoAnswerContext = [];
+    }
 
     if (this.engine) {
       this.diagnostics.audioCleanups += 1;
@@ -704,7 +719,7 @@ export class Pipeline {
 
     // Immediately invalidate every async callback and main-process LLM/retry task
     this.sessionGeneration += 1;
-    this.answerSeq += 1;
+    this.answerSeq = 0; // M19: Reset answerSeq on session end to prevent theoretical overflow
     this.activeSessionId = null;
     this.audioTransitioning = false;
 
@@ -715,6 +730,13 @@ export class Pipeline {
     }
     this.invalidateSessionFn(this.sessionGeneration);
     this.teardownAudioResources();
+
+    // H4: Nullify pipeline callbacks to prevent stale callbacks from mutating state after session ends
+    this.cb.onTranscript = () => {};
+    this.cb.onAnswerDelta = () => {};
+    this.cb.onAnswerDone = () => {};
+    this.cb.onAnswerCancel = () => {};
+    this.cb.onAnswerStart = () => {};
 
     if (reason === "app-shutdown") {
       this.terminateWhisperFn();
@@ -872,15 +894,41 @@ export class Pipeline {
     let triggeredAnswer = false;
     if (speaker === "them" && s.behavior.autoAnswer) {
       if (!s.behavior.autoAnswerQuestionsOnly || looksLikeQuestion(text)) {
-        triggeredAnswer = this.answer(text, {
-          focusRole: "other",
-          focusSource: "live",
-          action: "answer",
-        });
+        // H3: Debounce/coalesce rapid "them" utterances to avoid auto-answer spam
+        this.scheduleAutoAnswer(text);
+        triggeredAnswer = true;
       }
     }
     if (!triggeredAnswer) {
       void this.triggerSummaryIfEligible();
+    }
+  }
+
+  /** H3: Schedule auto-answer with debounce to coalesce rapid utterances */
+  private scheduleAutoAnswer(text: string): void {
+    this.pendingAutoAnswerContext.push(text);
+    if (this.autoAnswerDebounceTimer) {
+      clearTimeout(this.autoAnswerDebounceTimer);
+    }
+    if (this.autoAnswerDebounceMs <= 0) {
+      // Debounce disabled - trigger immediately
+      const combined = this.pendingAutoAnswerContext.join(" ");
+      this.pendingAutoAnswerContext = [];
+      this.answer(combined, {
+        focusRole: "other",
+        focusSource: "live",
+        action: "answer",
+      });
+    } else {
+      this.autoAnswerDebounceTimer = setTimeout(() => {
+        const combined = this.pendingAutoAnswerContext.join(" ");
+        this.pendingAutoAnswerContext = [];
+        this.answer(combined, {
+          focusRole: "other",
+          focusSource: "live",
+          action: "answer",
+        });
+      }, this.autoAnswerDebounceMs);
     }
   }
 
@@ -922,10 +970,15 @@ export class Pipeline {
       this.diagnostics.rejectedStaleResults += 1;
       return false;
     }
-    const clean = question.trim();
+    // M3: Input sanitization - max length, basic sanitization
+    const MAX_QUESTION_LENGTH = 4000;
+    const clean = question.trim().slice(0, MAX_QUESTION_LENGTH);
     if (!clean) return false;
-    this.pushEntry("you", clean, "manual");
-    return this.answer(clean, {
+    // Remove control characters except newlines/tabs
+    // eslint-disable-next-line no-control-regex
+    const sanitized = clean.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, "");
+    this.pushEntry("you", sanitized, "manual");
+    return this.answer(sanitized, {
       focusRole: "user",
       focusSource: "manual",
       action: "answer",

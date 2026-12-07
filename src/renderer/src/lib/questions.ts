@@ -34,6 +34,16 @@ const STARTERS = [
   "define",
   "what's",
   "how's",
+  "i'd like to know",
+  "i would like to know",
+  "let me know",
+  "please explain",
+  "can you explain",
+  "could you explain",
+  "what do you think",
+  "what are your thoughts",
+  "any thoughts",
+  "thoughts?",
 ];
 
 const BACKCHANNEL_ONLY_RE =

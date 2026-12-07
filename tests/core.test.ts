@@ -2174,6 +2174,7 @@ test("Phase 1 mic speech vs other speaker: mic speech is recorded as user/live a
         cb.onDone();
         return () => undefined;
       },
+      autoAnswerDebounceMs: 0,
     },
   );
 
@@ -4794,6 +4795,7 @@ test("Phase 7 end-to-end integration: full session lifecycle, live/manual conver
             }),
         });
       },
+      autoAnswerDebounceMs: 0,
     },
   );
 

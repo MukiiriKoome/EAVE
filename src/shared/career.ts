@@ -613,6 +613,7 @@ export type CareerImportResolution = "add" | "replace" | "skip";
 
 export interface CareerImportPreview {
   sourceDocument: CareerSourceDocument;
+  parsed?: ParsedCvStructure;
   identityChanges: Partial<CareerIdentity>;
   summaryCandidate: string;
   summaryConflict: string | null;
@@ -1266,18 +1267,37 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function containsCorruptBinaryContent(value: unknown): boolean {
+  if (typeof value !== "string" || !value) return false;
+  if (value.includes("\u0000")) return true;
+  // eslint-disable-next-line no-control-regex
+  const ctrlCount = (value.match(/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/g) ?? []).length;
+  if (ctrlCount >= 3 || (value.length >= 16 && ctrlCount / value.length > 0.05)) return true;
+  if (/\b(?:LiberationSans|DejaVuSans|ArialMT|TimesNewRoman)\b[^\n]{0,30}Version\s+\d/i.test(value)) {
+    return true;
+  }
+  return false;
+}
+
 function str(v: unknown, maxLen: number): string {
   if (typeof v !== "string") return "";
-  return v.trim().slice(0, maxLen);
+  return v
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    .trim()
+    .slice(0, maxLen);
 }
 
 function strList(v: unknown, maxItems: number, maxLen: number): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
   for (const item of v) {
-    if (typeof item === "string" && item.trim()) {
-      out.push(item.trim().slice(0, maxLen));
-      if (out.length >= maxItems) break;
+    if (typeof item === "string" && !containsCorruptBinaryContent(item)) {
+      const cleaned = str(item, maxLen);
+      if (cleaned) {
+        out.push(cleaned);
+        if (out.length >= maxItems) break;
+      }
     }
   }
   return out;
@@ -2042,6 +2062,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
 
   const summaries: MasterSummary[] = (Array.isArray(input.summaries) ? input.summaries : [])
     .filter(isPlainRecord)
+    .filter((s) => !containsCorruptBinaryContent(s.text))
     .slice(0, 20)
     .map((s) => ({
       id: str(s.id, 64) || createCareerId("sum"),
@@ -2053,6 +2074,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
 
   const experience: MasterExperience[] = (Array.isArray(input.experience) ? input.experience : [])
     .filter(isPlainRecord)
+    .filter((e) => !containsCorruptBinaryContent(e.role) && !containsCorruptBinaryContent(e.company))
     .slice(0, 40)
     .map((e) => ({
       id: str(e.id, 64) || createCareerId("exp"),
@@ -2066,6 +2088,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       responsibilities: strList(e.responsibilities, 20, 400),
       bullets: (Array.isArray(e.bullets) ? e.bullets : [])
         .filter(isPlainRecord)
+        .filter((b) => !containsCorruptBinaryContent(b.text))
         .slice(0, 25)
         .map((b) => ({
           id: str(b.id, 64) || createCareerId("bul"),
@@ -2080,6 +2103,7 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
 
   const skills: MasterSkill[] = (Array.isArray(input.skills) ? input.skills : [])
     .filter(isPlainRecord)
+    .filter((s) => !containsCorruptBinaryContent(s.name))
     .slice(0, 150)
     .map((s) => {
       const proficiency: MasterSkillProficiency =
@@ -2097,6 +2121,12 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
 
   const education: MasterEducation[] = (Array.isArray(input.education) ? input.education : [])
     .filter(isPlainRecord)
+    .filter(
+      (e) =>
+        !containsCorruptBinaryContent(e.institution) &&
+        !containsCorruptBinaryContent(e.degree) &&
+        !containsCorruptBinaryContent(e.details),
+    )
     .slice(0, 20)
     .map((e) => ({
       id: str(e.id, 64) || createCareerId("edu"),
@@ -2656,7 +2686,7 @@ export function buildCareerImportPreview(
       startDate: dates.startDate,
       endDate: dates.endDate,
       current: dates.current,
-      summary: "",
+      summary: exp.metadata ?? "",
       responsibilities: [],
       bullets: exp.bullets.map((b) => ({
         id: createCareerId("bul"),
@@ -2685,18 +2715,29 @@ export function buildCareerImportPreview(
   }
 
   const existingSkillKeys = new Set(existing.skills.map((s) => normalizeCmp(s.name)));
+  const skillCategoryByKey = new Map<string, string>();
+  for (const group of parsed.skillGroups ?? []) {
+    if (!group.category || group.category === "Confirmed") continue;
+    for (const sk of group.skills) {
+      const k = normalizeCmp(sk);
+      if (k && !skillCategoryByKey.has(k)) {
+        skillCategoryByKey.set(k, group.category);
+      }
+    }
+  }
   const newSkills: CareerSkillItem[] = [];
   let duplicateSkillsCount = 0;
   for (const name of parsed.skills) {
-    if (existingSkillKeys.has(normalizeCmp(name))) {
+    const norm = normalizeCmp(name);
+    if (existingSkillKeys.has(norm)) {
       duplicateSkillsCount += 1;
       continue;
     }
-    existingSkillKeys.add(normalizeCmp(name));
+    existingSkillKeys.add(norm);
     newSkills.push({
       id: createCareerId("skl"),
       name,
-      category: "Extracted",
+      category: skillCategoryByKey.get(norm) ?? "Extracted",
       proficiency: "proficient",
       evidence: `Listed in ${sourceDoc.fileName}`,
       provenance: prov,
@@ -2755,11 +2796,14 @@ export function buildCareerImportPreview(
     );
   }
   if (summaryConflict) {
-    warnings.push("Summary differs from your currently saved summary; review before overwriting.");
+    warnings.push(
+      "Your Career Memory already has a saved Professional Summary. Choose whether to keep it, replace it, or keep both if you sync this CV to Career Memory.",
+    );
   }
 
   return {
     sourceDocument: docRecord,
+    parsed,
     identityChanges,
     summaryCandidate,
     summaryConflict,

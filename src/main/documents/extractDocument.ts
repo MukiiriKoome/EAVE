@@ -4,6 +4,7 @@ import {
   detectCvFormat,
   MAX_CV_EXTRACTED_CHARS,
   MAX_CV_FILE_BYTES,
+  parseResumeText,
   type CvExtractionWarning,
   type DocumentExtractionResult,
 } from "../../shared/cvImport";
@@ -179,6 +180,7 @@ export async function extractResumeDocument(
     byteSize: buf.byteLength,
     pageCount,
     isLikelyScanned,
+    parsed: parseResumeText(text),
   });
 
   if (qualityReport.status !== "ok") {

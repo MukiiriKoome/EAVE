@@ -798,6 +798,7 @@ test("Audio, question detection, duplicate suppression, superseding, pause-bound
           },
         };
       },
+      autoAnswerDebounceMs: 0,
     },
   );
 
