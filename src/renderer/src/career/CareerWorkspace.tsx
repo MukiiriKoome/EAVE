@@ -2702,63 +2702,67 @@ export function CareerWorkspace({
         {/* Tab 2: Interview Prep */}
         {section === "interview-prep" && (
           <section className="view flex flex-col h-full min-h-0 overflow-auto" id="v-interview-prep" role="tabpanel" aria-labelledby="career-tab-interview-prep">
-            <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[24px] max-w-[920px] shrink-0">
+            <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[24px] w-full max-w-[1280px] shrink-0">
               <div className="flex-1 min-w-0">
                 <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Interview prep</h2>
-                <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[66ch]">
+                <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[68ch]">
                   Choose a Master or tailored CV to prepare talking points, run simulated mock interviews with feedback, or review your Practice and Live Interview history.
                 </p>
               </div>
             </div>
 
-            <InterviewPrepWorkspace
-              career={career}
-              settings={settings}
-              selectedCvVersionId={explicitPrepCvId}
-              onSelectCvVersionId={(id) => {
-                setExplicitPrepCvId(id || undefined);
-                if (id) handleSelectVersion(id);
-              }}
-              onOpenCvStudio={() => setSection("cv")}
-              onImportCv={() => {
-                openImportModal();
-              }}
-              onSaveCareer={saveCareer}
-              onCareerUpdated={setCareer}
-              onLoadIntoSessionContext={onLoadIntoSessionContext}
-              onOpenAiSettings={onOpenAiSettings}
-              onGoToLiveSession={onBackToSession}
-              onContinueLiveSession={onContinueLiveSession}
-              workflowState={sharedWorkflowState}
-            />
+            <div className="w-full max-w-[1280px]">
+              <InterviewPrepWorkspace
+                career={career}
+                settings={settings}
+                selectedCvVersionId={explicitPrepCvId}
+                onSelectCvVersionId={(id) => {
+                  setExplicitPrepCvId(id || undefined);
+                  if (id) handleSelectVersion(id);
+                }}
+                onOpenCvStudio={() => setSection("cv")}
+                onImportCv={() => {
+                  openImportModal();
+                }}
+                onSaveCareer={saveCareer}
+                onCareerUpdated={setCareer}
+                onLoadIntoSessionContext={onLoadIntoSessionContext}
+                onOpenAiSettings={onOpenAiSettings}
+                onGoToLiveSession={onBackToSession}
+                onContinueLiveSession={onContinueLiveSession}
+                workflowState={sharedWorkflowState}
+              />
+            </div>
           </section>
         )}
 
         {/* Tab 3: Career Memory */}
         {section === "career-memory" && (
           <section className="view flex flex-col h-full min-h-0 overflow-auto" id="v-career-memory" role="tabpanel" aria-labelledby="career-tab-career-memory">
-            <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[24px] max-w-[860px] shrink-0">
+            <div className="flex items-start justify-between gap-[24px] flex-wrap mb-[24px] w-full max-w-[1280px] shrink-0">
               <div className="flex-1 min-w-0">
                 <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Career memory</h2>
-                <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[62ch]">
+                <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[68ch]">
                   Control which confirmed career facts Eave can reference in conversations, review suggested additions, and check where each fact came from.
                 </p>
               </div>
             </div>
 
-            <CareerMemoryPanel
-              career={career}
-              saving={saving}
-              onSaveCareer={saveCareer}
-              onResetCareer={onResetCareer}
-            />
+            <div className="w-full max-w-[1280px]">
+              <CareerMemoryPanel
+                career={career}
+                saving={saving}
+                onSaveCareer={saveCareer}
+                onResetCareer={onResetCareer}
+              />
+            </div>
           </section>
         )}
 
         {/* Tab 4: Backup & Sync */}
         {section === "backup-sync" && (
           <section className="view flex flex-col h-full min-h-0 overflow-auto" id="v-backup-sync" role="tabpanel" aria-labelledby="career-tab-backup-sync">
-            <div className="max-w-[860px]">
+            <div className="w-full max-w-[1280px]">
               <BackupSyncPanel
                 career={career}
                 saving={saving}

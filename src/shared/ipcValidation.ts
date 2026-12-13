@@ -47,6 +47,7 @@ import {
 } from "./career";
 import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId, type RefinementScope } from "./careerWorkflows";
 import { validateLiveInterviewSnapshotPayload } from "./liveInterviewContext";
+import { isConversationPersona, isExperienceWorkspace } from "./workspace";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -67,6 +68,7 @@ const ALLOWED_SETTINGS_TOP_KEYS = new Set([
   "capture",
   "appearance",
   "onboarding",
+  "workspace",
   "privacySchemaVersion",
 ]);
 
@@ -434,6 +436,29 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       const skipped = asBoolean(out.onboarding.skipped);
       if (skipped !== undefined) next.skipped = skipped;
       out.onboarding = next;
+    }
+  }
+
+  if (out.workspace !== undefined) {
+    if (!isPlainObject(out.workspace)) {
+      delete out.workspace;
+    } else {
+      const next: Record<string, unknown> = {};
+      if (isExperienceWorkspace(out.workspace.active)) {
+        next.active = out.workspace.active;
+      }
+      if (isConversationPersona(out.workspace.lastConversationPersona)) {
+        next.lastConversationPersona = out.workspace.lastConversationPersona;
+      }
+      const experienceChosen = asBoolean(out.workspace.experienceChosen);
+      if (experienceChosen !== undefined) {
+        next.experienceChosen = experienceChosen;
+      }
+      if (Object.keys(next).length > 0) {
+        out.workspace = next;
+      } else {
+        delete out.workspace;
+      }
     }
   }
 

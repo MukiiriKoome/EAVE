@@ -42,6 +42,16 @@ export type PersonaId =
   | "coding"
   | "custom";
 
+export type ExperienceWorkspace = "conversation" | "live-interview";
+
+export type ConversationPersonaId = Exclude<PersonaId, "interview">;
+
+export interface WorkspaceSettings {
+  active: ExperienceWorkspace;
+  lastConversationPersona: ConversationPersonaId;
+  experienceChosen: boolean;
+}
+
 export type AnswerStyle = "concise" | "detailed";
 
 export type CommunicationStylePreference =
@@ -281,6 +291,7 @@ export interface Settings {
     completed: boolean;
     skipped: boolean;
   };
+  workspace?: WorkspaceSettings;
   privacySchemaVersion?: number;
 }
 

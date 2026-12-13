@@ -6,8 +6,11 @@ export function shouldAcceptOverlaySync(
   expectedSessionId?: string | null,
 ): boolean {
   if (incoming.sessionGeneration === undefined) return true;
-  if (expectedSessionId !== undefined && incoming.sessionId !== expectedSessionId) {
-    return false;
+  if (incoming.sessionGeneration > lastAcceptedGeneration) return true;
+  if (incoming.sessionGeneration < lastAcceptedGeneration) return false;
+  // Equal generation: accept if no session bound yet, matching session, or explicit end transition
+  if (expectedSessionId != null && incoming.sessionId !== expectedSessionId) {
+    return incoming.sessionState === "ended";
   }
-  return incoming.sessionGeneration >= lastAcceptedGeneration;
+  return true;
 }

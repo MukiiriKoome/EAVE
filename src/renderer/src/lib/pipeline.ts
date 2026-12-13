@@ -719,7 +719,7 @@ export class Pipeline {
 
     // Immediately invalidate every async callback and main-process LLM/retry task
     this.sessionGeneration += 1;
-    this.answerSeq = 0; // M19: Reset answerSeq on session end to prevent theoretical overflow
+    this.answerSeq += 1;
     this.activeSessionId = null;
     this.audioTransitioning = false;
 
@@ -731,14 +731,14 @@ export class Pipeline {
     this.invalidateSessionFn(this.sessionGeneration);
     this.teardownAudioResources();
 
-    // H4: Nullify pipeline callbacks to prevent stale callbacks from mutating state after session ends
-    this.cb.onTranscript = () => {};
-    this.cb.onAnswerDelta = () => {};
-    this.cb.onAnswerDone = () => {};
-    this.cb.onAnswerCancel = () => {};
-    this.cb.onAnswerStart = () => {};
-
     if (reason === "app-shutdown") {
+      // Only neutralize callbacks permanently when tearing down the app/pipeline itself;
+      // normal session resets must keep callbacks active for subsequent sessions (generation guards isolate stale ones).
+      this.cb.onTranscript = () => {};
+      this.cb.onAnswerDelta = () => {};
+      this.cb.onAnswerDone = () => {};
+      this.cb.onAnswerCancel = () => {};
+      this.cb.onAnswerStart = () => {};
       this.terminateWhisperFn();
     }
 
@@ -906,9 +906,11 @@ export class Pipeline {
 
   /** H3: Schedule auto-answer with debounce to coalesce rapid utterances */
   private scheduleAutoAnswer(text: string): void {
+    const myGeneration = this.sessionGeneration;
     this.pendingAutoAnswerContext.push(text);
     if (this.autoAnswerDebounceTimer) {
       clearTimeout(this.autoAnswerDebounceTimer);
+      this.autoAnswerDebounceTimer = null;
     }
     if (this.autoAnswerDebounceMs <= 0) {
       // Debounce disabled - trigger immediately
@@ -921,6 +923,11 @@ export class Pipeline {
       });
     } else {
       this.autoAnswerDebounceTimer = setTimeout(() => {
+        this.autoAnswerDebounceTimer = null;
+        if (!this.isGenerationActive(myGeneration) || !this.audioActive) {
+          this.pendingAutoAnswerContext = [];
+          return;
+        }
         const combined = this.pendingAutoAnswerContext.join(" ");
         this.pendingAutoAnswerContext = [];
         this.answer(combined, {
@@ -977,6 +984,7 @@ export class Pipeline {
     // Remove control characters except newlines/tabs
     // eslint-disable-next-line no-control-regex
     const sanitized = clean.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, "");
+    if (!sanitized.trim()) return false;
     this.pushEntry("you", sanitized, "manual");
     return this.answer(sanitized, {
       focusRole: "user",
@@ -1252,6 +1260,13 @@ export class Pipeline {
     const cleanFocus = focus.trim();
     if (!cleanFocus) return false;
 
+    // Clear any pending debounced auto-answer so an explicit/manual question is never overwritten.
+    if (this.autoAnswerDebounceTimer) {
+      clearTimeout(this.autoAnswerDebounceTimer);
+      this.autoAnswerDebounceTimer = null;
+      this.pendingAutoAnswerContext = [];
+    }
+
     const action: LlmRequestAction =
       opts?.action ?? (opts?.shorter ? "shorter" : opts?.regenerate ? "regenerate" : "answer");
 
@@ -1447,7 +1462,7 @@ export class Pipeline {
 
   /** Restores an ordinary non-interview conversation snapshot cleanly without opening audio hardware. */
   hydrateSavedConversation(snapshot: PersistedConversationSnapshot): boolean {
-    if (this.sessionState !== "idle") {
+    if (this.sessionState !== "idle" && this.sessionState !== "ended") {
       return false;
     }
     if (

@@ -1,7 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_NAME } from "@shared/branding";
 import type { CareerProfileUnion, LiveInterviewSessionRecord } from "@shared/career";
-import type { DiagnosticsSnapshot, PersonaId } from "@shared/types";
+import type {
+  ConversationPersonaId,
+  DiagnosticsSnapshot,
+  ExperienceWorkspace,
+} from "@shared/types";
+import {
+  CONVERSATION_PERSONA_IDS,
+  resolveActiveWorkspace,
+  resolveConversationPersona,
+} from "@shared/workspace";
 import {
   formatAudioFeedback,
   sanitizeErrorText,
@@ -10,6 +19,7 @@ import {
 import { PROVIDER_CATALOG } from "@shared/providers";
 import { useStore } from "../store";
 import { persistLiveInterviewSessionState } from "../lib/liveSessionPersistence";
+import { pauseActiveInterview } from "../lib/interviewSessionController";
 import { Pipeline, type AnswerOptions } from "../lib/pipeline";
 import {
   clearPendingCvImport,
@@ -45,6 +55,7 @@ import { OnboardingModal } from "../components/OnboardingModal";
 import { ExperienceSelectionModal } from "../components/ExperienceSelectionModal";
 import {
   Button,
+  Dialog,
   FOCUS_RING,
   IconButton,
   Popover,
@@ -64,15 +75,12 @@ const SettingsPanel = lazy(() =>
 );
 
 type View = "session" | "career" | "settings";
+type SwitchBlockReason = "listening" | "answering" | "locked-interview" | "practice-interview";
 
-const MODE_ORDER: PersonaId[] = [
-  "interview",
-  "meeting",
-  "sales",
-  "coding",
-  "lecture",
-  "custom",
-];
+interface PendingWorkspaceSwitch {
+  target: ExperienceWorkspace;
+  reason: SwitchBlockReason;
+}
 
 function getToneChipClasses(
   tone: "success" | "neutral" | "warning" | "error" | "accent",
@@ -138,12 +146,16 @@ export function ControlApp(): JSX.Element {
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [experienceSelectionOpen, setExperienceSelectionOpen] = useState(false);
+  const [pendingWorkspaceSwitch, setPendingWorkspaceSwitch] =
+    useState<PendingWorkspaceSwitch | null>(null);
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
   const [overlayVisible, setOverlayVisible] = useState(false);
 
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSnapshot | null>(null);
   const [careerProfile, setCareerProfile] = useState<CareerProfileUnion | null>(null);
   const [connectionTest, setConnectionTest] = useState<ConnectionTestState>({ status: "idle" });
   const testSeqRef = useRef(0);
+  const switchingWorkspaceRef = useRef(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -241,51 +253,91 @@ export function ControlApp(): JSX.Element {
     };
   }, [setSettings]);
 
+  const hydrateSavedConversation = useCallback(async (): Promise<void> => {
+    const snap = await window.keet.conversation?.get().catch(() => null);
+    if (!snap) return;
+    const st = useStore.getState();
+    const curSettings = st.settings;
+    if (
+      !curSettings ||
+      curSettings.behavior.retainConversationHistory === false ||
+      resolveActiveWorkspace(curSettings) !== "conversation"
+    ) {
+      return;
+    }
+    if (
+      st.listening ||
+      st.activeInterviewSession ||
+      st.sessionContext.liveInterviewContext?.locked ||
+      st.transcript.length > 0 ||
+      st.previousAnswers.length > 0 ||
+      st.answer.trim().length > 0
+    ) {
+      return;
+    }
+    const p = pipelineRef.current;
+    if (!p) return;
+    skipNextConversationSaveRef.current = true;
+    if (p.hydrateSavedConversation(snap)) {
+      st.hydratePersistedConversation(snap, p.getSessionGeneration());
+      setLastFocus(snap.lastQuestion || "");
+    }
+  }, []);
+
+  const flushConversationSave = useCallback(async (): Promise<void> => {
+    const latest = useStore.getState();
+    const latestSettings = latest.settings;
+    if (
+      !latestSettings ||
+      latestSettings.behavior.retainConversationHistory === false ||
+      resolveActiveWorkspace(latestSettings) !== "conversation" ||
+      latest.activeInterviewSession ||
+      latest.sessionContext.liveInterviewContext?.locked
+    ) {
+      return;
+    }
+    if (
+      latest.transcript.length === 0 &&
+      latest.previousAnswers.length === 0 &&
+      !latest.answer.trim()
+    ) {
+      return;
+    }
+    await window.keet.conversation
+      ?.save({
+        version: 1,
+        updatedAt: Date.now(),
+        persona: resolveConversationPersona(latestSettings),
+        transcript: latest.transcript.slice(-50),
+        previousAnswers: latest.previousAnswers.slice(-20).map((entry) => ({
+          id: entry.id,
+          question: entry.question,
+          text: entry.text,
+          providerLabel: entry.providerLabel,
+          durationMs: entry.durationMs,
+          createdAt: entry.createdAt,
+          ...(entry.shorter ? { shorter: true } : {}),
+          ...(entry.focusRole ? { focusRole: entry.focusRole } : {}),
+          ...(entry.focusSource ? { focusSource: entry.focusSource } : {}),
+        })),
+        lastQuestion: latest.activeQuestion || lastFocusRef.current || "",
+        answer: latest.answer,
+      })
+      .catch(() => undefined);
+  }, []);
+
   // Restore saved general (non-interview) conversation history once on launch when enabled.
   useEffect(() => {
     if (!settings || conversationHydratedRef.current) return;
     conversationHydratedRef.current = true;
     if (
       settings.behavior.retainConversationHistory === false ||
-      settings.context.persona === "interview"
+      resolveActiveWorkspace(settings) !== "conversation"
     ) {
       return;
     }
-    void window.keet.conversation
-      ?.get()
-      .then((snap) => {
-        if (!snap) return;
-        const st = useStore.getState();
-        if (
-          st.listening ||
-          st.activeInterviewSession ||
-          st.sessionContext.liveInterviewContext?.locked ||
-          st.transcript.length > 0 ||
-          st.previousAnswers.length > 0 ||
-          st.answer.trim().length > 0
-        ) {
-          return;
-        }
-        const curSettings = st.settings;
-        if (
-          !curSettings ||
-          curSettings.behavior.retainConversationHistory === false ||
-          curSettings.context.persona === "interview"
-        ) {
-          return;
-        }
-        const p = pipelineRef.current;
-        if (!p) return;
-        skipNextConversationSaveRef.current = true;
-        if (p.hydrateSavedConversation(snap)) {
-          st.hydratePersistedConversation(snap, p.getSessionGeneration());
-          if (snap.lastQuestion) {
-            setLastFocus(snap.lastQuestion);
-          }
-        }
-      })
-      .catch(() => undefined);
-  }, [settings]);
+    void hydrateSavedConversation();
+  }, [settings, hydrateSavedConversation]);
 
   // Debounce-persist general (non-interview) conversations to local disk.
   useEffect(() => {
@@ -298,7 +350,7 @@ export function ControlApp(): JSX.Element {
       if (!s) return;
       if (
         s.behavior.retainConversationHistory === false ||
-        s.context.persona === "interview" ||
+        resolveActiveWorkspace(s) !== "conversation" ||
         st.activeInterviewSession ||
         st.sessionContext.liveInterviewContext?.locked ||
         st.answering
@@ -334,34 +386,14 @@ export function ControlApp(): JSX.Element {
         if (
           !latestSettings ||
           latestSettings.behavior.retainConversationHistory === false ||
-          latestSettings.context.persona === "interview" ||
+          resolveActiveWorkspace(latestSettings) !== "conversation" ||
           latest.activeInterviewSession ||
           latest.sessionContext.liveInterviewContext?.locked ||
           latest.answering
         ) {
           return;
         }
-        void window.keet.conversation
-          ?.save({
-            version: 1,
-            updatedAt: Date.now(),
-            persona: latestSettings.context.persona,
-            transcript: latest.transcript.slice(-50),
-            previousAnswers: latest.previousAnswers.slice(-20).map((entry) => ({
-              id: entry.id,
-              question: entry.question,
-              text: entry.text,
-              providerLabel: entry.providerLabel,
-              durationMs: entry.durationMs,
-              createdAt: entry.createdAt,
-              ...(entry.shorter ? { shorter: true } : {}),
-              ...(entry.focusRole ? { focusRole: entry.focusRole } : {}),
-              ...(entry.focusSource ? { focusSource: entry.focusSource } : {}),
-            })),
-            lastQuestion: latest.activeQuestion || lastFocusRef.current || "",
-            answer: latest.answer,
-          })
-          .catch(() => undefined);
+        void flushConversationSave();
       }, 900);
     });
 
@@ -369,7 +401,7 @@ export function ControlApp(): JSX.Element {
       if (saveTimer) clearTimeout(saveTimer);
       unsubscribe();
     };
-  }, []);
+  }, [flushConversationSave]);
 
   // Reset in-flight/local connection test banner when active provider/model changes.
   const activeLlmProvider = settings?.llm.provider;
@@ -587,7 +619,11 @@ export function ControlApp(): JSX.Element {
         answer: st.answer,
         answering: st.answering,
         provider: s ? `${s.llm.provider} · ${s.stt.provider}` : "",
-        persona: s ? PERSONA_LABELS[s.context.persona] : "",
+        persona: s
+          ? resolveActiveWorkspace(s) === "live-interview"
+            ? "Live Interview"
+            : PERSONA_LABELS[resolveConversationPersona(s)]
+          : "",
         previousAnswers: st.previousAnswers.slice(0, 6).map((a) => ({
           id: a.id,
           question: a.question,
@@ -698,11 +734,11 @@ export function ControlApp(): JSX.Element {
     }
   }, [openSettings]);
 
-  /** Returns true only when in interview persona and live interview setup is incomplete. */
+  /** Returns true only when in Live Interview workspace and live interview setup is incomplete. */
   const isLiveInterviewSetupRequired = (): boolean => {
     const st = useStore.getState();
     const cur = st.settings;
-    if (!cur || cur.context.persona !== "interview" || st.activeInterviewSession) {
+    if (!cur || resolveActiveWorkspace(cur) !== "live-interview" || st.activeInterviewSession) {
       return false;
     }
     return !st.sessionContext.liveInterviewContext?.locked;
@@ -781,10 +817,17 @@ export function ControlApp(): JSX.Element {
     }
   };
 
-  const handleModeChange = async (persona: PersonaId): Promise<void> => {
+  const handleModeChange = async (persona: ConversationPersonaId): Promise<void> => {
     setModeMenuOpen(false);
     try {
-      const next = await window.keet.settings.set({ context: { persona } });
+      const next = await window.keet.settings.set({
+        context: { persona },
+        workspace: {
+          active: "conversation",
+          lastConversationPersona: persona,
+          experienceChosen: true,
+        },
+      });
       setSettings(next);
       feedback.info(`Mode: ${PERSONA_LABELS[persona]}`, "mode:changed");
     } catch (err) {
@@ -794,6 +837,162 @@ export function ControlApp(): JSX.Element {
       );
     }
   };
+
+  const commitWorkspaceSwitch = useCallback(
+    async (
+      target: ExperienceWorkspace,
+      opts?: { pendingLiveRecord?: LiveInterviewSessionRecord },
+    ): Promise<void> => {
+      if (switchingWorkspaceRef.current) return;
+      switchingWorkspaceRef.current = true;
+      setSwitchingWorkspace(true);
+      setReadinessOpen(false);
+      setModeMenuOpen(false);
+      setOverflowOpen(false);
+
+      try {
+        const st = useStore.getState();
+        const curSettings = st.settings;
+        const currentWorkspace = resolveActiveWorkspace(curSettings);
+
+        if (target === currentWorkspace && !opts?.pendingLiveRecord) {
+          setView("session");
+          if (curSettings && !curSettings.workspace?.experienceChosen) {
+            const saved = await window.keet.settings
+              .set({
+                workspace: {
+                  active: currentWorkspace,
+                  lastConversationPersona: resolveConversationPersona(curSettings),
+                  experienceChosen: true,
+                },
+              })
+              .catch(() => null);
+            if (saved) setSettings(saved);
+          }
+          return;
+        }
+
+        if (target === "live-interview") {
+          if (st.activeInterviewSession) {
+            if (st.activeInterviewSession.status === "active") {
+              await pauseActiveInterview();
+            }
+            useStore.getState().setActiveInterviewSession(null);
+            useStore.getState().setInterviewError(null);
+            useStore.getState().setInterviewConsentRequired(false);
+          }
+
+          if (currentWorkspace === "conversation") {
+            await flushConversationSave();
+          }
+
+          pipelineRef.current?.endSession("clear-session");
+          setLastFocus("");
+          setListening(false);
+          const afterEnd = useStore.getState();
+          afterEnd.clearConversation();
+          if (opts?.pendingLiveRecord) {
+            afterEnd.setPendingContinueLiveSession(opts.pendingLiveRecord);
+            afterEnd.unlockLiveInterviewContext();
+          } else {
+            afterEnd.setPendingContinueLiveSession(null);
+          }
+
+          const saved = await window.keet.settings.set({
+            context: { persona: "interview" },
+            workspace: {
+              active: "live-interview",
+              lastConversationPersona: resolveConversationPersona(curSettings),
+              experienceChosen: true,
+            },
+          });
+          setSettings(saved);
+          setView("session");
+          return;
+        }
+
+        // Switching to Conversation workspace
+        if (st.sessionContext.liveInterviewContext?.locked) {
+          const updated = await persistLiveInterviewSessionState({
+            snapshot: st.sessionContext.liveInterviewContext,
+            status: "paused",
+          });
+          if (updated) setCareerProfile(updated);
+        }
+
+        pipelineRef.current?.endSession("clear-session");
+        setLastFocus("");
+        setListening(false);
+
+        const afterEnd = useStore.getState();
+        afterEnd.clearSessionContext();
+        afterEnd.setPendingContinueLiveSession(null);
+        afterEnd.setActiveLiveSessionRecordId(null);
+        afterEnd.clearConversation();
+
+        const targetPersona = resolveConversationPersona(curSettings);
+        const saved = await window.keet.settings.set({
+          context: { persona: targetPersona },
+          workspace: {
+            active: "conversation",
+            lastConversationPersona: targetPersona,
+            experienceChosen: true,
+          },
+        });
+        setSettings(saved);
+        setView("session");
+        await hydrateSavedConversation();
+      } catch (err) {
+        feedback.error(
+          sanitizeErrorText(err) || "Couldn't switch workspace cleanly. Please try again.",
+          "workspace:switch-failed",
+        );
+      } finally {
+        switchingWorkspaceRef.current = false;
+        setSwitchingWorkspace(false);
+      }
+    },
+    [flushConversationSave, hydrateSavedConversation, setListening, setSettings],
+  );
+
+  const requestWorkspaceSwitch = useCallback(
+    (target: ExperienceWorkspace): void => {
+      setReadinessOpen(false);
+      setModeMenuOpen(false);
+      setOverflowOpen(false);
+      const st = useStore.getState();
+      const currentWorkspace = resolveActiveWorkspace(st.settings);
+
+      if (target === currentWorkspace) {
+        setView("session");
+        return;
+      }
+
+      if (st.listening) {
+        setPendingWorkspaceSwitch({ target, reason: "listening" });
+        return;
+      }
+      if (st.answering) {
+        setPendingWorkspaceSwitch({ target, reason: "answering" });
+        return;
+      }
+      if (st.activeInterviewSession?.status === "active") {
+        setPendingWorkspaceSwitch({ target, reason: "practice-interview" });
+        return;
+      }
+      if (
+        currentWorkspace === "live-interview" &&
+        st.sessionContext.liveInterviewContext?.locked &&
+        (st.transcript.length > 0 || st.previousAnswers.length > 0 || st.answer.trim().length > 0)
+      ) {
+        setPendingWorkspaceSwitch({ target, reason: "locked-interview" });
+        return;
+      }
+
+      void commitWorkspaceSwitch(target);
+    },
+    [commitWorkspaceSwitch],
+  );
 
   const disableClickThrough = async (): Promise<void> => {
     window.keet.overlay.setClickThrough(false);
@@ -894,15 +1093,12 @@ export function ControlApp(): JSX.Element {
     }
   }, []);
 
-  const handleContinueLiveSession = useCallback((record: LiveInterviewSessionRecord): void => {
-    const st = useStore.getState();
-    st.setPendingContinueLiveSession(record);
-    st.unlockLiveInterviewContext();
-    setView("session");
-    if (st.settings?.context.persona !== "interview") {
-      void window.keet.settings.set({ context: { persona: "interview" } });
-    }
-  }, []);
+  const handleContinueLiveSession = useCallback(
+    (record: LiveInterviewSessionRecord): void => {
+      void commitWorkspaceSwitch("live-interview", { pendingLiveRecord: record });
+    },
+    [commitWorkspaceSwitch],
+  );
 
   const resetCareer = useCallback(async (): Promise<void> => {
     try {
@@ -918,7 +1114,10 @@ export function ControlApp(): JSX.Element {
       st.setPendingContinueLiveSession(null);
       st.setActiveLiveSessionRecordId(null);
       st.clearSessionContext();
-      if (st.settings?.context.persona === "interview" && pipelineRef.current?.getSessionState() === "active") {
+      if (
+        resolveActiveWorkspace(st.settings) === "live-interview" &&
+        pipelineRef.current?.getSessionState() === "active"
+      ) {
         pipelineRef.current.endSession("clear-session");
         setLastFocus("");
         setListening(false);
@@ -967,6 +1166,15 @@ export function ControlApp(): JSX.Element {
     [settings],
   );
 
+  const activeWorkspace = useMemo(
+    () => resolveActiveWorkspace(settings),
+    [settings],
+  );
+  const activeConversationMode = useMemo(
+    () => resolveConversationPersona(settings),
+    [settings],
+  );
+
   const derivedReadiness = useMemo(() => {
     if (!settings) return null;
     const base = deriveDashboardReadiness({
@@ -982,7 +1190,7 @@ export function ControlApp(): JSX.Element {
       error,
     });
     if (
-      settings.context.persona === "interview" &&
+      activeWorkspace === "live-interview" &&
       !activeInterviewSession &&
       base.aiStatus !== "not-configured" &&
       base.kind !== "error" &&
@@ -1010,9 +1218,19 @@ export function ControlApp(): JSX.Element {
         };
       }
     }
+    if (activeWorkspace === "conversation" && base.kind === "audio-needs-attention") {
+      return {
+        ...base,
+        kind: base.aiStatus === "connected" ? ("ai-connected" as const) : ("ai-configured" as const),
+        label: base.aiStatus === "connected" ? "AI connected" : "Check readiness",
+        tone: base.aiStatus === "connected" ? ("success" as const) : ("neutral" as const),
+        pulse: false,
+      };
+    }
     return base;
   }, [
     settings,
+    activeWorkspace,
     diagnostics,
     connectionTest,
     micCheck,
@@ -1037,11 +1255,21 @@ export function ControlApp(): JSX.Element {
     );
   }
 
-  const activeMode = settings.context.persona;
-  const ActiveModeIcon = MODE_ICONS[activeMode];
+  const ActiveModeIcon = MODE_ICONS[activeConversationMode];
   const toneClasses = getToneChipClasses(derivedReadiness.tone);
   const isMac = navigator.platform.toLowerCase().includes("mac");
   const modKey = isMac ? "⌘" : "Ctrl";
+  const settingsBackLabel =
+    returnView === "career"
+      ? "Career"
+      : activeWorkspace === "live-interview"
+        ? "Live Interview"
+        : "Conversation";
+  const isLiveInterviewSetupActive =
+    view === "session" &&
+    activeWorkspace === "live-interview" &&
+    !activeInterviewSession &&
+    !sessionContext.liveInterviewContext?.locked;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-bg-app text-ink-primary">
@@ -1053,7 +1281,7 @@ export function ControlApp(): JSX.Element {
             <>
               <Button variant="ghost" size="sm" onClick={() => setView(returnView)}>
                 <ArrowLeft size={15} strokeWidth={ICON_STROKE} />
-                <span>{returnView === "career" ? "Career" : "Live"}</span>
+                <span>{settingsBackLabel}</span>
               </Button>
               <span className="h-4 w-px bg-line-subtle" aria-hidden="true" />
               <span className="font-title3 text-ink-primary">Settings</span>
@@ -1065,7 +1293,7 @@ export function ControlApp(): JSX.Element {
                 <span className="hidden font-title2 text-ink-primary lg:inline">{APP_NAME}</span>
               </div>
 
-              {/* Clean Top-Level Workspace Switcher: Live | Career */}
+              {/* Persistent Top-Level Workspace Switcher: Conversation | Live Interview | Career */}
               <div
                 role="tablist"
                 aria-label="Workspaces"
@@ -1074,32 +1302,43 @@ export function ControlApp(): JSX.Element {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={view === "session"}
-                  onClick={() => {
-                    setReadinessOpen(false);
-                    setModeMenuOpen(false);
-                    setOverflowOpen(false);
-                    setView("session");
-                  }}
-                  className={`rounded px-2.5 py-1 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
-                    view === "session"
+                  aria-selected={view === "session" && activeWorkspace === "conversation"}
+                  disabled={switchingWorkspace}
+                  onClick={() => requestWorkspaceSwitch("conversation")}
+                  className={`whitespace-nowrap rounded px-2 py-1 font-caption1 font-medium transition-colors sm:px-2.5 ${FOCUS_RING} ${
+                    view === "session" && activeWorkspace === "conversation"
                       ? "bg-bg-elevated text-ink-primary shadow-sm"
                       : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
-                  Live
+                  Conversation
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === "session" && activeWorkspace === "live-interview"}
+                  disabled={switchingWorkspace}
+                  onClick={() => requestWorkspaceSwitch("live-interview")}
+                  className={`whitespace-nowrap rounded px-2 py-1 font-caption1 font-medium transition-colors sm:px-2.5 ${FOCUS_RING} ${
+                    view === "session" && activeWorkspace === "live-interview"
+                      ? "bg-bg-elevated text-ink-primary shadow-sm"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
+                >
+                  Live Interview
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={view === "career"}
+                  disabled={switchingWorkspace}
                   onClick={() => {
                     setReadinessOpen(false);
                     setModeMenuOpen(false);
                     setOverflowOpen(false);
                     setView("career");
                   }}
-                  className={`rounded px-2.5 py-1 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+                  className={`whitespace-nowrap rounded px-2 py-1 font-caption1 font-medium transition-colors sm:px-2.5 ${FOCUS_RING} ${
                     view === "career"
                       ? "bg-bg-elevated text-ink-primary shadow-sm"
                       : "text-ink-secondary hover:text-ink-primary"
@@ -1109,8 +1348,8 @@ export function ControlApp(): JSX.Element {
                 </button>
               </div>
 
-              {/* Conversation Mode Selector (Live workspace) */}
-              {view === "session" && (
+              {/* Conversation Style Selector (only inside Conversation workspace) */}
+              {view === "session" && activeWorkspace === "conversation" && (
                 <div className="relative min-w-0 shrink">
                   <button
                     type="button"
@@ -1121,8 +1360,8 @@ export function ControlApp(): JSX.Element {
                     }}
                     aria-haspopup="listbox"
                     aria-expanded={modeMenuOpen}
-                    aria-label={`Conversation mode: ${PERSONA_LABELS[activeMode]}`}
-                    title={PERSONA_DESCRIPTIONS[activeMode]}
+                    aria-label={`Conversation mode: ${PERSONA_LABELS[activeConversationMode]}`}
+                    title={PERSONA_DESCRIPTIONS[activeConversationMode]}
                     className={`inline-flex h-btn-sm max-w-full min-[720px]:max-w-[138px] items-center gap-1.5 rounded-md border bg-bg-surface px-2.5 font-body-strong transition-colors ${FOCUS_RING} ${
                       modeMenuOpen
                         ? "border-accent bg-accent-tint text-accent-text"
@@ -1135,7 +1374,7 @@ export function ControlApp(): JSX.Element {
                       className={`shrink-0 ${modeMenuOpen ? "text-accent-text" : "text-ink-secondary"}`}
                       aria-hidden="true"
                     />
-                    <span className="truncate">{PERSONA_LABELS[activeMode]}</span>
+                    <span className="truncate">{PERSONA_LABELS[activeConversationMode]}</span>
                     <ChevronDown
                       size={13}
                       strokeWidth={ICON_STROKE}
@@ -1157,14 +1396,19 @@ export function ControlApp(): JSX.Element {
                   >
                     <div
                       onKeyDown={(e) => {
-                        const idx = MODE_ORDER.indexOf(activeMode);
+                        const idx = CONVERSATION_PERSONA_IDS.indexOf(activeConversationMode);
                         if (e.key === "ArrowDown") {
                           e.preventDefault();
-                          void handleModeChange(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
+                          void handleModeChange(
+                            CONVERSATION_PERSONA_IDS[(idx + 1) % CONVERSATION_PERSONA_IDS.length],
+                          );
                         } else if (e.key === "ArrowUp") {
                           e.preventDefault();
                           void handleModeChange(
-                            MODE_ORDER[(idx - 1 + MODE_ORDER.length) % MODE_ORDER.length],
+                            CONVERSATION_PERSONA_IDS[
+                              (idx - 1 + CONVERSATION_PERSONA_IDS.length) %
+                                CONVERSATION_PERSONA_IDS.length
+                            ],
                           );
                         }
                       }}
@@ -1172,8 +1416,8 @@ export function ControlApp(): JSX.Element {
                       <div className="px-2.5 pb-1.5 pt-1 font-caption1 font-medium text-ink-primary">
                         Conversation mode
                       </div>
-                      {MODE_ORDER.map((id) => {
-                        const selected = id === activeMode;
+                      {CONVERSATION_PERSONA_IDS.map((id) => {
+                        const selected = id === activeConversationMode;
                         const ModeIcon = MODE_ICONS[id];
                         return (
                           <button
@@ -1232,8 +1476,8 @@ export function ControlApp(): JSX.Element {
             </Button>
           )}
 
-          {/* Single truthful, actionable header readiness indicator */}
-          {view === "session" && (
+          {/* Single truthful, actionable header readiness indicator (hidden on full-window Live Interview Setup) */}
+          {view === "session" && !isLiveInterviewSetupActive && (
             <div className="relative">
               <button
                 type="button"
@@ -1378,8 +1622,8 @@ export function ControlApp(): JSX.Element {
             </Popover>
           </div>
 
-          {/* Truthful Session Transport Controls (Start -> Pause + End -> Resume + End) */}
-          {view === "session" && (
+          {/* Truthful Session Transport Controls (hidden during full-window Live Interview Setup) */}
+          {view === "session" && activeWorkspace === "live-interview" && !isLiveInterviewSetupActive && (
             <div className="flex items-center gap-1.5" aria-live="polite">
               {listening ? (
                 <>
@@ -1444,6 +1688,7 @@ export function ControlApp(): JSX.Element {
       <main className="min-h-0 flex-1">
         {view === "session" ? (
           <LivePanel
+            workspace={activeWorkspace}
             aiConfigured={aiReadiness.ready}
             aiConnectionFailed={derivedReadiness.aiStatus === "failed"}
             aiReason={aiReadiness.reason}
@@ -1452,6 +1697,8 @@ export function ControlApp(): JSX.Element {
             onCareerProfileUpdated={setCareerProfile}
             onOpenSettings={openSettings}
             onOpenCareer={() => setView("career")}
+            onSwitchWorkspace={requestWorkspaceSwitch}
+            onContinueLiveSession={handleContinueLiveSession}
             onOpenCvStudio={(draftId) => openCareer({ section: "cv", draftId })}
             onRetryCvImport={(pending) =>
               openCareer({
@@ -1475,7 +1722,7 @@ export function ControlApp(): JSX.Element {
             onClear={() => {
               const cur = useStore.getState();
               const isInterview =
-                cur.settings?.context.persona === "interview" ||
+                resolveActiveWorkspace(cur.settings) === "live-interview" ||
                 Boolean(cur.sessionContext.liveInterviewContext?.locked);
               pipelineRef.current?.endSession("clear-session");
               setLastFocus("");
@@ -1530,10 +1777,14 @@ export function ControlApp(): JSX.Element {
           open={onboardingOpen}
           onClose={() => {
             setOnboardingOpen(false);
-            // Show experience selection after onboarding completes (not skipped)
+            // Show experience selection once after onboarding completes (not skipped)
             const st = useStore.getState();
             const onboarding = st.settings?.onboarding;
-            if (onboarding?.completed && !onboarding?.skipped) {
+            if (
+              onboarding?.completed &&
+              !onboarding?.skipped &&
+              !st.settings?.workspace?.experienceChosen
+            ) {
               setExperienceSelectionOpen(true);
             }
           }}
@@ -1542,16 +1793,69 @@ export function ControlApp(): JSX.Element {
       {experienceSelectionOpen && (
         <ExperienceSelectionModal
           open={experienceSelectionOpen}
-          onClose={() => setExperienceSelectionOpen(false)}
-          onSelect={(experience) => {
-            if (experience === "live-interview") {
-              // Switch to interview persona and open career workspace for setup
-              void window.keet.settings.set({ context: { persona: "interview" } });
-              setView("career");
-            }
-            // For "conversation", stay on session view with default persona
+          onClose={() => {
             setExperienceSelectionOpen(false);
+            const cur = useStore.getState().settings;
+            void window.keet.settings
+              .set({
+                workspace: {
+                  active: resolveActiveWorkspace(cur),
+                  lastConversationPersona: resolveConversationPersona(cur),
+                  experienceChosen: true,
+                },
+              })
+              .catch(() => undefined);
           }}
+          onSelect={(experience) => {
+            setExperienceSelectionOpen(false);
+            void commitWorkspaceSwitch(experience);
+          }}
+        />
+      )}
+      {pendingWorkspaceSwitch && (
+        <Dialog
+          open={Boolean(pendingWorkspaceSwitch)}
+          onClose={() => setPendingWorkspaceSwitch(null)}
+          title={
+            pendingWorkspaceSwitch.target === "conversation"
+              ? "Switch to Conversation?"
+              : "Switch to Live Interview?"
+          }
+          description={
+            pendingWorkspaceSwitch.reason === "listening"
+              ? "Live audio capture is currently running. Switching will stop audio capture, save your active session state, and open the selected workspace."
+              : pendingWorkspaceSwitch.reason === "answering"
+                ? "Eave is currently generating an answer. Switching will stop generation, save any completed history, and switch workspaces."
+                : pendingWorkspaceSwitch.reason === "practice-interview"
+                  ? "An active Practice Interview is in progress. Switching will pause and preserve your Practice Interview progress in Career Interview History before opening Live Interview."
+                  : "Your Live Interview session progress will be saved as paused in Career Interview History and cleared from the live screen before returning to Conversation."
+          }
+          footer={
+            <>
+              <Button
+                data-dialog-safe="true"
+                variant="ghost"
+                size="sm"
+                onClick={() => setPendingWorkspaceSwitch(null)}
+              >
+                Stay here
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={switchingWorkspace}
+                onClick={() => {
+                  const target = pendingWorkspaceSwitch.target;
+                  setPendingWorkspaceSwitch(null);
+                  void commitWorkspaceSwitch(target);
+                }}
+              >
+                {pendingWorkspaceSwitch.reason === "listening"
+                  ? "Stop audio & switch"
+                  : "Switch workspace"}
+              </Button>
+            </>
+          }
         />
       )}
     </div>

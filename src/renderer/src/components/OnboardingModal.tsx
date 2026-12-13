@@ -10,8 +10,8 @@ import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import { useStore } from "../store";
 import { AudioCheck } from "./AudioCheck";
-import { EaveAppIcon } from "./EaveBrand";
-import { CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
+import { EaveMark } from "./EaveBrand";
+import { Check, CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
 import { AnswerMarkdown } from "./AnswerMarkdown";
 import { Combobox } from "./Combobox";
 import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Spinner } from "./ui";
@@ -247,10 +247,20 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     <Dialog
       open={open}
       onClose={() => void handleSkip()}
+      widthClass="max-w-[640px]"
+      paddingClass="p-7 pb-6 sm:p-8 sm:pb-6"
+      headerBadge={
+        <div className="flex h-[34px] w-[34px] items-center justify-center rounded-[10px] bg-accent-tint text-accent-text">
+          <EaveMark size={20} />
+        </div>
+      }
       title="Welcome to Eave"
-      description="Get set up in three quick steps so you can generate your first answer."
+      titleClassName="text-[22px] leading-[1.25] font-medium tracking-[-0.015em] text-ink-primary"
+      description="Private, real-time help for interviews, meetings, and calls. Get set up in three quick steps."
+      descriptionClassName="mt-1.5 max-w-[54ch] text-[14px] leading-[1.55] text-ink-secondary"
+      footerClassName="mt-6 flex w-full items-center justify-between gap-2"
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
+        <>
           <Button variant="ghost" size="sm" data-dialog-safe="true" onClick={() => void handleSkip()}>
             Skip for now
           </Button>
@@ -263,39 +273,27 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
             {step < 3 ? (
               <Button
                 variant="primary"
-                size="sm"
+                size="md"
                 disabled={step === 1 && !aiReady}
                 onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
               >
                 Continue
               </Button>
             ) : (
-              <Button variant="primary" size="sm" onClick={() => void handleFinish()}>
+              <Button variant="primary" size="md" onClick={() => void handleFinish()}>
                 Finish setup
               </Button>
             )}
           </div>
-        </div>
+        </>
       }
     >
-      <div className="mb-4 flex items-center gap-3.5 rounded-lg border border-line-subtle bg-bg-subtle/60 px-3.5 py-2.5">
-        <EaveAppIcon size={64} className="shrink-0" />
-        <div className="min-w-0">
-          <div className="font-body-strong font-semibold tracking-[-0.015em] text-ink-primary">
-            Eave
-          </div>
-          <p className="mt-0.5 font-caption1 leading-snug text-ink-secondary">
-            Private, real-time copilot for live interviews, meetings, and calls.
-          </p>
-        </div>
-      </div>
-
       {/* Stepper */}
       <div
         role="tablist"
         aria-label="Onboarding steps"
         aria-orientation="horizontal"
-        className="mb-4 grid grid-cols-3 gap-1.5 rounded-lg border border-line-subtle bg-bg-subtle p-1"
+        className="mb-5 grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-bg-subtle p-1"
       >
         {stepsMeta.map((s) => {
           const Icon = s.icon;
@@ -313,18 +311,27 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
               aria-controls={`onboarding-panel-${s.id}`}
               onClick={() => canActivate && setStep(s.id)}
               disabled={!canActivate}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-space-3 py-1.5 font-caption1 font-medium transition-colors ${
+              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
                 active
                   ? "bg-bg-elevated text-ink-primary shadow-sm"
                   : canActivate
-                  ? "text-ink-muted hover:text-ink-primary"
-                  : "text-ink-muted/40 cursor-not-allowed"
+                    ? "text-ink-secondary hover:text-ink-primary"
+                    : "cursor-not-allowed text-ink-muted/45"
               }`}
             >
-              {s.done ? (
-                <CheckCircle2 size={13} strokeWidth={ICON_STROKE} className="text-state-success" aria-hidden="true" />
+              {s.done && !active ? (
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
+                  <Check size={10} strokeWidth={2.2} aria-hidden="true" />
+                </span>
+              ) : s.done ? (
+                <CheckCircle2
+                  size={14}
+                  strokeWidth={ICON_STROKE}
+                  className="shrink-0 text-state-success"
+                  aria-hidden="true"
+                />
               ) : (
-                <Icon size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                <Icon size={14} strokeWidth={ICON_STROKE} className="shrink-0" aria-hidden="true" />
               )}
               <span>{s.label}</span>
             </button>
@@ -499,7 +506,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           aria-labelledby="onboarding-tab-2"
           tabIndex={0}
           ref={(el) => (stepPanelRefs.current[2] = el)}
-          className="max-h-[320px] space-y-3 overflow-y-auto pr-1"
+          className="max-h-[400px] space-y-3 overflow-y-auto pr-1"
         >
           <AudioCheck />
         </div>
@@ -512,12 +519,13 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           aria-labelledby="onboarding-tab-3"
           tabIndex={0}
           ref={(el) => (stepPanelRefs.current[3] = el)}
-          className="space-y-3"
+          className="space-y-4"
         >
           <p className="font-body leading-relaxed text-ink-secondary">
-            Ask a sample question below without starting a live call. When you&apos;re ready for a
-            real meeting, click <strong className="text-ink-primary">Start listening</strong> or
-            toggle the floating assistant with{" "}
+            Try a sample question below without starting a live call. After setup, choose between{" "}
+            <strong className="text-ink-primary">Conversation</strong> and{" "}
+            <strong className="text-ink-primary">Live interview</strong>, or toggle the floating
+            overlay anytime with{" "}
             <strong className="text-ink-primary">
               {typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌘+\\" : "Ctrl+\\"}
             </strong>
@@ -540,7 +548,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           </div>
           {sampleError && <Notice tone="error" compact message={sampleError} />}
           {sampleAnswer && (
-            <AnswerMarkdown content={sampleAnswer} compact className="max-h-[160px] overflow-y-auto" />
+            <AnswerMarkdown content={sampleAnswer} compact className="max-h-[220px] overflow-y-auto" />
           )}
         </div>
       )}

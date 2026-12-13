@@ -501,9 +501,6 @@ export const useStore = create<KeetState>()((set) => ({
         answerDurationMs: durationMs,
         activeAnswerDrafts: nextDrafts,
         activeDraftIndex: nextDrafts.length > 0 ? nextDrafts.length - 1 : null,
-        // L1: Clear focusRole/focusSource on endAnswer
-        activeFocusRole: "other" as const,
-        activeFocusSource: "live" as const,
       };
     }),
   cancelAnswer: (sessionGeneration) =>

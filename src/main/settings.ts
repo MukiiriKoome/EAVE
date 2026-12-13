@@ -13,6 +13,7 @@ import {
 import { IPC } from "@shared/ipc";
 import { safeDeepMerge } from "@shared/ipcValidation";
 import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
+import { DEFAULT_WORKSPACE_SETTINGS, migrateWorkspaceSettings } from "@shared/workspace";
 import {
   createEmptyProfile,
   migrateProfileSettings,
@@ -94,6 +95,7 @@ export const DEFAULT_SETTINGS: Settings = {
     completed: false,
     skipped: false,
   },
+  workspace: { ...DEFAULT_WORKSPACE_SETTINGS },
   privacySchemaVersion: PRIVACY_SCHEMA_VERSION,
 };
 
@@ -243,7 +245,11 @@ export function getSettings(): Settings {
     }
 
     const privacyMigrated = migratePrivacySettings(raw, merged, platformInfo);
-    cache = migrateProfileSettings(raw as unknown as Record<string, unknown>, privacyMigrated);
+    const profileMigrated = migrateProfileSettings(
+      raw as unknown as Record<string, unknown>,
+      privacyMigrated,
+    );
+    cache = migrateWorkspaceSettings(raw as unknown as Record<string, unknown>, profileMigrated);
 
     // Upgrade legacy plaintext API keys to OS keychain encryption cleanly when available.
     if (
@@ -264,7 +270,8 @@ export function getSettings(): Settings {
       structuredClone(DEFAULT_SETTINGS),
       platformInfo,
     );
-    cache = migrateProfileSettings(null, privacyMigrated);
+    const profileMigrated = migrateProfileSettings(null, privacyMigrated);
+    cache = migrateWorkspaceSettings(null, profileMigrated);
   }
   return cache;
 }
@@ -313,7 +320,8 @@ export function resetSettings(): RendererSettings {
     structuredClone(DEFAULT_SETTINGS),
     getPlatformInfo(),
   );
-  const fresh = migrateProfileSettings(null, freshPrivacy);
+  const freshProfile = migrateProfileSettings(null, freshPrivacy);
+  const fresh = migrateWorkspaceSettings(null, freshProfile);
   persist(fresh);
   recoveredFromBackupNotice = false;
   cache = fresh;
@@ -347,7 +355,8 @@ export function eraseAllSettingsFiles(): RendererSettings {
     structuredClone(DEFAULT_SETTINGS),
     getPlatformInfo(),
   );
-  const fresh = migrateProfileSettings(null, freshPrivacy);
+  const freshProfile = migrateProfileSettings(null, freshPrivacy);
+  const fresh = migrateWorkspaceSettings(null, freshProfile);
   recoveredFromBackupNotice = false;
   cache = fresh;
   broadcast(fresh);

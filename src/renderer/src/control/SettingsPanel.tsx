@@ -527,11 +527,11 @@ export function SettingsPanel({
       <div className="flex min-h-0 flex-1 flex-col bg-bg-app">
         {onBannerAction && <BannerStack onAction={onBannerAction} />}
 
-        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10 md:py-7">
           <div
             key={section}
-            className={`animate-entry mx-auto ${
-              section === "ai" || section === "how-it-works" ? "max-w-prose" : "max-w-form"
+            className={`animate-entry mx-auto w-full ${
+              section === "ai" || section === "how-it-works" ? "max-w-[960px]" : "max-w-[860px]"
             }`}
           >
             {section === "general" && (

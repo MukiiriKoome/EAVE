@@ -642,17 +642,27 @@ export function Dialog({
   onClose,
   title,
   description,
+  headerBadge,
   children,
   footer,
   widthClass = "max-w-[408px]",
+  paddingClass = "p-space-5",
+  titleClassName = "text-title3 font-semibold tracking-[-0.01em] text-ink-primary",
+  descriptionClassName = "mt-space-1.5 font-body text-ink-secondary leading-relaxed",
+  footerClassName = "mt-space-5 flex items-center justify-end gap-space-2",
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description?: string;
+  headerBadge?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
   widthClass?: string;
+  paddingClass?: string;
+  titleClassName?: string;
+  descriptionClassName?: string;
+  footerClassName?: string;
 }): JSX.Element | null {
   const titleId = useId();
   const descId = useId();
@@ -724,15 +734,16 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className={`animate-popover w-full ${widthClass} rounded-2xl border border-line bg-bg-popover p-space-5 text-ink-primary shadow-dialog outline-none`}
+        className={`animate-popover max-h-[calc(100vh-2rem)] w-full overflow-y-auto ${widthClass} rounded-2xl border border-line bg-bg-popover ${paddingClass} text-ink-primary shadow-dialog outline-none`}
       >
         <div className="flex items-start justify-between gap-space-3">
-          <div>
-            <h2 id={titleId} className="text-title3 font-semibold tracking-[-0.01em] text-ink-primary">
+          <div className="min-w-0 flex-1">
+            {headerBadge && <div className="mb-3.5">{headerBadge}</div>}
+            <h2 id={titleId} className={titleClassName}>
               {title}
             </h2>
             {description && (
-              <p id={descId} className="mt-space-1.5 font-body text-ink-secondary leading-relaxed">
+              <p id={descId} className={descriptionClassName}>
                 {description}
               </p>
             )}
@@ -742,7 +753,7 @@ export function Dialog({
           </IconButton>
         </div>
         {children && <div className="mt-space-4">{children}</div>}
-        {footer && <div className="mt-space-5 flex items-center justify-end gap-space-2">{footer}</div>}
+        {footer && <div className={footerClassName}>{footer}</div>}
       </div>
     </div>
   );

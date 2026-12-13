@@ -6,7 +6,12 @@ import {
   type LiveInterviewSessionRecord,
 } from "@shared/career";
 import type { FeedbackActionKind } from "@shared/feedback";
-import type { InputSource, LiveInterviewContextSnapshot, TranscriptEntry } from "@shared/types";
+import type {
+  ExperienceWorkspace,
+  InputSource,
+  LiveInterviewContextSnapshot,
+  TranscriptEntry,
+} from "@shared/types";
 import type { AnswerOptions } from "../lib/pipeline";
 import { useStore, type AnswerEntry } from "../store";
 import { persistLiveInterviewSessionState } from "../lib/liveSessionPersistence";
@@ -74,6 +79,7 @@ function findLastQuestionCandidateIndex(
 }
 
 interface Props {
+  workspace: ExperienceWorkspace;
   aiConfigured: boolean;
   aiConnectionFailed?: boolean;
   aiReason: string;
@@ -83,6 +89,8 @@ interface Props {
   onOpenCvStudio?: (draftId?: string) => void;
   onRetryCvImport?: (pending?: PendingCvImportState) => void;
   onOpenInterviewPrep?: () => void;
+  onSwitchWorkspace: (target: ExperienceWorkspace) => void;
+  onContinueLiveSession?: (record: LiveInterviewSessionRecord) => void;
   careerProfile?: CareerProfileUnion | null;
   onCareerProfileUpdated?: (next: CareerProfileUnion) => void;
   onBannerAction: (kind: FeedbackActionKind) => void;
@@ -365,6 +373,7 @@ const TranscriptRow = memo(function TranscriptRow({
 });
 
 export function LivePanel({
+  workspace,
   aiConfigured,
   aiConnectionFailed = false,
   aiReason,
@@ -374,6 +383,8 @@ export function LivePanel({
   onOpenCvStudio,
   onRetryCvImport,
   onOpenInterviewPrep,
+  onSwitchWorkspace,
+  onContinueLiveSession,
   careerProfile = null,
   onCareerProfileUpdated,
   onBannerAction,
@@ -591,6 +602,21 @@ export function LivePanel({
         action: () => onOpenCareer(),
       },
       {
+        id: "switch-workspace",
+        label:
+          workspace === "conversation"
+            ? "Switch to Live Interview workspace"
+            : "Switch to Conversation workspace",
+        description:
+          workspace === "conversation"
+            ? "Open Live Interview with CV/role setup and live audio capture"
+            : "Return to direct AI Conversation without audio or CV setup",
+        keywords: ["switch", "workspace", "conversation", "live", "interview"],
+        section: "Workspace",
+        action: () =>
+          onSwitchWorkspace(workspace === "conversation" ? "live-interview" : "conversation"),
+      },
+      {
         id: "start-practice-interview",
         label: "Start practice interview",
         description: "Configure or launch a scored mock interview in Conversations",
@@ -600,6 +626,7 @@ export function LivePanel({
       },
     ],
     [
+      workspace,
       hasOtherSpeakerTurn,
       answering,
       answer,
@@ -612,6 +639,7 @@ export function LivePanel({
       onClear,
       onOpenSettings,
       onOpenCareer,
+      onSwitchWorkspace,
       onCareerProfileUpdated,
       copyTranscript,
     ],
@@ -706,9 +734,11 @@ export function LivePanel({
   };
 
   const isInterviewMode = Boolean(activeInterviewSession);
-  const isLiveInterviewMode = settings?.context.persona === "interview" && !isInterviewMode;
+  const isLiveInterviewMode = workspace === "live-interview" && !isInterviewMode;
   const lockedLiveContext =
-    sessionContext.liveInterviewContext?.locked ? sessionContext.liveInterviewContext : null;
+    isLiveInterviewMode && sessionContext.liveInterviewContext?.locked
+      ? sessionContext.liveInterviewContext
+      : null;
   const liveSetupRequired = isLiveInterviewMode && !lockedLiveContext;
 
   const interviewAnswerBlocked =
@@ -867,13 +897,20 @@ export function LivePanel({
 
   const handleContinueLiveFromRecovery = useCallback(
     (record: LiveInterviewSessionRecord): void => {
+      if (onContinueLiveSession) {
+        onContinueLiveSession(record);
+        return;
+      }
       setPendingContinueLiveSession(record);
       unlockLiveInterviewContext();
-      if (settings?.context.persona !== "interview") {
-        void window.keet.settings.set({ context: { persona: "interview" } });
-      }
+      onSwitchWorkspace("live-interview");
     },
-    [setPendingContinueLiveSession, unlockLiveInterviewContext, settings?.context.persona],
+    [
+      onContinueLiveSession,
+      setPendingContinueLiveSession,
+      unlockLiveInterviewContext,
+      onSwitchWorkspace,
+    ],
   );
 
   const handleConsentRetry = useCallback((): void => {
@@ -983,44 +1020,59 @@ export function LivePanel({
         />
       )}
 
-      {/* Compact responsive pane switcher (< 720px) so neither pane crushes below desktop width */}
-      <div
-        role="tablist"
-        aria-label="Workspace panes"
-        className="flex shrink-0 items-center gap-1 border-b border-line-subtle bg-bg-app px-3 py-1.5 min-[720px]:hidden"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={narrowPane === "answer"}
-          onClick={() => setNarrowPane("answer")}
-          className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
-            narrowPane === "answer"
-              ? "bg-accent-tint text-accent-text"
-              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-          }`}
-        >
-          {isInterviewMode ? "Assessment" : "Suggested answer"}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={narrowPane === "conversation"}
-          onClick={() => setNarrowPane("conversation")}
-          className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
-            narrowPane === "conversation"
-              ? "bg-accent-tint text-accent-text"
-              : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
-          }`}
-        >
-          {isInterviewMode
-            ? `Dialogue${activeInterviewSession?.messages.length ? ` (${activeInterviewSession.messages.length})` : ""}`
-            : `Conversation${transcript.length > 0 ? ` (${transcript.length})` : ""}`}
-        </button>
-      </div>
+      {liveSetupRequired && settings ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <LiveInterviewSetupPanel
+            settings={settings}
+            aiConfigured={aiConfigured}
+            continueSession={pendingContinueLiveSession}
+            onDismissContinueSession={() => setPendingContinueLiveSession(null)}
+            onLockSnapshot={handleLockLiveSnapshot}
+            onOpenCareer={onOpenCareer}
+            onOpenSettings={onOpenSettings}
+            onStartQuickPractice={() => setQuickInterviewPickerOpen(true)}
+          />
+        </div>
+      ) : (
+        <>
+          {/* Compact responsive pane switcher (< 720px) so neither pane crushes below desktop width */}
+          <div
+            role="tablist"
+            aria-label="Workspace panes"
+            className="flex shrink-0 items-center gap-1 border-b border-line-subtle bg-bg-app px-3 py-1.5 min-[720px]:hidden"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={narrowPane === "answer"}
+              onClick={() => setNarrowPane("answer")}
+              className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+                narrowPane === "answer"
+                  ? "bg-accent-tint text-accent-text"
+                  : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+              }`}
+            >
+              {isInterviewMode ? "Assessment" : "Suggested answer"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={narrowPane === "conversation"}
+              onClick={() => setNarrowPane("conversation")}
+              className={`flex-1 rounded-md px-3 py-1.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${
+                narrowPane === "conversation"
+                  ? "bg-accent-tint text-accent-text"
+                  : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+              }`}
+            >
+              {isInterviewMode
+                ? `Dialogue${activeInterviewSession?.messages.length ? ` (${activeInterviewSession.messages.length})` : ""}`
+                : `Conversation${transcript.length > 0 ? ` (${transcript.length})` : ""}`}
+            </button>
+          </div>
 
-      {/* Main two-pane workspace at >= 720px, tabbed single-pane below */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 min-[720px]:grid-cols-[minmax(250px,4.1fr)_minmax(0,7.9fr)]">
+          {/* Main two-pane workspace at >= 720px, tabbed single-pane below */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 min-[720px]:grid-cols-[minmax(280px,3.8fr)_minmax(0,8.2fr)] xl:grid-cols-[minmax(320px,3.6fr)_minmax(0,8.4fr)]">
         {/* Left Pane: Conversation Transcript + Manual Composer */}
         <section
           aria-label="Conversation"
@@ -1606,7 +1658,7 @@ export function LivePanel({
             className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-2 min-[720px]:px-7"
           >
             {answer || answering || answerCancelled || Boolean(error) || previousAnswers.length > 0 ? (
-              <div className="max-w-[65ch] pt-0.5">
+              <div className="max-w-[78ch] pt-0.5">
                 {/* Real Current-Question Anchor (never hardcoded) */}
                 {(answer || answering || answerCancelled || Boolean(error)) && activeQuestionText && (
                   <div className="mb-3.5 flex items-baseline gap-2 rounded-md border border-line-subtle bg-bg-subtle px-3 py-2">
@@ -1865,24 +1917,21 @@ export function LivePanel({
                   </div>
                 )}
               </div>
-            ) : liveSetupRequired && settings ? (
-              <LiveInterviewSetupPanel
-                settings={settings}
-                aiConfigured={aiConfigured}
-                continueSession={pendingContinueLiveSession}
-                onDismissContinueSession={() => setPendingContinueLiveSession(null)}
-                onLockSnapshot={handleLockLiveSnapshot}
-                onOpenCareer={onOpenCareer}
-                onOpenSettings={onOpenSettings}
-                onStartQuickPractice={() => setQuickInterviewPickerOpen(true)}
-              />
             ) : (
-              /* Calm minimal empty state — no hardcoded example questions or repeated status pills */
-              <div className="mx-auto flex h-full w-full max-w-[420px] flex-col justify-center pb-8">
+              /* Calm minimal empty state — workspace-aware copy and direct switch shortcut */
+              <div className="mx-auto flex h-full w-full max-w-[540px] flex-col justify-center pb-8">
                 <EmptyState
                   icon={<EaveMark size={20} />}
-                  title="Start listening or ask a question."
-                  description="Answers appear here as your session unfolds."
+                  title={
+                    workspace === "conversation"
+                      ? "Ask Eave anything."
+                      : "Ready for your live interview."
+                  }
+                  description={
+                    workspace === "conversation"
+                      ? "Direct AI conversation — type a question below. No microphone or CV setup needed."
+                      : "Click Start listening to capture interview audio, or type a question below."
+                  }
                 >
                   {!aiConfigured ? (
                     <Notice
@@ -1965,6 +2014,15 @@ export function LivePanel({
                       <Kbd ariaLabel="Backslash key">\</Kbd>
                       <span className="ml-0.5">overlay</span>
                     </span>
+                    {workspace === "conversation" && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onSwitchWorkspace("live-interview")}
+                      >
+                        Switch to Live Interview
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="xs"
@@ -2070,6 +2128,8 @@ export function LivePanel({
           </div>
         </section>
       </div>
+        </>
+      )}
 
       {confirmClearOpen && (
         <Dialog
