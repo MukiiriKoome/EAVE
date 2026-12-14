@@ -48,7 +48,11 @@ import {
   validateStagingIdPayload,
   validateStoredOriginalId,
   validateSttRequest,
+  validateLocalWhisperTranscribeRequest,
+  validateTtsCloudSynthesizeRequest,
+  validateTtsSpeakChunkRequest,
   validateUnsavedCvDraftPayload,
+  validateWhisperModelId,
 } from "@shared/ipcValidation";
 import { extractResumeDocument } from "./documents/extractDocument";
 import { createInterviewIpcCoordinator } from "./interviewEngine";
@@ -128,6 +132,8 @@ import {
   resetProviderHealthOnCredentialChange,
 } from "./diagnostics";
 import { createCloudSttCoordinator, transcribeCloud } from "./stt";
+import { localWhisperManager, registerWhisperUserDataDirResolver } from "./stt/localWhisperManager";
+import { mainTtsService } from "./tts";
 import { getPlatformInfo } from "./platform";
 import { dispatchOverlayDragBy } from "./overlayBoundsPersistence";
 import {
@@ -214,6 +220,8 @@ function ensureSenderLifecycle(sender: WebContents): void {
     sender.once("destroyed", () => {
       sttCoordinator.invalidateSender(sender.id);
       interviewCoordinator.invalidateSender(sender.id);
+      localWhisperManager.cancelTranscribe();
+      mainTtsService.abortAll();
       senderSessionGeneration.delete(sender.id);
       knownSenders.delete(sender.id);
       trackedSenders.delete(sender.id);
@@ -258,6 +266,8 @@ let ipcRegistered = false;
 /** Aborts all active LLM streams, summary requests, cloud STT jobs, interview requests, and benchmarks cleanly (e.g., on app shutdown). */
 export function abortAllActiveLlmStreams(): void {
   sttCoordinator.abortAll();
+  localWhisperManager.shutdown();
+  mainTtsService.abortAll();
   interviewCoordinator.abortAll();
   for (const [, entry] of activeLlm.entries()) {
     entry.controller.abort();
@@ -302,6 +312,7 @@ export function registerIpc(): void {
   registerCareerRecoveryUserDataDirResolver(() => app.getPath("userData"));
   registerOriginalDocumentsUserDataDirResolver(() => app.getPath("userData"));
   registerConversationUserDataDirResolver(() => app.getPath("userData"));
+  registerWhisperUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -418,6 +429,179 @@ export function registerIpc(): void {
     if (!isTrustedSender(e, ["control"])) return;
     const id = typeof requestId === "string" ? requestId.trim() : undefined;
     sttCoordinator.cancel(e.sender.id, id || undefined);
+  });
+
+  // ---- local Whisper lifecycle & transcription (control window only) ----
+  ipcMain.handle(IPC.whisperGetStatus, (e, modelId?: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const requested =
+      typeof modelId === "string" && modelId.trim()
+        ? validateWhisperModelId(modelId) ?? getSettings().stt.model
+        : getSettings().stt.model;
+    return localWhisperManager.getStatus(requested);
+  });
+
+  ipcMain.handle(IPC.whisperInstall, async (e, modelId?: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const target =
+      typeof modelId === "string" && modelId.trim()
+        ? validateWhisperModelId(modelId)
+        : getSettings().stt.model;
+    if (typeof modelId === "string" && modelId.trim() && !target) {
+      return {
+        ok: false,
+        status: localWhisperManager.getStatus(getSettings().stt.model),
+        error: "Unsupported Whisper model selected.",
+      };
+    }
+    const sender = e.sender;
+    return localWhisperManager.installModel(target || undefined, (progress) => {
+      if (!sender.isDestroyed()) {
+        safeSendToWebContents(sender, IPC.whisperProgress, progress);
+      }
+    });
+  });
+
+  ipcMain.on(IPC.whisperCancelInstall, (e) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    localWhisperManager.cancelInstall();
+  });
+
+  ipcMain.handle(IPC.whisperVerify, (e, modelId?: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const target =
+      typeof modelId === "string" && modelId.trim()
+        ? validateWhisperModelId(modelId)
+        : getSettings().stt.model;
+    if (typeof modelId === "string" && modelId.trim() && !target) {
+      return {
+        ok: false,
+        status: localWhisperManager.getStatus(getSettings().stt.model),
+        error: "Unsupported Whisper model selected.",
+      };
+    }
+    return localWhisperManager.verifyModel(target || undefined);
+  });
+
+  ipcMain.handle(IPC.whisperDeleteModel, (e, modelId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const target = validateWhisperModelId(modelId);
+    if (!target) {
+      return {
+        ok: false,
+        status: localWhisperManager.getStatus(getSettings().stt.model),
+        error: "Invalid Whisper model identifier.",
+      };
+    }
+    return localWhisperManager.deleteModel(target);
+  });
+
+  ipcMain.handle(IPC.whisperWarmup, (e, modelId?: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const target =
+      typeof modelId === "string" && modelId.trim()
+        ? validateWhisperModelId(modelId) ?? getSettings().stt.model
+        : getSettings().stt.model;
+    return localWhisperManager.warmup(target);
+  });
+
+  ipcMain.handle(IPC.whisperTranscribe, async (e, req: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateLocalWhisperTranscribeRequest(req);
+    if (!valid) {
+      return { text: "", error: "Invalid local speech transcription request." };
+    }
+    const sender = e.sender;
+    if (valid.sessionGeneration !== undefined) {
+      const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
+      if (valid.sessionGeneration < currentGen) {
+        return { text: "", cancelled: true, error: "Cancelled" };
+      }
+      trackSenderGeneration(sender, valid.sessionGeneration);
+    }
+    const controller = new AbortController();
+    const onDestroyed = (): void => controller.abort();
+    sender.once("destroyed", onDestroyed);
+    try {
+      const res = await localWhisperManager.transcribe({
+        model: valid.model,
+        language: valid.language,
+        audioBytes: valid.audio,
+        requestId: valid.requestId,
+        externalSignal: controller.signal,
+      });
+      if (
+        valid.sessionGeneration !== undefined &&
+        valid.sessionGeneration < (senderSessionGeneration.get(sender.id) ?? 0)
+      ) {
+        return { text: "", cancelled: true, error: "Cancelled" };
+      }
+      return res;
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+    }
+  });
+
+  ipcMain.on(IPC.whisperCancelTranscribe, (e, requestId?: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    const id = typeof requestId === "string" ? requestId.trim() : undefined;
+    localWhisperManager.cancelTranscribe(id || undefined);
+  });
+
+  // ---- text-to-speech (control window only) ----
+  ipcMain.handle(IPC.ttsGetStatus, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return mainTtsService.getStatus(getSettings(), getCareerProfile());
+  });
+
+  ipcMain.handle(IPC.ttsSpeakChunk, async (e, rawReq: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateTtsSpeakChunkRequest(rawReq);
+    if (!valid) {
+      return { ok: false, error: "Invalid text-to-speech playback request." };
+    }
+    const sender = e.sender;
+    const controller = new AbortController();
+    const onDestroyed = (): void => controller.abort();
+    sender.once("destroyed", onDestroyed);
+    try {
+      return await mainTtsService.speakSystemChunk(valid, controller.signal);
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+    }
+  });
+
+  ipcMain.on(IPC.ttsStopSystem, (e) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    mainTtsService.stopSystemSpeech();
+  });
+
+  ipcMain.handle(IPC.ttsSynthesizeCloud, async (e, rawReq: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateTtsCloudSynthesizeRequest(rawReq);
+    if (!valid) {
+      return { ok: false, errorCode: "unknown", error: "Invalid cloud speech synthesis request." };
+    }
+    const sender = e.sender;
+    const controller = new AbortController();
+    const onDestroyed = (): void => controller.abort();
+    sender.once("destroyed", onDestroyed);
+    try {
+      return await mainTtsService.synthesizeCloudChunk(
+        valid,
+        getSettings(),
+        getCareerProfile(),
+        controller.signal,
+      );
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+    }
+  });
+
+  ipcMain.on(IPC.ttsCancelCloud, (e, requestId?: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    const id = typeof requestId === "string" ? requestId.trim() : undefined;
+    mainTtsService.cancelCloud(id || undefined);
   });
 
   // ---- LLM connection test, model discovery & diagnostics ----
@@ -1661,6 +1845,8 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.appEraseAllData, (e) => {
     assertTrustedSender(e, ["control"]);
     abortAllActiveLlmStreams();
+    localWhisperManager.eraseAllModels();
+    mainTtsService.abortAll();
     cancelOverlayBoundsPersistence();
     resetCareerProfile();
     clearAllCareerRecoveryInStore();

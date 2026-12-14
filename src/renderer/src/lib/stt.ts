@@ -23,7 +23,13 @@ export async function transcribeUtterance(
   const { provider, model, language } = settings.stt;
 
   if (provider === "local-whisper") {
-    return localWhisperTranscribe(samples16k, model || "Xenova/whisper-base", language, signal);
+    return localWhisperTranscribe(
+      samples16k,
+      model || "Xenova/whisper-tiny.en",
+      language,
+      signal,
+      meta,
+    );
   }
 
   if (provider === "openai" || provider === "groq") {

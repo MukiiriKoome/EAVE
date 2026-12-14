@@ -13,6 +13,7 @@ export type FeedbackActionKind =
   | "open-ai-settings"
   | "open-audio-settings"
   | "open-speech-settings"
+  | "open-tts-settings"
   | "retry-listen"
   | "retry-answer"
   | "open-setup";
@@ -502,12 +503,45 @@ export function formatSttError(
   }
 
   if (provider === "local-whisper") {
+    if (/not installed|model.*missing|install.*whisper/i.test(raw)) {
+      return {
+        dedupeKey: "stt:local-whisper:missing",
+        tone: "warning",
+        title: "Local Whisper model not installed",
+        message:
+          "Local Whisper needs a downloaded speech model (~43 MB) before transcribing. Open Speech recognition settings to install and verify it, or switch to Groq / OpenAI STT.",
+        blocking: true,
+        action: { label: "Install Whisper", kind: "open-speech-settings" },
+      };
+    }
+    if (/corrupt|checksum|integrity/i.test(raw)) {
+      return {
+        dedupeKey: "stt:local-whisper:corrupt",
+        tone: "error",
+        title: "Local Whisper model corrupted",
+        message:
+          "The saved Local Whisper model failed integrity verification. Reinstall or verify it in Speech recognition settings.",
+        blocking: true,
+        action: { label: "Repair Whisper", kind: "open-speech-settings" },
+      };
+    }
+    if (/runtime|onnx/i.test(raw)) {
+      return {
+        dedupeKey: "stt:local-whisper:runtime",
+        tone: "error",
+        title: "Local Whisper runtime unavailable",
+        message:
+          "Eave's local speech runtime could not initialize on this device. Open Speech recognition settings for diagnostics or switch to cloud STT.",
+        blocking: true,
+        action: { label: "Speech settings", kind: "open-speech-settings" },
+      };
+    }
     return {
       dedupeKey: "stt:local-whisper",
       tone: "error",
-      title: "Local speech model failed",
+      title: "Local Whisper transcription failed",
       message:
-        "Eave couldn't run local Whisper transcription, so speech won't appear in the transcript. Check your internet connection for first-time model download or switch speech provider in Settings.",
+        "Eave couldn't run local Whisper transcription. Open Speech recognition settings to verify your installed model or switch speech provider.",
       blocking: true,
       action: { label: "Speech settings", kind: "open-speech-settings" },
     };

@@ -39,6 +39,20 @@ import type {
   DocumentExtractionResult,
 } from "./cvImport";
 import type { AppWindowEvent, OverlaySyncPayload } from "./ipc";
+import type {
+  LocalWhisperStatus,
+  WhisperInstallProgress,
+  WhisperOperationResult,
+  WhisperTranscribeRequest,
+  WhisperTranscribeResult,
+} from "./whisperModels";
+import type {
+  TtsCloudSynthesizeRequest,
+  TtsCloudSynthesizeResult,
+  TtsSpeakChunkRequest,
+  TtsSpeakChunkResult,
+  TtsStatus,
+} from "./tts";
 
 export interface CareerWorkflowApiRequest {
   requestId: string;
@@ -128,6 +142,24 @@ export interface KeetApi {
   stt: {
     transcribe: (req: SttTranscribeRequest) => Promise<SttTranscribeResult>;
     cancel: (requestId?: string) => void;
+  };
+  whisper: {
+    getStatus: (modelId?: string) => Promise<LocalWhisperStatus>;
+    install: (modelId?: string) => Promise<WhisperOperationResult>;
+    cancelInstall: () => void;
+    verify: (modelId?: string) => Promise<WhisperOperationResult>;
+    deleteModel: (modelId: string) => Promise<WhisperOperationResult>;
+    warmup: (modelId?: string) => Promise<WhisperOperationResult>;
+    transcribe: (req: WhisperTranscribeRequest) => Promise<WhisperTranscribeResult>;
+    cancelTranscribe: (requestId?: string) => void;
+    onProgress: (cb: (progress: WhisperInstallProgress) => void) => () => void;
+  };
+  tts: {
+    getStatus: () => Promise<TtsStatus>;
+    speakChunk: (req: TtsSpeakChunkRequest) => Promise<TtsSpeakChunkResult>;
+    stopSystem: () => void;
+    synthesizeCloud: (req: TtsCloudSynthesizeRequest) => Promise<TtsCloudSynthesizeResult>;
+    cancelCloud: (requestId?: string) => void;
   };
   llm: {
     start: (req: LlmRequest) => void;

@@ -20,8 +20,11 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
+import { ttsController } from "../lib/ttsController";
+import { useVoiceDictation } from "../lib/useVoiceDictation";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
+import { SpeakControls } from "../components/SpeakControls";
 import { LiveInterviewSetupPanel } from "./LiveInterviewSetupPanel";
 import { StartupRecoveryBanner } from "./StartupRecoveryBanner";
 import type { PendingCvImportState } from "../career/unsavedCvDraft";
@@ -45,6 +48,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  X,
   Zap,
 } from "../components/icons";
 import {
@@ -439,6 +443,7 @@ export function LivePanel({
   const systemEnabled = settings?.capture?.systemEnabled ?? false;
 
   const [manualInput, setManualInput] = useState("");
+  const [manualInputSource, setManualInputSource] = useState<"manual" | "voice">("manual");
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [summaryOpenSessionId, setSummaryOpenSessionId] = useState<string | null>(null);
   const [inspectContextOpen, setInspectContextOpen] = useState(false);
@@ -718,21 +723,6 @@ export function LivePanel({
       window.removeEventListener("eave:command-palette", onCommandPalette as EventListener);
   }, []);
 
-  const submitManual = (): void => {
-    const q = manualInput.trim();
-    if (!q) return;
-    if (activeInterviewSession) {
-      if (interviewBusy || activeInterviewSession.status !== "active") return;
-      setManualInput("");
-      void submitCandidateInterviewResponse({ answerText: q, inputSource: "manual" });
-      return;
-    }
-    if (answering) return;
-    setManualInput("");
-    setNarrowPane("answer");
-    onAskManual(q);
-  };
-
   const isInterviewMode = Boolean(activeInterviewSession);
   const isLiveInterviewMode = workspace === "live-interview" && !isInterviewMode;
   const lockedLiveContext =
@@ -740,6 +730,58 @@ export function LivePanel({
       ? sessionContext.liveInterviewContext
       : null;
   const liveSetupRequired = isLiveInterviewMode && !lockedLiveContext;
+
+  const dictation = useVoiceDictation({
+    settings,
+    onTranscribed: (spokenText) => {
+      setManualInput((prev) => {
+        const trimmed = prev.trimEnd();
+        return trimmed ? `${trimmed} ${spokenText}` : spokenText;
+      });
+      setManualInputSource("voice");
+      requestAnimationFrame(() => {
+        if (isInterviewMode) {
+          composerTextareaRef.current?.focus();
+        } else {
+          composerRef.current?.focus();
+        }
+      });
+    },
+  });
+
+  useEffect(() => {
+    dictation.cancel();
+    dictation.clearError();
+    ttsController.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace, isInterviewMode]);
+
+  useEffect(() => {
+    return () => {
+      ttsController.stop();
+    };
+  }, []);
+
+  const submitManual = (): void => {
+    const q = manualInput.trim();
+    if (!q) return;
+    const sourceForSubmit = manualInputSource;
+    if (activeInterviewSession) {
+      if (interviewBusy || activeInterviewSession.status !== "active") return;
+      setManualInput("");
+      setManualInputSource("manual");
+      void submitCandidateInterviewResponse({
+        answerText: q,
+        inputSource: sourceForSubmit,
+      });
+      return;
+    }
+    if (answering) return;
+    setManualInput("");
+    setManualInputSource("manual");
+    setNarrowPane("answer");
+    onAskManual(q);
+  };
 
   const interviewAnswerBlocked =
     isInterviewMode &&
@@ -758,6 +800,42 @@ export function LivePanel({
     !answering && activeAnswerDrafts.length > 0
       ? (activeAnswerDrafts[displayedDraftIndex]?.text ?? answer)
       : answer;
+  const activeAnswerId = `live:current:${sessionId ?? "none"}:${activeQuestion || focusQuestion || "none"}:${displayedDraftIndex}`;
+  const prevAutoReadCompletedRef = useRef<{ answering: boolean; text: string }>({
+    answering: false,
+    text: "",
+  });
+
+  useEffect(() => {
+    if (answering || !displayedAnswerText.trim()) {
+      ttsController.stopIfActive(activeAnswerId);
+    }
+  }, [answering, displayedAnswerText, activeAnswerId]);
+
+  useEffect(() => {
+    const wasAnswering = prevAutoReadCompletedRef.current.answering;
+    prevAutoReadCompletedRef.current = { answering, text: displayedAnswerText };
+    if (
+      wasAnswering &&
+      !answering &&
+      displayedAnswerText.trim() &&
+      workspace === "conversation" &&
+      !isInterviewMode &&
+      !listening &&
+      settings?.tts?.enabled !== false &&
+      settings?.tts?.autoRead === true
+    ) {
+      void ttsController.play(activeAnswerId, displayedAnswerText, settings).catch(() => undefined);
+    }
+  }, [
+    answering,
+    displayedAnswerText,
+    workspace,
+    isInterviewMode,
+    listening,
+    settings,
+    activeAnswerId,
+  ]);
 
   const handleLockLiveSnapshot = useCallback(
     (
@@ -974,6 +1052,168 @@ export function LivePanel({
   const hasSessionFocus =
     sessionContext.focus.trim().length > 0 ||
     Boolean(sessionContext.sourceCvName?.trim() || sessionContext.sourceCvVersionId?.trim());
+  const composerBorderClass =
+    dictation.phase === "recording"
+      ? "border-state-error-border ring-1 ring-state-error-soft"
+      : dictation.phase === "transcribing" || dictation.phase === "requesting"
+        ? "border-accent-border"
+        : "border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft";
+
+  const renderDictationError = (): JSX.Element | null => {
+    if ((workspace !== "conversation" && !isInterviewMode) || !dictation.error) return null;
+    return (
+      <Notice
+        tone="warning"
+        compact
+        message={dictation.error.message}
+        action={
+          <div className="flex items-center gap-1">
+            {dictation.error.actionKind === "open-speech-settings" && (
+              <Button variant="secondary" size="xs" onClick={() => onOpenSettings("speech")}>
+                Speech settings
+              </Button>
+            )}
+            {dictation.error.actionKind === "open-audio-settings" && (
+              <Button variant="secondary" size="xs" onClick={() => onOpenSettings("audio")}>
+                Audio settings
+              </Button>
+            )}
+            <Button variant="ghost" size="xs" onClick={dictation.clearError}>
+              Dismiss
+            </Button>
+          </div>
+        }
+      />
+    );
+  };
+
+  const renderInlineDictationStatus = (inlineCompact = false): JSX.Element | null => {
+    if ((workspace !== "conversation" && !isInterviewMode) || dictation.phase === "idle") {
+      return null;
+    }
+    const secs = Math.floor(dictation.elapsedMs / 1000);
+    const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+
+    if (dictation.phase === "recording") {
+      return (
+        <div
+          data-testid="dictation-status-bar"
+          role="status"
+          aria-live="polite"
+          className="flex min-w-0 flex-1 items-center justify-between gap-2"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-4 items-center gap-[2.5px]" aria-hidden="true">
+              {[0.5, 1.0, 0.78, 0.45].map((mult, i) => (
+                <span
+                  key={i}
+                  className="w-[2px] rounded-full bg-state-error opacity-85 transition-[height] duration-100 ease-out"
+                  style={{ height: `${Math.round(4 + Math.min(1, dictation.level * mult) * 10)}px` }}
+                />
+              ))}
+            </span>
+            <span className="font-caption1 tabular-nums text-ink-secondary">{clock}</span>
+            {!inlineCompact && (
+              <span className="truncate font-caption1 text-ink-muted">Listening</span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="dictation-cancel-button"
+            onClick={dictation.cancel}
+            aria-label="Cancel recording"
+            title="Cancel recording (Esc)"
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+          >
+            <X size={13} strokeWidth={1.8} />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        data-testid="dictation-status-bar"
+        role="status"
+        aria-live="polite"
+        className="flex min-w-0 flex-1 items-center justify-between gap-2"
+      >
+        <span className="truncate font-caption1 text-accent-text">
+          {dictation.phase === "transcribing" ? "Transcribing…" : "Starting mic…"}
+        </span>
+        <button
+          type="button"
+          data-testid="dictation-cancel-button"
+          onClick={dictation.cancel}
+          aria-label="Cancel recording"
+          title="Cancel (Esc)"
+          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+        >
+          <X size={13} strokeWidth={1.8} />
+        </button>
+      </div>
+    );
+  };
+
+  const renderMicButton = (testId: string): JSX.Element | null => {
+    if (workspace !== "conversation" && !isInterviewMode) return null;
+    const isRecording = dictation.phase === "recording";
+    const isBusyVoice =
+      dictation.phase === "requesting" || dictation.phase === "transcribing";
+    const micDisabled =
+      listening ||
+      isBusyVoice ||
+      (isInterviewMode && activeInterviewSession?.status !== "active") ||
+      (!isRecording && isBusyComposing);
+
+    const title = listening
+      ? "Stop Live listening first to dictate here"
+      : isRecording
+        ? "Stop recording & transcribe"
+        : isBusyVoice
+          ? "Transcribing…"
+          : "Speak to type (microphone)";
+
+    const stateClass = isBusyVoice
+      ? "border-accent-border bg-accent-tint text-accent-text"
+      : isRecording
+        ? "border-state-error-border bg-state-error-soft text-state-error hover:border-state-error animate-rec-ring"
+        : "border-transparent bg-transparent text-ink-secondary hover:bg-bg-hover hover:text-ink-primary";
+
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        disabled={micDisabled}
+        onClick={() => {
+          if (isRecording) {
+            void dictation.stopAndTranscribe();
+          } else {
+            void dictation.startRecording();
+          }
+        }}
+        aria-label={
+          isRecording
+            ? "Stop voice recording"
+            : isBusyVoice
+              ? "Transcribing voice input"
+              : "Record voice input"
+        }
+        aria-pressed={isRecording}
+        title={title}
+        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-[background-color,border-color,color,transform,box-shadow] duration-150 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-40 ${FOCUS_RING} ${stateClass}`}
+      >
+        {isBusyVoice ? (
+          <Spinner size={13} />
+        ) : isRecording ? (
+          <span className="block h-2 w-2 rounded-[2px] bg-current" aria-hidden="true" />
+        ) : (
+          <Mic size={15} strokeWidth={1.75} />
+        )}
+      </button>
+    );
+  };
+
   const renderTranscriptItem = useCallback(
     (entry: TranscriptEntry, idx: number) => (
       <TranscriptRow
@@ -1035,11 +1275,11 @@ export function LivePanel({
         </div>
       ) : (
         <>
-          {/* Compact responsive pane switcher (< 720px) so neither pane crushes below desktop width */}
+          {/* Compact responsive pane switcher (< 860px) so neither pane crushes below desktop width */}
           <div
             role="tablist"
             aria-label="Workspace panes"
-            className="flex shrink-0 items-center gap-1 border-b border-line-subtle bg-bg-app px-3 py-1.5 min-[720px]:hidden"
+            className="flex shrink-0 items-center gap-1 border-b border-line-subtle bg-bg-app px-3 py-1.5 min-[860px]:hidden"
           >
             <button
               type="button"
@@ -1071,12 +1311,12 @@ export function LivePanel({
             </button>
           </div>
 
-          {/* Main two-pane workspace at >= 720px, tabbed single-pane below */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 min-[720px]:grid-cols-[minmax(280px,3.8fr)_minmax(0,8.2fr)] xl:grid-cols-[minmax(320px,3.6fr)_minmax(0,8.4fr)]">
+          {/* Main two-pane workspace at >= 860px, tabbed single-pane below */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 min-[860px]:grid-cols-[minmax(280px,3.6fr)_minmax(0,8.4fr)] xl:grid-cols-[minmax(320px,3.6fr)_minmax(0,8.4fr)]">
         {/* Left Pane: Conversation Transcript + Manual Composer */}
         <section
           aria-label="Conversation"
-          className={`relative min-h-0 flex-col border-line-subtle bg-bg-app min-[720px]:flex min-[720px]:border-r ${
+          className={`relative min-h-0 flex-col border-line-subtle bg-bg-app min-[860px]:flex min-[860px]:border-r ${
             narrowPane === "conversation" ? "flex" : "hidden"
           }`}
         >
@@ -1428,6 +1668,7 @@ export function LivePanel({
 
           {/* Permanent manual question / interview answer input */}
           <div className="shrink-0 px-4 pb-4 pt-2.5 space-y-1.5">
+            {renderDictationError()}
             {isInterviewMode && activeInterviewSession?.status === "active" && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -1459,7 +1700,7 @@ export function LivePanel({
               </div>
             )}
             <div
-              className={`flex gap-2 rounded-lg border border-line bg-bg-surface pl-3.5 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft ${
+              className={`flex gap-2 rounded-lg border bg-bg-surface pl-3.5 pr-2 transition-[border-color,box-shadow,background-color] duration-200 ${composerBorderClass} ${
                 isInterviewMode ? "items-end py-2" : "items-center py-1"
               }`}
             >
@@ -1476,7 +1717,10 @@ export function LivePanel({
                     maxLength={8000}
                     autoComplete="off"
                     value={manualInput}
-                    onChange={(e) => setManualInput(e.target.value)}
+                    onChange={(e) => {
+                      setManualInput(e.target.value);
+                      if (!e.target.value.trim()) setManualInputSource("manual");
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -1494,41 +1738,61 @@ export function LivePanel({
                     }
                     className="min-h-[68px] max-h-40 w-full min-w-0 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
                   />
-                  {manualInput.length > 0 && (
-                    <div className="text-right font-caption2 tabular-nums text-ink-muted">
-                      {manualInput.length.toLocaleString()} / 8,000
+                  {(dictation.phase !== "idle" || manualInput.length > 0) && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="min-w-0 flex-1">
+                        {renderInlineDictationStatus(false)}
+                      </div>
+                      {manualInput.length > 0 && (
+                        <div className="shrink-0 font-caption2 tabular-nums text-ink-muted">
+                          {manualInput.length.toLocaleString()} / 8,000
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
+              ) : dictation.phase !== "idle" && !manualInput ? (
+                <div className="flex h-7 min-w-0 flex-1 items-center animate-fade-in">
+                  {renderInlineDictationStatus(false)}
+                </div>
               ) : (
-                <input
-                  ref={composerRef}
-                  id="prompt-input"
-                  name="prompt"
-                  type="text"
-                  autoComplete="off"
-                  value={manualInput}
-                  onChange={(e) => setManualInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      submitManual();
+                <>
+                  <input
+                    ref={composerRef}
+                    id="prompt-input"
+                    name="prompt"
+                    type="text"
+                    autoComplete="off"
+                    value={manualInput}
+                    onChange={(e) => {
+                      setManualInput(e.target.value);
+                      if (!e.target.value.trim()) setManualInputSource("manual");
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitManual();
+                      }
+                    }}
+                    disabled={isBusyComposing}
+                    placeholder={
+                      liveSetupRequired
+                        ? "Complete Live Interview setup to ask questions…"
+                        : "Ask a question…"
                     }
-                  }}
-                  disabled={isBusyComposing}
-                  placeholder={
-                    liveSetupRequired
-                      ? "Complete Live Interview setup to ask questions…"
-                      : "Ask a question…"
-                  }
-                  className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-                />
+                    className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                  />
+                  {dictation.phase !== "idle" && (
+                    <div className="shrink-0">{renderInlineDictationStatus(true)}</div>
+                  )}
+                </>
               )}
+              {renderMicButton("conversation-mic-button")}
               <IconButton
                 size="xs"
                 variant="primary"
                 rounded="full"
-                disabled={!manualInput.trim() || isBusyComposing}
+                disabled={!manualInput.trim() || isBusyComposing || dictation.phase !== "idle"}
                 onClick={submitManual}
                 aria-label={isInterviewMode ? "Submit interview answer" : "Send question"}
                 title={isInterviewMode ? "Submit answer (Enter)" : "Send question (Enter)"}
@@ -1543,11 +1807,11 @@ export function LivePanel({
         {/* Right Pane: Suggested Answer Workspace */}
         <section
           aria-label="Suggested answer"
-          className={`min-h-0 flex-col bg-bg-app min-[720px]:flex ${
+          className={`min-h-0 flex-col bg-bg-app min-[860px]:flex ${
             narrowPane === "answer" ? "flex" : "hidden"
           }`}
         >
-          <div className="flex shrink-0 items-center justify-between gap-3 px-6 pb-2 pt-3.5 min-[720px]:px-7">
+          <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-3.5 sm:px-6 min-[860px]:px-7">
             <div className="flex min-w-0 items-center gap-2">
               <h2 className="shrink-0 font-caption1 font-medium text-ink-muted">
                 {isInterviewMode ? "Interviewer Assessment" : "Suggested answer"}
@@ -1655,7 +1919,7 @@ export function LivePanel({
           {/* Scrollable Answer Column */}
           <div
             ref={answerRef}
-            className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-2 min-[720px]:px-7"
+            className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-2 sm:px-6 min-[860px]:px-7"
           >
             {answer || answering || answerCancelled || Boolean(error) || previousAnswers.length > 0 ? (
               <div className="max-w-[78ch] pt-0.5">
@@ -1725,6 +1989,11 @@ export function LivePanel({
 
                     {!answering && (
                       <div className="mt-5 flex flex-wrap items-center gap-1.5">
+                        <SpeakControls
+                          id={activeAnswerId}
+                          text={displayedAnswerText}
+                          onOpenTtsSettings={() => onOpenSettings("tts")}
+                        />
                         <Button
                           variant="secondary"
                           size="sm"
@@ -1897,6 +2166,7 @@ export function LivePanel({
                           key={item.id}
                           entry={item}
                           disabled={answering}
+                          onOpenTtsSettings={() => onOpenSettings("tts")}
                           onCopy={() => void copyText(item.text, "Previous answer copied")}
                           onRegenerate={
                             item.question
@@ -1929,7 +2199,7 @@ export function LivePanel({
                   }
                   description={
                     workspace === "conversation"
-                      ? "Direct AI conversation — type a question below. No microphone or CV setup needed."
+                      ? "Direct AI conversation — type a question or use the microphone below. No CV or call setup needed."
                       : "Click Start listening to capture interview audio, or type a question below."
                   }
                 >
@@ -2038,10 +2308,11 @@ export function LivePanel({
             </>
           )}
 
-          {/* Mobile/compact persistent manual composer when viewing Answer tab < 720px */}
-          <div className="shrink-0 border-t border-line-subtle px-4 py-2.5 min-[720px]:hidden">
+          {/* Mobile/compact persistent manual composer when viewing Answer tab < 860px */}
+          <div className="shrink-0 space-y-1.5 border-t border-line-subtle px-4 py-2.5 min-[860px]:hidden">
+            {renderDictationError()}
             <div
-              className={`flex gap-2 rounded-lg border border-line bg-bg-surface pl-3 pr-2 transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft ${
+              className={`flex gap-2 rounded-lg border bg-bg-surface pl-3 pr-2 transition-[border-color,box-shadow,background-color] duration-200 ${composerBorderClass} ${
                 isInterviewMode ? "items-end py-2" : "items-center py-1"
               }`}
             >
@@ -2057,7 +2328,10 @@ export function LivePanel({
                     maxLength={8000}
                     autoComplete="off"
                     value={manualInput}
-                    onChange={(e) => setManualInput(e.target.value)}
+                    onChange={(e) => {
+                      setManualInput(e.target.value);
+                      if (!e.target.value.trim()) setManualInputSource("manual");
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -2075,40 +2349,60 @@ export function LivePanel({
                     }
                     className="min-h-[52px] max-h-32 w-full min-w-0 resize-y bg-transparent font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
                   />
-                  {manualInput.length > 0 && (
-                    <div className="text-right font-caption2 tabular-nums text-ink-muted">
-                      {manualInput.length.toLocaleString()} / 8,000
+                  {(dictation.phase !== "idle" || manualInput.length > 0) && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="min-w-0 flex-1">
+                        {renderInlineDictationStatus(false)}
+                      </div>
+                      {manualInput.length > 0 && (
+                        <div className="shrink-0 font-caption2 tabular-nums text-ink-muted">
+                          {manualInput.length.toLocaleString()} / 8,000
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
+              ) : dictation.phase !== "idle" && !manualInput ? (
+                <div className="flex h-7 min-w-0 flex-1 items-center animate-fade-in">
+                  {renderInlineDictationStatus(false)}
+                </div>
               ) : (
-                <input
-                  id="prompt-input-compact"
-                  name="prompt-compact"
-                  type="text"
-                  autoComplete="off"
-                  value={manualInput}
-                  onChange={(e) => setManualInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      submitManual();
+                <>
+                  <input
+                    id="prompt-input-compact"
+                    name="prompt-compact"
+                    type="text"
+                    autoComplete="off"
+                    value={manualInput}
+                    onChange={(e) => {
+                      setManualInput(e.target.value);
+                      if (!e.target.value.trim()) setManualInputSource("manual");
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitManual();
+                      }
+                    }}
+                    disabled={isBusyComposing}
+                    placeholder={
+                      liveSetupRequired
+                        ? "Complete Live Interview setup first…"
+                        : "Ask a question…"
                     }
-                  }}
-                  disabled={isBusyComposing}
-                  placeholder={
-                    liveSetupRequired
-                      ? "Complete Live Interview setup first…"
-                      : "Ask a question…"
-                  }
-                  className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-                />
+                    className="h-7 min-w-0 flex-1 bg-transparent font-body text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+                  />
+                  {dictation.phase !== "idle" && (
+                    <div className="shrink-0">{renderInlineDictationStatus(true)}</div>
+                  )}
+                </>
               )}
+              {renderMicButton("conversation-mic-button-compact")}
               <IconButton
                 size="xs"
                 variant="primary"
                 rounded="full"
-                disabled={!manualInput.trim() || isBusyComposing}
+                disabled={!manualInput.trim() || isBusyComposing || dictation.phase !== "idle"}
                 onClick={submitManual}
                 aria-label={isInterviewMode ? "Submit interview answer" : "Send question"}
                 title={isInterviewMode ? "Submit answer (Enter)" : "Send question (Enter)"}
@@ -2232,11 +2526,13 @@ const PreviousAnswerItem = memo(function PreviousAnswerItem({
   disabled,
   onCopy,
   onRegenerate,
+  onOpenTtsSettings,
 }: {
   entry: AnswerEntry;
   disabled: boolean;
   onCopy: () => void;
   onRegenerate?: () => void;
+  onOpenTtsSettings?: () => void;
 }): JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const firstLine = (
@@ -2290,7 +2586,13 @@ const PreviousAnswerItem = memo(function PreviousAnswerItem({
               {entry.durationMs ? ` · ${(entry.durationMs / 1000).toFixed(1)} s` : ""}
               {entry.shorter ? " · Shorter" : ""}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <SpeakControls
+                id={`live:prev:${entry.id}`}
+                text={entry.text}
+                compact
+                onOpenTtsSettings={onOpenTtsSettings}
+              />
               <Button variant="ghost" size="xs" onClick={onCopy}>
                 <Copy size={12} strokeWidth={ICON_STROKE} />
                 <span>Copy</span>

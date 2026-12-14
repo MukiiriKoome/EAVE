@@ -35,8 +35,8 @@ import { getPlatformInfo } from "./platform";
 import { safeSendToWebContents } from "./safeIpc";
 import { getSettings, saveSettings } from "./settings";
 
-const CONTROL_MIN_WIDTH = 760;
-const CONTROL_MIN_HEIGHT = 540;
+const CONTROL_MIN_WIDTH = 640;
+const CONTROL_MIN_HEIGHT = 520;
 
 let controlWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;

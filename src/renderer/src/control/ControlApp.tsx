@@ -21,6 +21,7 @@ import { useStore } from "../store";
 import { persistLiveInterviewSessionState } from "../lib/liveSessionPersistence";
 import { pauseActiveInterview } from "../lib/interviewSessionController";
 import { Pipeline, type AnswerOptions } from "../lib/pipeline";
+import { ttsController } from "../lib/ttsController";
 import {
   clearPendingCvImport,
   clearSelectedCvVersionId,
@@ -179,6 +180,7 @@ export function ControlApp(): JSX.Element {
 
   const openSettings = useCallback(
     (sec: SettingsSection = "ai"): void => {
+      ttsController.stop();
       setReadinessOpen(false);
       setModeMenuOpen(false);
       setOverflowOpen(false);
@@ -199,6 +201,7 @@ export function ControlApp(): JSX.Element {
       resumeImportMode?: "local" | "ai";
       draftId?: string;
     }): void => {
+      ttsController.stop();
       setReadinessOpen(false);
       setModeMenuOpen(false);
       setOverflowOpen(false);
@@ -763,6 +766,7 @@ export function ControlApp(): JSX.Element {
     }
 
     setError(null);
+    ttsController.stop();
     feedback.resolveBannersByPrefix("audio:");
     setReadinessOpen(false);
     setStarting(true);
@@ -806,6 +810,7 @@ export function ControlApp(): JSX.Element {
       });
     }
     pipelineRef.current?.endSession("end-session");
+    ttsController.stop();
     setLastFocus("");
     setListening(false);
     feedback.info("Session ended", "session:ended");
@@ -846,6 +851,7 @@ export function ControlApp(): JSX.Element {
       if (switchingWorkspaceRef.current) return;
       switchingWorkspaceRef.current = true;
       setSwitchingWorkspace(true);
+      ttsController.stop();
       setReadinessOpen(false);
       setModeMenuOpen(false);
       setOverflowOpen(false);
@@ -1049,6 +1055,9 @@ export function ControlApp(): JSX.Element {
           break;
         case "open-speech-settings":
           openSettings("speech");
+          break;
+        case "open-tts-settings":
+          openSettings("tts");
           break;
         case "retry-listen":
           void start();
@@ -1362,7 +1371,7 @@ export function ControlApp(): JSX.Element {
                     aria-expanded={modeMenuOpen}
                     aria-label={`Conversation mode: ${PERSONA_LABELS[activeConversationMode]}`}
                     title={PERSONA_DESCRIPTIONS[activeConversationMode]}
-                    className={`inline-flex h-btn-sm max-w-full min-[720px]:max-w-[138px] items-center gap-1.5 rounded-md border bg-bg-surface px-2.5 font-body-strong transition-colors ${FOCUS_RING} ${
+                    className={`inline-flex h-btn-sm max-w-[116px] sm:max-w-[148px] items-center gap-1.5 rounded-md border bg-bg-surface px-2.5 font-body-strong transition-colors ${FOCUS_RING} ${
                       modeMenuOpen
                         ? "border-accent bg-accent-tint text-accent-text"
                         : "border-line text-ink-primary hover:border-line-strong hover:bg-bg-elevated"
@@ -1502,7 +1511,7 @@ export function ControlApp(): JSX.Element {
                     ? "Click to configure AI provider"
                     : derivedReadiness.aiDetail
                 }
-                className={`inline-flex h-btn-sm max-w-[126px] min-[720px]:max-w-[172px] items-center gap-1.5 rounded-full border px-2.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${toneClasses.chip}`}
+                className={`inline-flex h-btn-sm max-w-[180px] min-[880px]:max-w-[210px] items-center gap-1.5 rounded-full border px-2.5 font-caption1 font-medium transition-colors ${FOCUS_RING} ${toneClasses.chip}`}
               >
                 {derivedReadiness.kind === "checking-connection" ? (
                   <Spinner size={11} className="shrink-0" />
@@ -1539,8 +1548,8 @@ export function ControlApp(): JSX.Element {
             </div>
           )}
 
-          {/* Direct utility buttons >= 720px */}
-          <div className="hidden items-center gap-1 min-[720px]:flex">
+          {/* Direct utility buttons >= 880px */}
+          <div className="hidden items-center gap-1 min-[880px]:flex">
             <Tooltip label={`Overlay (${modKey}+\\)`}>
               <IconButton
                 size="sm"
@@ -1570,8 +1579,8 @@ export function ControlApp(): JSX.Element {
             )}
           </div>
 
-          {/* Overflow utilities menu < 720px so header never crowds or overlaps at 640px */}
-          <div className="relative min-[720px]:hidden">
+          {/* Overflow utilities menu < 880px so header never crowds or overlaps at compact widths */}
+          <div className="relative min-[880px]:hidden">
             <IconButton
               size="sm"
               variant="bordered"

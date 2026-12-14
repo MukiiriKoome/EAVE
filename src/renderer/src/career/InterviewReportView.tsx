@@ -1,6 +1,9 @@
+import { useEffect } from "react";
 import type { CareerProfileUnion } from "@shared/career";
 import { resolveSessionCvLineageStatus } from "@shared/careerLifecycle";
 import type { InterviewSession } from "@shared/interview";
+import { ttsController } from "../lib/ttsController";
+import { SpeakControls } from "../components/SpeakControls";
 import { Button, Card } from "../components/ui";
 import { Check, ICON_STROKE, Play, RotateCcw, Trash2 } from "../components/icons";
 import { formatShortDate } from "./careerUiHelpers";
@@ -19,6 +22,16 @@ export function InterviewReportView({
   onStartAnotherAttempt,
   onBackToList,
 }: Props): JSX.Element {
+  useEffect(() => {
+    ttsController.stop();
+  }, [session.id]);
+
+  useEffect(() => {
+    return () => {
+      ttsController.stop();
+    };
+  }, []);
+
   const report = session.finalReport;
   const lineage = resolveSessionCvLineageStatus(career, {
     cvVersionId: session.selectedCvVersionId,
@@ -86,9 +99,17 @@ export function InterviewReportView({
           </div>
         </div>
 
-        <p className={`${semanticClasses.type.body} ${semanticClasses.text.primary} leading-relaxed`}>
-          {report.overallAssessment}
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <p className={`${semanticClasses.type.body} ${semanticClasses.text.primary} flex-1 leading-relaxed`}>
+            {report.overallAssessment}
+          </p>
+          <SpeakControls
+            id={`report:overall:${session.id}`}
+            text={`${report.overallAssessment}\n\nHighest-leverage improvement: ${report.biggestSingleImprovement}`}
+            compact
+            label="Read summary"
+          />
+        </div>
 
         <div className="rounded-lg border border-accent-border/70 bg-accent-tint/40 p-3.5 space-y-1">
           <div className="font-caption2 font-semibold uppercase tracking-wide text-accent-text">
@@ -198,10 +219,17 @@ export function InterviewReportView({
                         <span className="font-medium text-ink-primary">Feedback: </span>
                         {ev.feedback}
                       </p>
-                      <p className="text-ink-secondary">
-                        <span className="font-medium text-ink-primary">10/10 example: </span>
-                        {ev.exampleAnswer}
-                      </p>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p className="flex-1 text-ink-secondary">
+                          <span className="font-medium text-ink-primary">10/10 example: </span>
+                          {ev.exampleAnswer}
+                        </p>
+                        <SpeakControls
+                          id={`report:example:${session.id}:${q.id}`}
+                          text={`${ev.feedback}\n\n${ev.exampleAnswer}`}
+                          compact
+                        />
+                      </div>
                     </div>
                   )}
                 </div>

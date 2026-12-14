@@ -7,6 +7,11 @@ directories:
 files:
   - out/**/*
   - package.json
+  - "!node_modules/onnxruntime-node/bin/napi-v3/**/*cuda*"
+  - "!node_modules/onnxruntime-node/bin/napi-v3/**/*tensorrt*"
+  - "!node_modules/onnxruntime-web/**/*"
+asarUnpack:
+  - node_modules/onnxruntime-node/bin/**
 extraResources:
   - from: build/icon.png
     to: icons/icon.png

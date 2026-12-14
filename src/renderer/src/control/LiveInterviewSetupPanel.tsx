@@ -16,6 +16,7 @@ import {
 } from "@shared/liveInterviewContext";
 import { isExternalProviderDestination, PROVIDER_CATALOG } from "@shared/providers";
 import type { LiveInterviewContextSnapshot, RendererSettings } from "@shared/types";
+import type { LocalWhisperStatus } from "@shared/whisperModels";
 import { formatShortDate } from "../career/careerUiHelpers";
 import { CvImportModal, type CvImportCompletionResult } from "../career/CvImportModal";
 import { Disclosure } from "../components/Disclosure";
@@ -148,6 +149,15 @@ export function LiveInterviewSetupPanel({
   const [importOpen, setImportOpen] = useState(false);
   const [savingCareer, setSavingCareer] = useState(false);
   const [sessionExternalConsent, setSessionExternalConsent] = useState(false);
+  const [whisperStatus, setWhisperStatus] = useState<LocalWhisperStatus | null>(null);
+
+  useEffect(() => {
+    if (settings.stt.provider !== "local-whisper") {
+      setWhisperStatus(null);
+      return;
+    }
+    window.keet?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
+  }, [settings.stt.provider, settings.stt.model, step]);
 
   useEffect(() => {
     let mounted = true;
@@ -497,7 +507,7 @@ export function LiveInterviewSetupPanel({
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 bg-bg-app lg:grid-cols-[232px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_300px]">
+    <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-bg-app lg:grid-cols-[232px_minmax(0,1fr)] lg:grid-rows-1 xl:grid-cols-[240px_minmax(0,1fr)_300px]">
       {/* Left Setup Rail (vertical sidebar >=1024px, horizontal bar <1024px) */}
       <nav
         aria-label="Live interview setup steps"
@@ -556,9 +566,10 @@ export function LiveInterviewSetupPanel({
         })}
       </nav>
 
-      {/* Center Canvas */}
-      <div className="scroll-panel min-h-0 min-w-0 overflow-y-auto px-6 py-7 lg:px-10 xl:px-12">
-        <div className="mx-auto flex min-h-full max-w-[680px] flex-col">
+      {/* Center Canvas (scrollable body + pinned step footer) */}
+      <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-10 lg:py-7 xl:px-12">
+          <div className="mx-auto max-w-[680px]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-[24px] leading-[1.25] font-medium tracking-[-0.015em] text-ink-primary">
@@ -614,7 +625,7 @@ export function LiveInterviewSetupPanel({
               >
                 Prefill from saved prep or job analysis
               </label>
-              <div className="min-w-[230px] flex-1 sm:max-w-[330px]">
+              <div className="min-w-0 w-full sm:min-w-[200px] sm:flex-1 sm:max-w-[330px]">
                 <Select
                   id="live-interview-prefill"
                   value=""
@@ -933,7 +944,7 @@ export function LiveInterviewSetupPanel({
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="font-body-strong text-ink-primary">AI provider</div>
-                      <div className="truncate font-caption2 text-ink-muted">
+                      <div className="break-words font-caption2 leading-snug text-ink-muted">
                         {aiConfigured ? formatProviderLabel(settings) : "Not configured"}
                       </div>
                     </div>
@@ -967,7 +978,7 @@ export function LiveInterviewSetupPanel({
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="font-body-strong text-ink-primary">Microphone</div>
-                      <div className="truncate font-caption2 text-ink-muted">
+                      <div className="break-words font-caption2 leading-snug text-ink-muted">
                         {!micEnabled
                           ? "Disabled in Audio settings"
                           : micCheck.status === "ready"
@@ -1007,7 +1018,7 @@ export function LiveInterviewSetupPanel({
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="font-body-strong text-ink-primary">Call / system audio</div>
-                      <div className="truncate font-caption2 text-ink-muted">
+                      <div className="break-words font-caption2 leading-snug text-ink-muted">
                         {!systemEnabled
                           ? "Turned off (mic & typed questions only until enabled)"
                           : systemCheck.status === "ready"
@@ -1019,6 +1030,59 @@ export function LiveInterviewSetupPanel({
                     </div>
                     <Button variant="secondary" size="xs" onClick={() => onOpenSettings("audio")}>
                       Audio settings
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center gap-3 px-4 py-3.5">
+                    {settings.stt.provider === "local-whisper" ? (
+                      whisperStatus?.state === "ready" ? (
+                        <CheckCircle2
+                          size={17}
+                          strokeWidth={ICON_STROKE}
+                          className="shrink-0 text-state-success"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          size={17}
+                          strokeWidth={ICON_STROKE}
+                          className="shrink-0 text-state-warning"
+                          aria-hidden="true"
+                        />
+                      )
+                    ) : settings.apiKeyStatus[settings.stt.provider]?.configured ? (
+                      <CheckCircle2
+                        size={17}
+                        strokeWidth={ICON_STROKE}
+                        className="shrink-0 text-state-success"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <AlertTriangle
+                        size={17}
+                        strokeWidth={ICON_STROKE}
+                        className="shrink-0 text-state-warning"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-body-strong text-ink-primary">Speech transcription</div>
+                      <div className="break-words font-caption2 leading-snug text-ink-muted">
+                        {settings.stt.provider === "local-whisper"
+                          ? whisperStatus?.state === "ready"
+                            ? `Local Whisper ready (${whisperStatus.activeModelId.split("/").pop()})`
+                            : whisperStatus
+                              ? whisperStatus.message
+                              : "Checking Local Whisper status…"
+                          : settings.apiKeyStatus[settings.stt.provider]?.configured
+                            ? `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} Cloud Whisper ready`
+                            : `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} API key needed`}
+                      </div>
+                    </div>
+                    <Button variant="secondary" size="xs" onClick={() => onOpenSettings("speech")}>
+                      {settings.stt.provider === "local-whisper" && whisperStatus && whisperStatus.state !== "ready"
+                        ? "Install Whisper"
+                        : "Speech settings"}
                     </Button>
                   </div>
                 </div>
@@ -1033,7 +1097,7 @@ export function LiveInterviewSetupPanel({
                       >
                         Session history &amp; privacy
                       </label>
-                      <div className="min-w-[230px] flex-1 sm:max-w-[300px]">
+                      <div className="min-w-0 w-full sm:min-w-[200px] sm:flex-1 sm:max-w-[300px]">
                         <Select
                           id="live-interview-retention"
                           value={retentionMode}
@@ -1106,9 +1170,12 @@ export function LiveInterviewSetupPanel({
               </div>
             )}
           </div>
+          </div>
+        </div>
 
-          {/* Bottom Step Navigation Bar */}
-          <div className="mt-8 flex flex-wrap items-center gap-2.5 border-t border-line-subtle pt-5">
+        {/* Pinned Bottom Step Navigation Bar */}
+        <div className="shrink-0 border-t border-line-subtle bg-bg-app px-4 py-3 sm:px-6 lg:px-10 xl:px-12">
+          <div className="mx-auto flex max-w-[680px] flex-wrap items-center gap-2.5">
             {step > 1 && (
               <Button
                 variant="ghost"

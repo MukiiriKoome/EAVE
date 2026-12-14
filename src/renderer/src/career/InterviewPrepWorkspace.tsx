@@ -28,6 +28,8 @@ import {
   resumeActiveInterview,
 } from "../lib/interviewSessionController";
 import { feedback } from "../lib/feedbackService";
+import { ttsController } from "../lib/ttsController";
+import { SpeakControls } from "../components/SpeakControls";
 import {
   Edit,
   ICON_STROKE,
@@ -295,6 +297,12 @@ export function InterviewPrepWorkspace({
       setPracticeWithoutCv(false);
     }
   }, [versionOptions.length, practiceWithoutCv]);
+
+  useEffect(() => {
+    return () => {
+      ttsController.stop();
+    };
+  }, []);
 
   const reviewingSession = reviewingSessionId
     ? savedSessions.find((s) => s.id === reviewingSessionId) ?? null
@@ -1342,7 +1350,12 @@ export function InterviewPrepWorkspace({
                             Saved {formatShortDate(prep.createdAt)}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <SpeakControls
+                            id={`prep-pack:${prep.id}`}
+                            text={prep.contentMarkdown}
+                            compact
+                          />
                           <Button
                             variant="secondary"
                             size="xs"

@@ -382,19 +382,24 @@ export function FieldMessage({
  * Space/Enter toggles, announces state to screen readers.
  */
 export function Switch({
+  id,
   checked,
   onChange,
   label,
+  hideLabel = false,
   disabled = false,
   describedBy,
 }: {
+  id?: string;
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
+  hideLabel?: boolean;
   disabled?: boolean;
   describedBy?: string;
 }): JSX.Element {
-  const switchId = useId();
+  const generatedId = useId();
+  const switchId = id ?? generatedId;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
     if (disabled) return;
     if (e.key === " " || e.key === "Enter") {
@@ -404,7 +409,7 @@ export function Switch({
   };
 
   return (
-    <label className="inline-flex items-center gap-space-2 cursor-pointer">
+    <label className="inline-flex shrink-0 items-center gap-space-2 cursor-pointer">
       <button
         type="button"
         id={switchId}
@@ -428,7 +433,7 @@ export function Switch({
           }`}
         />
       </button>
-      <span className="font-body text-ink-primary">{label}</span>
+      {!hideLabel && <span className="font-body text-ink-primary">{label}</span>}
     </label>
   );
 }
@@ -734,9 +739,9 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className={`animate-popover max-h-[calc(100vh-2rem)] w-full overflow-y-auto ${widthClass} rounded-2xl border border-line bg-bg-popover ${paddingClass} text-ink-primary shadow-dialog outline-none`}
+        className={`animate-popover flex max-h-[calc(100vh-2rem)] w-full flex-col overflow-hidden ${widthClass} rounded-2xl border border-line bg-bg-popover ${paddingClass} text-ink-primary shadow-dialog outline-none`}
       >
-        <div className="flex items-start justify-between gap-space-3">
+        <div className="flex shrink-0 items-start justify-between gap-space-3">
           <div className="min-w-0 flex-1">
             {headerBadge && <div className="mb-3.5">{headerBadge}</div>}
             <h2 id={titleId} className={titleClassName}>
@@ -752,8 +757,8 @@ export function Dialog({
             <X size={14} strokeWidth={ICON_STROKE} />
           </IconButton>
         </div>
-        {children && <div className="mt-space-4">{children}</div>}
-        {footer && <div className={footerClassName}>{footer}</div>}
+        {children && <div className="scroll-panel mt-space-4 min-h-0 flex-1 overflow-y-auto">{children}</div>}
+        {footer && <div className={`shrink-0 ${footerClassName}`}>{footer}</div>}
       </div>
     </div>
   );
@@ -1042,7 +1047,7 @@ export function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       aria-live={tone === "error" ? "assertive" : "polite"}
-      className={`flex flex-wrap items-center justify-between gap-space-2.5 rounded-lg border sm:flex-nowrap ${
+      className={`flex flex-wrap items-center justify-between gap-space-2.5 rounded-lg border ${
         compact ? "px-space-3 py-space-2 font-caption2" : "px-space-4 py-space-2.5 font-body"
       } ${s.wrap} ${className}`}
     >
@@ -1053,7 +1058,7 @@ export function Notice({
           className={`mt-0.5 shrink-0 ${s.icon}`}
           aria-hidden="true"
         />
-        <div className="min-w-0 leading-snug">
+        <div className="min-w-0 flex-1 break-words leading-snug">
           <span className="sr-only">{s.sr}</span>
           {title && <span className={`mr-space-1.5 font-semibold ${s.title}`}>{title}</span>}
           <span className={tone === "error" ? "text-ink-primary" : ""}>{message}</span>

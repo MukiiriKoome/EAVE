@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { LocalWhisperStatus } from "@shared/whisperModels";
 import { validateApiKey } from "@shared/feedback";
 import { validateProviderBaseUrl } from "@shared/providers";
 import {
@@ -10,6 +11,7 @@ import { feedback } from "../lib/feedbackService";
 import { isAiReady } from "../lib/readiness";
 import { useStore } from "../store";
 import { AudioCheck } from "./AudioCheck";
+import { WhisperSetupCard } from "./WhisperSetupCard";
 import { EaveMark } from "./EaveBrand";
 import { Check, CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
 import { AnswerMarkdown } from "./AnswerMarkdown";
@@ -49,6 +51,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const [sampleAnswer, setSampleAnswer] = useState("");
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [whisperStatus, setWhisperStatus] = useState<LocalWhisperStatus | null>(null);
 
   const wasOpenRef = useRef(false);
 
@@ -239,7 +242,12 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
 
   const stepsMeta = [
     { id: 1 as const, label: "AI provider", icon: Cpu, done: aiReady },
-    { id: 2 as const, label: "Audio", icon: Mic, done: micCheck.status === "ready" },
+    {
+      id: 2 as const,
+      label: "Audio & Voice",
+      icon: Mic,
+      done: micCheck.status === "ready" || whisperStatus?.state === "ready",
+    },
     { id: 3 as const, label: "Try Eave", icon: Zap, done: Boolean(sampleAnswer) },
   ];
 
@@ -506,8 +514,17 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           aria-labelledby="onboarding-tab-2"
           tabIndex={0}
           ref={(el) => (stepPanelRefs.current[2] = el)}
-          className="max-h-[400px] space-y-3 overflow-y-auto pr-1"
+          className="max-h-[420px] space-y-3 overflow-y-auto pr-1"
         >
+          <WhisperSetupCard
+            settings={settings}
+            onSettingsUpdated={setSettings}
+            compact
+            onStatusChange={setWhisperStatus}
+          />
+          <p className="font-caption2 text-ink-muted">
+            You can skip speech model installation and install it later in Settings — text Conversation works immediately.
+          </p>
           <AudioCheck />
         </div>
       )}

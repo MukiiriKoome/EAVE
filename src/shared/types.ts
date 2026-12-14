@@ -1,7 +1,9 @@
+import type { TtsSettings } from "./tts";
+
 /** Shared types used across the main, preload, and renderer processes. */
 
 export type DeepPartial<T> = {
-  [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
+  [K in keyof T]?: NonNullable<T[K]> extends object ? DeepPartial<NonNullable<T[K]>> : T[K];
 };
 
 export type Speaker = "you" | "them";
@@ -286,6 +288,7 @@ export interface Settings {
   behavior: BehaviorSettings;
   overlay: OverlaySettings;
   capture: CaptureSettings;
+  tts?: TtsSettings;
   appearance: AppearanceSettings;
   onboarding?: {
     completed: boolean;
@@ -542,7 +545,7 @@ export const LLM_MODEL_SUGGESTIONS: Record<LlmProviderId, string[]> = {
 };
 
 export const STT_DEFAULT_MODELS: Record<SttProviderId, string> = {
-  "local-whisper": "Xenova/whisper-base",
+  "local-whisper": "Xenova/whisper-tiny.en",
   groq: "whisper-large-v3-turbo",
   openai: "whisper-1",
 };
@@ -550,9 +553,10 @@ export const STT_DEFAULT_MODELS: Record<SttProviderId, string> = {
 export const STT_MODEL_SUGGESTIONS: Record<SttProviderId, string[]> = {
   "local-whisper": [
     "Xenova/whisper-tiny.en",
+    "Xenova/whisper-tiny",
+    "Xenova/whisper-base.en",
     "Xenova/whisper-base",
     "Xenova/whisper-small",
-    "onnx-community/whisper-base",
   ],
   groq: ["whisper-large-v3-turbo", "whisper-large-v3"],
   openai: ["whisper-1", "gpt-4o-transcribe"],

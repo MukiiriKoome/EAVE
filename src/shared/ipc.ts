@@ -24,9 +24,25 @@ export const IPC = {
   diagnosticsCancelBenchmark: "diagnostics:cancel-benchmark",
   diagnosticsUpdated: "diagnostics:updated",
 
-  // stt (cloud, batch-per-utterance)
+  // stt (cloud & local Whisper lifecycle)
   sttTranscribe: "stt:transcribe",
   sttCancel: "stt:cancel",
+  whisperGetStatus: "whisper:get-status",
+  whisperInstall: "whisper:install",
+  whisperCancelInstall: "whisper:cancel-install",
+  whisperVerify: "whisper:verify",
+  whisperDeleteModel: "whisper:delete-model",
+  whisperWarmup: "whisper:warmup",
+  whisperTranscribe: "whisper:transcribe",
+  whisperCancelTranscribe: "whisper:cancel-transcribe",
+  whisperProgress: "whisper:progress",
+
+  // tts (system & optional cloud speech synthesis)
+  ttsGetStatus: "tts:get-status",
+  ttsSpeakChunk: "tts:speak-chunk",
+  ttsStopSystem: "tts:stop-system",
+  ttsSynthesizeCloud: "tts:synthesize-cloud",
+  ttsCancelCloud: "tts:cancel-cloud",
 
   // overlay / window control
   overlayToggle: "overlay:toggle",

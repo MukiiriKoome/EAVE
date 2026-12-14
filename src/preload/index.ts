@@ -8,6 +8,14 @@ import type {
   KeetApi,
 } from "@shared/api";
 import type {
+  WhisperInstallProgress,
+  WhisperTranscribeRequest,
+} from "@shared/whisperModels";
+import type {
+  TtsCloudSynthesizeRequest,
+  TtsSpeakChunkRequest,
+} from "@shared/tts";
+import type {
   RendererSettings,
   SettingsPatch,
   ApiKeyProvider,
@@ -43,6 +51,25 @@ const api: KeetApi = {
   stt: {
     transcribe: (req: SttTranscribeRequest) => ipcRenderer.invoke(IPC.sttTranscribe, req),
     cancel: (requestId?: string) => ipcRenderer.send(IPC.sttCancel, requestId),
+  },
+  whisper: {
+    getStatus: (modelId?: string) => ipcRenderer.invoke(IPC.whisperGetStatus, modelId),
+    install: (modelId?: string) => ipcRenderer.invoke(IPC.whisperInstall, modelId),
+    cancelInstall: () => ipcRenderer.send(IPC.whisperCancelInstall),
+    verify: (modelId?: string) => ipcRenderer.invoke(IPC.whisperVerify, modelId),
+    deleteModel: (modelId: string) => ipcRenderer.invoke(IPC.whisperDeleteModel, modelId),
+    warmup: (modelId?: string) => ipcRenderer.invoke(IPC.whisperWarmup, modelId),
+    transcribe: (req: WhisperTranscribeRequest) => ipcRenderer.invoke(IPC.whisperTranscribe, req),
+    cancelTranscribe: (requestId?: string) => ipcRenderer.send(IPC.whisperCancelTranscribe, requestId),
+    onProgress: (cb) => subscribe<WhisperInstallProgress>(IPC.whisperProgress, cb),
+  },
+  tts: {
+    getStatus: () => ipcRenderer.invoke(IPC.ttsGetStatus),
+    speakChunk: (req: TtsSpeakChunkRequest) => ipcRenderer.invoke(IPC.ttsSpeakChunk, req),
+    stopSystem: () => ipcRenderer.send(IPC.ttsStopSystem),
+    synthesizeCloud: (req: TtsCloudSynthesizeRequest) =>
+      ipcRenderer.invoke(IPC.ttsSynthesizeCloud, req),
+    cancelCloud: (requestId?: string) => ipcRenderer.send(IPC.ttsCancelCloud, requestId),
   },
   llm: {
     start: (req: LlmRequest) => ipcRenderer.send(IPC.llmStart, req),

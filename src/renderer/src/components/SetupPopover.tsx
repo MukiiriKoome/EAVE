@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { LocalWhisperStatus } from "@shared/whisperModels";
 import { formatAudioFeedback } from "@shared/feedback";
 import { AudioProbe, formatAudioError } from "../lib/audio";
 import { feedback } from "../lib/feedbackService";
@@ -48,8 +49,14 @@ export function SetupPopover({
 
   const [testingMic, setTestingMic] = useState(false);
   const [testingSystem, setTestingSystem] = useState(false);
+  const [whisperStatus, setWhisperStatus] = useState<LocalWhisperStatus | null>(null);
   const micProbeRef = useRef<AudioProbe | null>(null);
   const systemProbeRef = useRef<AudioProbe | null>(null);
+
+  useEffect(() => {
+    if (!open || settings?.stt.provider !== "local-whisper") return;
+    window.keet?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
+  }, [open, settings?.stt.provider, settings?.stt.model]);
 
   const stopAllProbes = (): void => {
     if (micProbeRef.current) {
@@ -437,6 +444,54 @@ export function SetupPopover({
       )}
 
       {/* Footer link to full audio settings */}
+      <div className="border-t border-line-subtle px-3.5 py-2.5">
+        <div className="flex items-center gap-3">
+          <RowStatusIcon
+            status={
+              settings.stt.provider === "local-whisper"
+                ? whisperStatus?.state === "ready"
+                  ? "ready"
+                  : whisperStatus
+                    ? "needs-attention"
+                    : "not-configured"
+                : settings.apiKeyStatus[settings.stt.provider]?.configured
+                  ? "ready"
+                  : "needs-attention"
+            }
+          />
+          <div className="min-w-0 flex-1">
+            <div className="font-caption1 font-medium text-ink-primary">Transcription</div>
+            <div className="truncate font-caption2 text-ink-secondary">
+              {settings.stt.provider === "local-whisper"
+                ? whisperStatus?.state === "ready"
+                  ? `Local Whisper ready (${whisperStatus.activeModelId.split("/").pop()})`
+                  : whisperStatus?.state === "corrupted"
+                    ? "Local Whisper needs repair"
+                    : whisperStatus?.runtimeAvailable === false
+                      ? "Local Whisper runtime unavailable"
+                      : whisperStatus
+                        ? "Local Whisper not installed"
+                        : "Local Whisper"
+                : `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} Cloud Whisper`}
+            </div>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2.5 font-caption1"
+            onClick={() => {
+              stopAllProbes();
+              onClose();
+              onOpenSettings("speech");
+            }}
+          >
+            {settings.stt.provider === "local-whisper" && whisperStatus && whisperStatus.state !== "ready"
+              ? "Install"
+              : "Configure"}
+          </Button>
+        </div>
+      </div>
+
       <div className="border-t border-line-subtle px-3.5 py-2">
         <Button
           variant="ghost"

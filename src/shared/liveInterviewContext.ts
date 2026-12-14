@@ -1385,3 +1385,27 @@ export function evaluateCloudSttExternalConsent(
       "External AI processing is off. Enable External AI processing in Career Memory / Settings or switch transcription to Local Whisper before sending audio to cloud STT.",
   };
 }
+
+/**
+ * Evaluates whether Cloud Text-to-Speech (`openai`) is permitted to transmit
+ * text off-device under external AI consent settings.
+ */
+export function evaluateCloudTtsExternalConsent(
+  settings: Pick<Settings, "tts">,
+  career: CareerProfileUnion | null,
+  req?: { userConfirmedExternalSend?: boolean },
+): ExternalConsentEvaluation {
+  const provider = settings.tts?.provider ?? "system";
+  if (provider === "system") {
+    return { action: "allow" };
+  }
+  if (!career || career.contextSettings.allowExternalAiProcessing || req?.userConfirmedExternalSend) {
+    return { action: "allow" };
+  }
+  return {
+    action: "block",
+    reason: "external-consent-disabled",
+    message:
+      "External AI processing is off. Enable External AI processing in Career Memory / Settings or switch Speech playback to Local System Speech.",
+  };
+}

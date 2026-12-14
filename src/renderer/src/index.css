@@ -270,6 +270,14 @@
 }
 
 /* Base typography & rendering */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
 html {
   overscroll-behavior: none;
 }
@@ -360,6 +368,18 @@ h3 {
   }
 }
 
+@keyframes eave-rec-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--error-border);
+  }
+  70% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
 @keyframes eave-caret-blink {
   0%,
   45% {
@@ -414,6 +434,10 @@ h3 {
   animation: eave-pulse-soft 1.6s ease-in-out infinite;
 }
 
+.animate-rec-ring {
+  animation: eave-rec-ring 1.8s var(--motion-ease) infinite;
+}
+
 .animate-caret {
   animation: eave-caret-blink 1s step-end infinite;
 }
@@ -434,6 +458,7 @@ h3 {
   .animate-entry,
   .animate-popover,
   .animate-pulse-soft,
+  .animate-rec-ring,
   .animate-disclose-in,
   .animate-disclose-out,
   .animate-fade-in {

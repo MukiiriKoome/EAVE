@@ -33,8 +33,16 @@ import {
   type ThemeMode,
 } from "@shared/types";
 import { shouldOverlaySpanAllWorkspaces } from "@shared/privacyStatus";
+import {
+  DEFAULT_TTS_SETTINGS,
+  OPENAI_TTS_MODELS,
+  OPENAI_TTS_VOICES,
+  type TtsProviderId,
+  type TtsStatus,
+} from "@shared/tts";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
+import { ttsController, useTtsPlayback } from "../lib/ttsController";
 import {
   formatProviderLabel,
   isAiReady,
@@ -44,6 +52,7 @@ import {
 import type { CareerSection } from "../career/CareerWorkspace";
 import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
+import { WhisperSetupCard } from "../components/WhisperSetupCard";
 import { HowEaveWorks } from "../components/HowEaveWorks";
 import {
   ArrowRight,
@@ -95,9 +104,10 @@ export type SettingsSection =
   // AI
   | "ai"
   | "modes"
-  // Input
+  // Input & Voice
   | "audio"
   | "speech"
+  | "tts"
   // Context
   | "profile"
   | "session-context"
@@ -130,10 +140,11 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "Input",
+    label: "Audio & Voice",
     items: [
-      { id: "audio", label: "Audio", icon: Volume2 },
+      { id: "audio", label: "Audio devices", icon: Volume2 },
       { id: "speech", label: "Speech recognition", icon: AudioLines },
+      { id: "tts", label: "Speech playback", icon: Volume2 },
     ],
   },
   {
@@ -166,6 +177,7 @@ const GROUP_LABELS: Record<string, string> = {
   AI: "AI",
   Input: "Input",
   Context: "Context",
+  "Audio & Voice": "Audio & Voice",
   Preferences: "Preferences",
   Help: "Help",
 };
@@ -219,6 +231,8 @@ export function SettingsPanel({
   const [career, setCareer] = useState<CareerProfileUnion | null>(null);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [privacyStatus, setPrivacyStatus] = useState<PrivacyRuntimeStatus | null>(null);
+  const [ttsStatus, setTtsStatus] = useState<TtsStatus | null>(null);
+  const ttsPlayback = useTtsPlayback();
 
   useEffect(() => {
     setSection(initialSection);
@@ -230,11 +244,17 @@ export function SettingsPanel({
     const offPrivacy = window.keet.app.onPrivacyStatusChanged?.(setPrivacyStatus);
     window.keet.career?.get().then(setCareer).catch(() => undefined);
     const offCareer = window.keet.career?.onChanged(setCareer);
+    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
     return () => {
       offPrivacy?.();
       offCareer?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (section !== "tts") return;
+    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
+  }, [section, settings?.tts?.provider, settings?.apiKeyStatus?.openai?.configured, career?.contextSettings?.allowExternalAiProcessing]);
 
   if (!settings) return <div className="p-6 text-sm text-ink-muted">Loading settings…</div>;
 
@@ -462,10 +482,49 @@ export function SettingsPanel({
   ].filter((v) => v.trim().length > 0).length;
 
   return (
-    <div className="flex h-full bg-bg-app">
-      {/* Left Settings Sidebar */}
-      <aside className="flex w-[196px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-2.5 sm:w-[220px] md:w-[240px] md:p-3">
-        <nav className="space-y-3" aria-label="Settings sections">
+    <div className="flex h-full min-h-0 flex-col bg-bg-app md:flex-row">
+      {/* Compact horizontal section strip (< md) */}
+      <nav
+        aria-label="Settings sections mobile"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line-subtle bg-bg-subtle px-3 py-2 md:hidden"
+      >
+        {NAV_GROUPS.flatMap((group) =>
+          group.items.map((item) => {
+            const active = section === item.id;
+            const needsDot = !readiness.ready && item.id === "ai";
+            const Icon = item.icon;
+            return (
+              <Button
+                key={`mobile-${item.id}`}
+                type="button"
+                variant="ghost"
+                size="xs"
+                className={`shrink-0 gap-1.5 ${active ? "bg-accent-tint text-accent-text font-medium" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setSection(item.id)}
+              >
+                <Icon
+                  size={13}
+                  strokeWidth={ICON_STROKE}
+                  className={active ? "text-accent-text" : "text-ink-muted"}
+                  aria-hidden="true"
+                />
+                <span>{item.label}</span>
+                {needsDot && (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-warning"
+                    aria-label="Needs configuration"
+                  />
+                )}
+              </Button>
+            );
+          }),
+        )}
+      </nav>
+
+      {/* Left Settings Sidebar (>= md) */}
+      <aside className="hidden min-h-0 w-[196px] shrink-0 flex-col border-r border-line-subtle bg-bg-subtle p-2.5 md:flex lg:w-[228px] lg:p-3">
+        <nav className="scroll-panel min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5" aria-label="Settings sections">
           {NAV_GROUPS.map((group, groupIndex) => (
             <div key={group.label} className="space-y-1">
               <div className="px-1 pb-0.5 font-caption1 font-medium text-ink-muted">
@@ -524,10 +583,10 @@ export function SettingsPanel({
       </aside>
 
       {/* Right Content Area */}
-      <div className="flex min-h-0 flex-1 flex-col bg-bg-app">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-bg-app">
         {onBannerAction && <BannerStack onAction={onBannerAction} />}
 
-        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10 md:py-7">
+        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-10 lg:py-7">
           <div
             key={section}
             className={`animate-entry mx-auto w-full ${
@@ -985,7 +1044,7 @@ export function SettingsPanel({
             {section === "speech" && (
               <SectionShell
                 title="Speech recognition"
-                description="Choose how Eave transcribes spoken audio. Local Whisper runs privately on your device."
+                description="Choose how Eave transcribes spoken audio in Conversation and Live Interview. Audio-to-text settings are separate from speech playback."
               >
                 <SettingGroup>
                   <div className="space-y-4 py-3.5">
@@ -994,27 +1053,46 @@ export function SettingsPanel({
                         value={settings.stt.provider}
                         onChange={(e) => void handleSttProviderChange(e.target.value as SttProviderId)}
                         options={[
-                          ["local-whisper", "Local Whisper (Private, no key required)"],
+                          ["local-whisper", "Local Whisper (On-device, private, no key)"],
                           ["groq", "Groq Cloud (Fast Whisper API)"],
                           ["openai", "OpenAI Cloud (Whisper / GPT-4o Transcribe)"],
                         ]}
                       />
                     </Field>
-                    <Field label="Model">
-                      <DebouncedInput
-                        value={settings.stt.model}
-                        onCommit={(v) => void savePatch({ stt: { model: v } })}
-                        list="stt-models"
-                      />
-                      <datalist id="stt-models">
-                        {(STT_MODEL_SUGGESTIONS[settings.stt.provider] ?? []).map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
-                    </Field>
+
+                    {settings.stt.provider === "local-whisper" ? (
+                      <WhisperSetupCard settings={settings} onSettingsUpdated={setSettings} />
+                    ) : (
+                      <>
+                        <Field label="Cloud speech model">
+                          <DebouncedInput
+                            value={settings.stt.model}
+                            onCommit={(v) => void savePatch({ stt: { model: v } })}
+                            list="stt-models"
+                          />
+                          <datalist id="stt-models">
+                            {(STT_MODEL_SUGGESTIONS[settings.stt.provider] ?? []).map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                        </Field>
+                        <Notice
+                          tone="info"
+                          compact
+                          title={`Cloud transcription (${settings.stt.provider === "groq" ? "Groq" : "OpenAI"})`}
+                          message="Recorded utterances are sent over HTTPS to your selected cloud provider for transcription."
+                        />
+                      </>
+                    )}
+
                     <Field
                       label="Language"
-                      hint='Use "auto" to detect automatically, or an ISO code like "en" or "sw".'
+                      hint={
+                        settings.stt.provider === "local-whisper" &&
+                        settings.stt.model.endsWith(".en")
+                          ? "English-only Whisper models always use English automatically."
+                          : 'Use "auto" to detect automatically, or an ISO code like "en" or "es".'
+                      }
                     >
                       <DebouncedInput
                         value={settings.stt.language}
@@ -1022,6 +1100,7 @@ export function SettingsPanel({
                         placeholder="auto"
                       />
                     </Field>
+
                     {settings.stt.provider !== "local-whisper" &&
                       !settings.apiKeyStatus[settings.stt.provider]?.configured && (
                         <Notice
@@ -1040,6 +1119,168 @@ export function SettingsPanel({
                 </SettingGroup>
               </SectionShell>
             )}
+
+            {section === "tts" && (() => {
+              const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings.tts ?? {}) };
+              const ttsTestId = "settings:tts-test";
+              const testingVoice =
+                ttsPlayback.activeId === ttsTestId &&
+                (ttsPlayback.status === "playing" || ttsPlayback.status === "loading");
+              const sampleText =
+                "Hello! Eave is ready to read your Conversation answers and Interview Prep examples aloud cleanly.";
+              return (
+                <SectionShell
+                  title="Speech playback"
+                  description="Choose how Eave reads generated AI answers aloud in Conversation, Interview Prep, and Practice sessions."
+                >
+                  <SettingGroup title="Read-aloud controls">
+                    <ToggleRow
+                      label="Enable read-aloud speaker controls"
+                      description="Show Play, Pause, Stop, and Replay buttons beside AI answers."
+                      checked={ttsCfg.enabled}
+                      onChange={(v) => {
+                        if (!v) ttsController.stop();
+                        void savePatch({ tts: { enabled: v } });
+                      }}
+                    />
+                    {ttsCfg.enabled && (
+                      <ToggleRow
+                        label="Automatically read Conversation answers aloud"
+                        description="Off by default. When enabled, Eave begins speaking completed Conversation responses automatically."
+                        checked={ttsCfg.autoRead}
+                        onChange={(v) => void savePatch({ tts: { autoRead: v } })}
+                      />
+                    )}
+                  </SettingGroup>
+
+                  <SettingGroup title="Voice engine">
+                    <div className="space-y-4 py-3.5">
+                      <Field label="Speech synthesis provider">
+                        <Select
+                          value={ttsCfg.provider}
+                          onChange={(e) => {
+                            ttsController.stop();
+                            const nextProvider = e.target.value as TtsProviderId;
+                            void savePatch({
+                              tts: {
+                                provider: nextProvider,
+                                voice: nextProvider === "openai" ? "alloy" : "",
+                              },
+                            });
+                          }}
+                          options={[
+                            ["system", "System speech (Local, offline, built-in OS voice)"],
+                            ["openai", "OpenAI Cloud TTS (Natural voice via API key)"],
+                          ]}
+                        />
+                      </Field>
+
+                      {ttsStatus && (
+                        <Notice
+                          tone={ttsStatus.ready ? "success" : "warning"}
+                          compact
+                          title={
+                            ttsCfg.provider === "system"
+                              ? ttsStatus.systemBackendLabel
+                              : "OpenAI Cloud Speech"
+                          }
+                          message={ttsStatus.detail}
+                        />
+                      )}
+
+                      {ttsCfg.provider === "system" ? (
+                        <Field
+                          label="System voice"
+                          hint="Optional OS voice selection. Leave Default for your system's primary voice."
+                        >
+                          <Select
+                            value={ttsCfg.voice}
+                            onChange={(e) => void savePatch({ tts: { voice: e.target.value } })}
+                            options={[
+                              ["", "System default voice"],
+                              ...(ttsStatus?.systemVoices ?? []).map((v): [string, string] => [
+                                v.id,
+                                v.label,
+                              ]),
+                            ]}
+                          />
+                        </Field>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <Field label="OpenAI voice">
+                              <Select
+                                value={ttsCfg.voice || "alloy"}
+                                onChange={(e) => void savePatch({ tts: { voice: e.target.value } })}
+                                options={OPENAI_TTS_VOICES.map((v): [string, string] => [
+                                  v.id,
+                                  v.label,
+                                ])}
+                              />
+                            </Field>
+                            <Field label="Cloud TTS model">
+                              <Select
+                                value={ttsCfg.model || "tts-1"}
+                                onChange={(e) => void savePatch({ tts: { model: e.target.value } })}
+                                options={OPENAI_TTS_MODELS.map((m): [string, string] => [m, m])}
+                              />
+                            </Field>
+                          </div>
+                          <Notice
+                            tone={ttsStatus?.ready ? "info" : "warning"}
+                            compact
+                            title="External audio synthesis disclosure"
+                            message="OpenAI Cloud TTS sends the text of responses you choose to read aloud to OpenAI (api.openai.com) using your saved API key."
+                            action={
+                              !settings.apiKeyStatus.openai?.configured ? (
+                                <Button variant="secondary" size="xs" onClick={() => setSection("ai")}>
+                                  Add OpenAI key
+                                </Button>
+                              ) : undefined
+                            }
+                          />
+                        </>
+                      )}
+
+                      <RangeField
+                        label="Speaking speed"
+                        valueText={`${(ttsCfg.rate || 1.0).toFixed(2)}×`}
+                        min={0.75}
+                        max={1.5}
+                        step={0.05}
+                        value={ttsCfg.rate || 1.0}
+                        onChange={(v) => void savePatch({ tts: { rate: v } })}
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="font-caption1 text-ink-secondary">
+                          Verify spoken output on your speakers or headphones.
+                        </span>
+                        <Button
+                          variant={testingVoice ? "secondary" : "primary"}
+                          size="sm"
+                          disabled={!ttsCfg.enabled}
+                          onClick={() => {
+                            if (testingVoice) {
+                              ttsController.stop();
+                            } else {
+                              void ttsController.play(ttsTestId, sampleText, settings);
+                            }
+                          }}
+                        >
+                          <Volume2 size={13} strokeWidth={ICON_STROKE} />
+                          <span>{testingVoice ? "Stop voice test" : "Test voice"}</span>
+                        </Button>
+                      </div>
+
+                      {ttsPlayback.activeId === ttsTestId && ttsPlayback.error && (
+                        <Notice tone="error" compact message={ttsPlayback.error} />
+                      )}
+                    </div>
+                  </SettingGroup>
+                </SectionShell>
+              );
+            })()}
 
             {section === "ai" && (
               <AiProvidersPanel
@@ -2260,16 +2501,24 @@ function ToggleRow({
   checked: boolean;
   onChange: (v: boolean) => void;
 }): JSX.Element {
+  const switchId = useId();
   const descId = useId();
   return (
     <div className="flex items-center justify-between gap-4 py-2">
-      <label className="flex-1 cursor-pointer">
+      <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
         <div className="font-body-strong text-ink-primary">{label}</div>
         {description && (
           <div id={descId} className="mt-0.5 font-caption1 leading-snug text-ink-secondary">{description}</div>
         )}
       </label>
-      <Switch checked={checked} onChange={onChange} label={label} describedBy={description ? descId : undefined} />
+      <Switch
+        id={switchId}
+        checked={checked}
+        onChange={onChange}
+        label={label}
+        hideLabel
+        describedBy={description ? descId : undefined}
+      />
     </div>
   );
 }

@@ -48,6 +48,14 @@ import {
 import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId, type RefinementScope } from "./careerWorkflows";
 import { validateLiveInterviewSnapshotPayload } from "./liveInterviewContext";
 import { isConversationPersona, isExperienceWorkspace } from "./workspace";
+import {
+  isSupportedWhisperModelId,
+  type WhisperTranscribeRequest,
+} from "./whisperModels";
+import type {
+  TtsCloudSynthesizeRequest,
+  TtsSpeakChunkRequest,
+} from "./tts";
 
 export const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -66,6 +74,7 @@ const ALLOWED_SETTINGS_TOP_KEYS = new Set([
   "behavior",
   "overlay",
   "capture",
+  "tts",
   "appearance",
   "onboarding",
   "workspace",
@@ -407,6 +416,28 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       const silenceMs = clampFinite(out.capture.silenceMs, 100, 10_000);
       if (silenceMs !== undefined) next.silenceMs = Math.round(silenceMs);
       out.capture = next;
+    }
+  }
+
+  if (out.tts !== undefined) {
+    if (!isPlainObject(out.tts)) {
+      delete out.tts;
+    } else {
+      const next: Record<string, unknown> = {};
+      const enabled = asBoolean(out.tts.enabled);
+      if (enabled !== undefined) next.enabled = enabled;
+      if (out.tts.provider === "system" || out.tts.provider === "openai") {
+        next.provider = out.tts.provider;
+      }
+      const voice = asBoundedString(out.tts.voice, 128);
+      if (voice !== undefined) next.voice = voice.trim();
+      const model = asBoundedString(out.tts.model, 128);
+      if (model !== undefined) next.model = model.trim();
+      const rate = clampFinite(out.tts.rate, 0.5, 2.0);
+      if (rate !== undefined) next.rate = Math.round(rate * 100) / 100;
+      const autoRead = asBoolean(out.tts.autoRead);
+      if (autoRead !== undefined) next.autoRead = autoRead;
+      out.tts = next;
     }
   }
 
@@ -1844,5 +1875,114 @@ export function validatePersistedConversationPayload(
     previousAnswers,
     lastQuestion,
     answer,
+  };
+}
+
+const MAX_LOCAL_WHISPER_AUDIO_BYTES = 10 * 1024 * 1024;
+const MAX_TTS_CHUNK_CHARS = 4096;
+
+export function validateWhisperModelId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  return isSupportedWhisperModelId(trimmed) ? trimmed : null;
+}
+
+export function validateLocalWhisperTranscribeRequest(
+  input: unknown,
+): (Omit<WhisperTranscribeRequest, "audio"> & { audio: Uint8Array }) | null {
+  if (!isPlainObject(input)) return null;
+  const model = validateWhisperModelId(input.model);
+  if (!model) return null;
+  if (typeof input.language !== "string" || input.language.length > 32) return null;
+
+  let bytes: Uint8Array | null = null;
+  if (input.audio instanceof Float32Array) {
+    bytes = new Uint8Array(
+      input.audio.buffer.slice(input.audio.byteOffset, input.audio.byteOffset + input.audio.byteLength),
+    );
+  } else if (input.audio instanceof Uint8Array) {
+    bytes = input.audio.slice();
+  } else if (input.audio instanceof ArrayBuffer) {
+    bytes = new Uint8Array(input.audio.slice(0));
+  } else if (ArrayBuffer.isView(input.audio)) {
+    const view = input.audio;
+    bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
+  }
+  if (
+    !bytes ||
+    bytes.byteLength < 4 ||
+    bytes.byteLength % 4 !== 0 ||
+    bytes.byteLength > MAX_LOCAL_WHISPER_AUDIO_BYTES
+  ) {
+    return null;
+  }
+
+  let requestId: string | undefined;
+  if (input.requestId !== undefined) {
+    const trimmed = asBoundedString(input.requestId, 128)?.trim();
+    if (!trimmed) return null;
+    requestId = trimmed;
+  }
+
+  let sessionGeneration: number | undefined;
+  if (input.sessionGeneration !== undefined) {
+    const validGen = validateSessionGeneration(input.sessionGeneration);
+    if (validGen === null) return null;
+    sessionGeneration = validGen;
+  }
+
+  return {
+    model,
+    language: input.language.trim() || "auto",
+    audio: bytes,
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
+  };
+}
+
+export function validateTtsSpeakChunkRequest(input: unknown): TtsSpeakChunkRequest | null {
+  if (!isPlainObject(input)) return null;
+  const requestId = asBoundedString(input.requestId, 128)?.trim();
+  const text = asBoundedString(input.text, MAX_TTS_CHUNK_CHARS)?.trim();
+  if (!requestId || !text) return null;
+  const rate =
+    typeof input.rate === "number" && Number.isFinite(input.rate)
+      ? Math.max(0.5, Math.min(2.0, input.rate))
+      : 1.0;
+  const voice =
+    input.voice === undefined
+      ? undefined
+      : (asBoundedString(input.voice, 128)?.trim() ?? "");
+  return {
+    requestId,
+    text,
+    rate,
+    ...(voice ? { voice } : {}),
+  };
+}
+
+export function validateTtsCloudSynthesizeRequest(
+  input: unknown,
+): TtsCloudSynthesizeRequest | null {
+  if (!isPlainObject(input)) return null;
+  const requestId = asBoundedString(input.requestId, 128)?.trim();
+  const text = asBoundedString(input.text, MAX_TTS_CHUNK_CHARS)?.trim();
+  const model = asBoundedString(input.model, 128)?.trim() || "tts-1";
+  const voice = asBoundedString(input.voice, 64)?.trim() || "alloy";
+  if (!requestId || !text) return null;
+  const rate =
+    typeof input.rate === "number" && Number.isFinite(input.rate)
+      ? Math.max(0.5, Math.min(2.0, input.rate))
+      : 1.0;
+  return {
+    requestId,
+    text,
+    model,
+    voice,
+    rate,
+    ...(typeof input.userConfirmedExternalSend === "boolean"
+      ? { userConfirmedExternalSend: input.userConfirmedExternalSend }
+      : {}),
   };
 }

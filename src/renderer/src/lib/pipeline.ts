@@ -514,7 +514,7 @@ export class Pipeline {
 
     if (isLocalWhisper) {
       this.cb.onStatus("Preparing local speech model…");
-      this.warmupFn(s.stt.model || "Xenova/whisper-base")
+      this.warmupFn(s.stt.model || "Xenova/whisper-tiny.en")
         .then(() => {
           if (
             this.isGenerationActive(myGeneration) &&

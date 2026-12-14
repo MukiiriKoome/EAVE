@@ -13,6 +13,8 @@ import {
 } from "../lib/interviewSessionController";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
+import { ttsController } from "../lib/ttsController";
+import { SpeakControls } from "../components/SpeakControls";
 import { Button, Dialog, Notice } from "../components/ui";
 import {
   Check,
@@ -353,6 +355,16 @@ export function InterviewEvaluatorPane({
 }): JSX.Element {
   const [expandedEvalId, setExpandedEvalId] = useState<string | null>(null);
 
+  useEffect(() => {
+    ttsController.stop();
+  }, [session.id, session.currentQuestionId, inspectedQuestionId]);
+
+  useEffect(() => {
+    return () => {
+      ttsController.stop();
+    };
+  }, []);
+
   if (session.status === "completed" && session.finalReport) {
     return (
       <div className="scroll-panel min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-4">
@@ -506,28 +518,42 @@ export function InterviewEvaluatorPane({
             {inspectedEval && (
               <>
                 <div className="space-y-1 border-t border-line-subtle pt-2.5">
-                  <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                    <SpeakControls
+                      id={`interview:inspect-feedback:${inspectedEval.id}`}
+                      text={inspectedEval.feedback}
+                      compact
+                    />
+                  </div>
                   <p className="font-body text-ink-secondary leading-relaxed">
                     {inspectedEval.feedback}
                   </p>
                 </div>
                 <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-caption2 font-semibold text-ink-primary">
                       10/10 Example Answer (AI suggestion)
                     </span>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        void copyTextToClipboard(inspectedEval.exampleAnswer).then((ok) => {
-                          if (ok) feedback.success("Example answer copied", "clipboard:example");
-                        });
-                      }}
-                    >
-                      <Copy size={12} strokeWidth={ICON_STROKE} />
-                      <span>Copy</span>
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <SpeakControls
+                        id={`interview:inspect-example:${inspectedEval.id}`}
+                        text={inspectedEval.exampleAnswer}
+                        compact
+                      />
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          void copyTextToClipboard(inspectedEval.exampleAnswer).then((ok) => {
+                            if (ok) feedback.success("Example answer copied", "clipboard:example");
+                          });
+                        }}
+                      >
+                        <Copy size={12} strokeWidth={ICON_STROKE} />
+                        <span>Copy</span>
+                      </Button>
+                    </div>
                   </div>
                   <p className="font-body text-ink-primary leading-relaxed">
                     {inspectedEval.exampleAnswer}
@@ -555,12 +581,20 @@ export function InterviewEvaluatorPane({
                       </span>
                       <span className="text-ink-muted">· {currentQ.questionType}</span>
                     </div>
-                    {busy && (
-                      <span className="inline-flex items-center gap-1.5 font-caption2 text-accent-text">
-                        <Loader2 size={12} className="animate-spin" />
-                        <span>Evaluating…</span>
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <SpeakControls
+                        id={`interview:q:${currentQ.id}`}
+                        text={currentQ.promptText}
+                        compact
+                        label="Read question"
+                      />
+                      {busy && (
+                        <span className="inline-flex items-center gap-1.5 font-caption2 text-accent-text">
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>Evaluating…</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <p className="font-title3 text-ink-primary leading-snug">{currentQ.promptText}</p>
                   <p className="font-caption2 text-ink-muted">
@@ -612,7 +646,14 @@ export function InterviewEvaluatorPane({
                 )}
 
                 <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
-                  <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                    <SpeakControls
+                      id={`interview:feedback:${latestEval.id}`}
+                      text={latestEval.feedback}
+                      compact
+                    />
+                  </div>
                   <p className="font-body text-ink-secondary leading-relaxed">{latestEval.feedback}</p>
                   {latestEval.optionalWordingSuggestion && (
                     <p className="font-caption1 text-ink-muted">
@@ -622,22 +663,29 @@ export function InterviewEvaluatorPane({
                 </div>
 
                 <div className="border-t border-line-subtle pt-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-caption2 font-semibold text-ink-primary">
                       10/10 Example Answer (AI suggestion)
                     </span>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        void copyTextToClipboard(latestEval.exampleAnswer).then((ok) => {
-                          if (ok) feedback.success("Example answer copied", "clipboard:example");
-                        });
-                      }}
-                    >
-                      <Copy size={12} strokeWidth={ICON_STROKE} />
-                      <span>Copy</span>
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <SpeakControls
+                        id={`interview:example:${latestEval.id}`}
+                        text={latestEval.exampleAnswer}
+                        compact
+                      />
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          void copyTextToClipboard(latestEval.exampleAnswer).then((ok) => {
+                            if (ok) feedback.success("Example answer copied", "clipboard:example");
+                          });
+                        }}
+                      >
+                        <Copy size={12} strokeWidth={ICON_STROKE} />
+                        <span>Copy</span>
+                      </Button>
+                    </div>
                   </div>
                   <p className="font-body text-ink-primary leading-relaxed">
                     {latestEval.exampleAnswer}
@@ -689,6 +737,13 @@ export function InterviewEvaluatorPane({
                       <p>
                         <strong className="text-ink-primary">10/10 Example:</strong> {ev.exampleAnswer}
                       </p>
+                      <div className="pt-1">
+                        <SpeakControls
+                          id={`interview:earlier:${ev.id}`}
+                          text={`${ev.feedback}\n\n${ev.exampleAnswer}`}
+                          compact
+                        />
+                      </div>
                     </div>
                   )}
                 </div>

@@ -1505,12 +1505,12 @@ export function CareerWorkspace({
   );
 
   return (
-    <div className="flex h-full flex-col bg-[var(--color-bg-app)]">
+    <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg-app)]">
       {/* Consolidated 4-tab Career Navigation */}
       <div
-        className="flex items-center justify-between gap-4 border-b border-[var(--color-border-subtle)] px-[20px] py-2.5"
+        className="flex items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] px-3 py-2.5 sm:gap-4 sm:px-5"
       >
-        <div className="flex gap-[22px] overflow-x-auto" role="tablist" aria-label="Career workspace sections">
+        <div className="flex gap-1.5 overflow-x-auto sm:gap-3" role="tablist" aria-label="Career workspace sections">
           {CAREER_TABS.map((tab) => (
             <Button
               key={tab.id}
@@ -1558,10 +1558,10 @@ export function CareerWorkspace({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 min-h-0 px-[20px] py-[20px] md:px-[32px] md:py-[24px]">
+      <div className="flex-1 min-h-0 min-w-0 px-3 py-4 sm:px-5 sm:py-5 md:px-7 md:py-6">
         {/* Tab 1: CV Studio */}
         {section === "cv" && (
-          <section className="view flex flex-col h-full min-h-0" id="v-cv" role="tabpanel" aria-labelledby="career-tab-cv">
+          <section className="view flex flex-col h-full min-h-0 overflow-y-auto lg:overflow-hidden" id="v-cv" role="tabpanel" aria-labelledby="career-tab-cv">
             {/* CV Studio Toolbar */}
             <div className="flex items-center justify-between gap-3 flex-wrap mb-4 shrink-0">
               <div className="min-w-0">
@@ -2021,11 +2021,11 @@ export function CareerWorkspace({
             )}
 
             {/* Studio Grid: Sticky Versions & Originals Sidebar + Unified Document Workspace */}
-            <div className="grid grid-cols-1 md:grid-cols-[256px_minmax(0,1fr)] gap-6 flex-1 min-h-0">
+            <div className="grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-5 flex-1 min-h-0">
               {/* Left Sidebar (supports hover temporary preview + keyboard ArrowUp/ArrowDown + click/Enter selection) */}
               <aside
                 data-studio-sidebar="true"
-                className="flex flex-col gap-4 md:max-h-full md:overflow-y-auto pr-1"
+                className="flex flex-col gap-4 lg:max-h-full lg:overflow-y-auto pr-1"
                 onMouseLeave={clearHoverPreview}
                 onBlur={(e) => {
                   if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {

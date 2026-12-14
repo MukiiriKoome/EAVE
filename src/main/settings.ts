@@ -14,6 +14,7 @@ import { IPC } from "@shared/ipc";
 import { safeDeepMerge } from "@shared/ipcValidation";
 import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
 import { DEFAULT_WORKSPACE_SETTINGS, migrateWorkspaceSettings } from "@shared/workspace";
+import { DEFAULT_TTS_SETTINGS } from "@shared/tts";
 import {
   createEmptyProfile,
   migrateProfileSettings,
@@ -88,6 +89,7 @@ export const DEFAULT_SETTINGS: Settings = {
     vadThreshold: 0.015,
     silenceMs: 900,
   },
+  tts: { ...DEFAULT_TTS_SETTINGS },
   appearance: {
     theme: "dark",
   },

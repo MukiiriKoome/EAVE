@@ -1,9 +1,12 @@
+import { useEffect } from "react";
 import { diffTextLines, type CareerProfile } from "@shared/career";
 import { CAREER_WORKFLOW_CATALOG, type CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import type { RendererSettings } from "@shared/types";
 import { isAiReady, formatProviderLabel } from "../lib/readiness";
+import { ttsController } from "../lib/ttsController";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
+import { SpeakControls } from "../components/SpeakControls";
 import { AlertTriangle, Check, ICON_STROKE, ShieldCheck, X, Zap } from "../components/icons";
 import { Button, Notice, Spinner } from "../components/ui";
 
@@ -141,6 +144,19 @@ export function WorkflowOutputCard({
   const readiness = isAiReady(settings);
   const providerLabel = formatProviderLabel(settings);
 
+  const activeResultRequestId = result?.ok ? result.requestId : null;
+  useEffect(() => {
+    if (!activeResultRequestId) {
+      ttsController.stop();
+    }
+  }, [activeResultRequestId]);
+
+  useEffect(() => {
+    return () => {
+      ttsController.stop();
+    };
+  }, []);
+
   if (!readiness.ready && !running && !result && !pendingConsent) {
     return (
       <Notice
@@ -210,9 +226,16 @@ export function WorkflowOutputCard({
                 AI Suggestion · Requires review
               </span>
             </div>
-            <span className="font-caption2 text-ink-muted">
-              {result.provider} · {result.model} · ~{result.estimatedInputTokens.toLocaleString()} est. in tokens
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <SpeakControls
+                id={`workflow:${result.requestId}`}
+                text={result.output.markdown}
+                compact
+              />
+              <span className="font-caption2 text-ink-muted">
+                {result.provider} · {result.model} · ~{result.estimatedInputTokens.toLocaleString()} est. in tokens
+              </span>
+            </div>
           </div>
 
           {result.output.caveats.map((c, idx) => (
