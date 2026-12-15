@@ -100,6 +100,7 @@ function makeRendererSettings(settings: Settings): RendererSettings {
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };

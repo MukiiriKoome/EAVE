@@ -510,6 +510,7 @@ test("Career privacy boundaries: overlay strips career & profile data and IPC va
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     endpoints: { ollamaBaseUrl: "http://localhost:11434", openaiCompatibleBaseUrl: "" },

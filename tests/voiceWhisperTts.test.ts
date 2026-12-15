@@ -5,6 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalWhisperManager } from "../src/main/stt/localWhisperManager";
+import {
+  executeCloudSttRequest,
+  resolveCloudSttModel,
+  resolveFireworksSttUrl,
+} from "../src/main/stt/coordinator";
 import { MainTtsService } from "../src/main/tts";
 import { TtsController } from "../src/renderer/src/lib/ttsController";
 import { VoiceDictationController } from "../src/renderer/src/lib/voiceDictation";
@@ -20,14 +25,24 @@ import {
 import {
   sanitizeSettingsPatch,
   validateLocalWhisperTranscribeRequest,
+  validateSttRequest,
   validateTtsCloudSynthesizeRequest,
   validateTtsSpeakChunkRequest,
   validateWhisperModelId,
 } from "../src/shared/ipcValidation";
-import { evaluateCloudTtsExternalConsent } from "../src/shared/liveInterviewContext";
+import {
+  evaluateCloudSttExternalConsent,
+  evaluateCloudTtsExternalConsent,
+} from "../src/shared/liveInterviewContext";
 import { createDefaultMasterProfile } from "../src/shared/career";
 import { createEmptyProfile } from "../src/shared/profile";
-import { LLM_DEFAULT_MODELS, type RendererSettings, type Settings } from "../src/shared/types";
+import {
+  LLM_DEFAULT_MODELS,
+  STT_DEFAULT_MODELS,
+  type ApiKeyProvider,
+  type RendererSettings,
+  type Settings,
+} from "../src/shared/types";
 
 function makeSettings(overrides: Partial<Settings> = {}): Settings {
   return {
@@ -94,6 +109,7 @@ function makeRendererSettings(overrides: Partial<RendererSettings> = {}): Render
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     keyStorageEncrypted: true,
@@ -585,5 +601,190 @@ test("MainTtsService & External Consent: enforces OpenAI TTS external consent an
       rate: 1.0,
     })?.voice,
     "alloy",
+  );
+});
+
+test("Cloud STT: routes Groq, Deepgram, Fireworks, Gemini, and OpenAI cleanly with secret redaction, abort, and consent checks", async () => {
+  const wav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]).buffer;
+  const keys: Partial<Record<ApiKeyProvider, string>> = {
+    groq: "gsk_test_secret_1234567890",
+    deepgram: "dg_test_secret_1234567890",
+    fireworks: "fw_test_secret_1234567890",
+    gemini: "AIzaSyTestSecretKey1234567890",
+    openai: "sk-proj-test_secret_1234567890",
+  };
+  const deps = {
+    getApiKey: (k: ApiKeyProvider) => keys[k] || "",
+    getAllSecrets: () => Object.values(keys).filter((v): v is string => Boolean(v)),
+  };
+
+  // Cross-provider model resolution safety
+  assert.equal(resolveCloudSttModel("groq", "nova-3", STT_DEFAULT_MODELS.groq), "whisper-large-v3-turbo");
+  assert.equal(resolveCloudSttModel("deepgram", "Xenova/whisper-tiny.en", STT_DEFAULT_MODELS.deepgram), "nova-3");
+  assert.equal(resolveFireworksSttUrl("whisper-v3-turbo"), "https://audio-turbo.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions");
+  assert.equal(resolveFireworksSttUrl("whisper-v3"), "https://audio-prod.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions");
+
+  // 1. Groq (OpenAI multipart + Bearer)
+  const calls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+  const groqRes = await executeCloudSttRequest(
+    { provider: "groq", model: "whisper-large-v3-turbo", language: "en", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(JSON.stringify({ text: " Groq hello world " }), { status: 200 });
+    },
+  );
+  assert.equal(groqRes.text, "Groq hello world");
+  assert.equal(calls[0]?.url, "https://api.groq.com/openai/v1/audio/transcriptions");
+  assert.equal(calls[0]?.headers.Authorization, `Bearer ${keys.groq}`);
+  assert.ok(calls[0]?.body instanceof FormData);
+
+  // 2. Deepgram (raw audio/wav + Token header + query params)
+  const dgRes = await executeCloudSttRequest(
+    { provider: "deepgram", model: "nova-3", language: "auto", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(
+        JSON.stringify({
+          results: { channels: [{ alternatives: [{ transcript: "Deepgram Nova three." }] }] },
+        }),
+        { status: 200 },
+      );
+    },
+  );
+  assert.equal(dgRes.text, "Deepgram Nova three.");
+  assert.match(calls[1]?.url || "", /^https:\/\/api\.deepgram\.com\/v1\/listen\?/);
+  assert.match(calls[1]?.url || "", /model=nova-3/);
+  assert.match(calls[1]?.url || "", /detect_language=true/);
+  assert.equal(calls[1]?.headers.Authorization, `Token ${keys.deepgram}`);
+  assert.equal(calls[1]?.headers["Content-Type"], "audio/wav");
+
+  // Deepgram explicit language param
+  const dgLangRes = await executeCloudSttRequest(
+    { provider: "deepgram", model: "nova-3", language: "en", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(
+        JSON.stringify({ results: { channels: [{ alternatives: [{ transcript: "English check" }] }] } }),
+        { status: 200 },
+      );
+    },
+  );
+  assert.equal(dgLangRes.text, "English check");
+  assert.match(calls[2]?.url || "", /language=en/);
+
+  // 3. Fireworks (turbo vs prod routing)
+  const fwTurbo = await executeCloudSttRequest(
+    { provider: "fireworks", model: "whisper-v3-turbo", language: "auto", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(JSON.stringify({ text: "Fireworks turbo" }), { status: 200 });
+    },
+  );
+  assert.equal(fwTurbo.text, "Fireworks turbo");
+  assert.equal(calls[3]?.url, "https://audio-turbo.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions");
+
+  const fwProd = await executeCloudSttRequest(
+    { provider: "fireworks", model: "whisper-v3", language: "auto", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(JSON.stringify({ text: "Fireworks v3" }), { status: 200 });
+    },
+  );
+  assert.equal(fwProd.text, "Fireworks v3");
+  assert.equal(calls[4]?.url, "https://audio-prod.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions");
+
+  // 4. Google Gemini (x-goog-api-key header, never key in URL, inline_data base64)
+  const gemRes = await executeCloudSttRequest(
+    { provider: "gemini", model: "gemini-2.5-flash-lite", language: "en", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "Gemini speech transcript." }] } }],
+        }),
+        { status: 200 },
+      );
+    },
+  );
+  assert.equal(gemRes.text, "Gemini speech transcript.");
+  assert.equal(
+    calls[5]?.url,
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent",
+  );
+  assert.ok(!calls[5]?.url.includes(keys.gemini!));
+  assert.equal(calls[5]?.headers["x-goog-api-key"], keys.gemini);
+  const gemPayload = JSON.parse(String(calls[5]?.body));
+  assert.equal(gemPayload.contents[0].parts[1].inline_data.mime_type, "audio/wav");
+
+  // 5. OpenAI default model & endpoint
+  const oaRes = await executeCloudSttRequest(
+    { provider: "openai", model: "gpt-4o-mini-transcribe", language: "auto", wav },
+    deps,
+    undefined,
+    async (input, init) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body });
+      return new Response(JSON.stringify({ text: "OpenAI mini transcribe" }), { status: 200 });
+    },
+  );
+  assert.equal(oaRes.text, "OpenAI mini transcribe");
+  assert.equal(calls[6]?.url, "https://api.openai.com/v1/audio/transcriptions");
+
+  // Error path: missing key & secret redaction on 401
+  const missingKeyRes = await executeCloudSttRequest(
+    { provider: "deepgram", model: "nova-3", language: "auto", wav },
+    { getApiKey: () => "", getAllSecrets: () => [] },
+  );
+  assert.match(missingKeyRes.error || "", /Deepgram/i);
+
+  const authFail = await executeCloudSttRequest(
+    { provider: "deepgram", model: "nova-3", language: "auto", wav },
+    deps,
+    undefined,
+    async () =>
+      new Response(JSON.stringify({ err_msg: `Invalid key ${keys.deepgram}` }), { status: 401 }),
+  );
+  assert.ok(authFail.error);
+  assert.ok(!authFail.error.includes(keys.deepgram!));
+  assert.match(authFail.error, /Deepgram/i);
+
+  // Cancellation via AbortSignal
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  const aborted = await executeCloudSttRequest(
+    { provider: "groq", model: "whisper-large-v3-turbo", language: "auto", wav },
+    deps,
+    abortCtrl.signal,
+  );
+  assert.equal(aborted.cancelled, true);
+
+  // Validation & consent enforcement across all 5 cloud providers
+  for (const p of ["groq", "deepgram", "fireworks", "gemini", "openai"] as const) {
+    assert.notEqual(
+      validateSttRequest({ provider: p, model: STT_DEFAULT_MODELS[p], language: "auto", wav }),
+      null,
+    );
+    const patchedStt = sanitizeSettingsPatch({ stt: { provider: p, model: STT_DEFAULT_MODELS[p] } });
+    assert.equal(patchedStt.stt?.provider, p);
+  }
+  const restrictedCareer = createDefaultMasterProfile();
+  restrictedCareer.contextSettings.allowExternalAiProcessing = false;
+  assert.equal(
+    evaluateCloudSttExternalConsent(
+      makeSettings({ stt: { provider: "deepgram", model: "nova-3", language: "auto" } }),
+      restrictedCareer,
+    ).action,
+    "block",
   );
 });

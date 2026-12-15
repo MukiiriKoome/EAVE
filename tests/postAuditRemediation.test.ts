@@ -100,6 +100,7 @@ function makeRendererTestSettings(overrides?: Partial<RendererSettings>): Render
       gemini: { configured: false },
       groq: { configured: false },
       fireworks: { configured: false },
+      deepgram: { configured: false },
       "openai-compatible": { configured: false },
     },
     ...overrides,

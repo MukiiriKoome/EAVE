@@ -14,6 +14,8 @@ import "./postAuditRemediation.test";
 import "./cvManagementAndGuidedSetup.test";
 import "./workspaceSwitchingAndLifecycle.test";
 import "./voiceWhisperTts.test";
+import "./cvMarkdownLinks.test";
+import "./conversationThreads.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";
@@ -416,6 +418,7 @@ test("isAiReady accurately reports provider configuration status", () => {
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -514,6 +517,7 @@ test("formatProviderLabel formats provider and model cleanly for UI metadata", (
       gemini: { configured: true, hint: "••••1234" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -770,6 +774,21 @@ test("feedbackService deduplicates toasts, expires timers cleanly, and manages p
     false,
     "short toast should expire automatically",
   );
+
+  // Hover-to-pause freezes expiration until resumed.
+  const hoveredId = feedback.toast("Hovered banner", {
+    tone: "info",
+    durationMs: 45,
+    dedupeKey: "t:hover",
+  });
+  feedback.pauseToast(hoveredId);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(
+    useFeedbackStore.getState().toasts.some((t) => t.id === hoveredId),
+    true,
+    "paused toast should stay visible while hovered",
+  );
+  feedback.dismissToast(hoveredId);
 
   // Manual dismissal removes toast immediately.
   feedback.dismissToast(id1);
@@ -1117,6 +1136,7 @@ test("Stage 2 Pipeline suppresses stale answers and tears down races on stop()",
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     endpoints: s.endpoints,
@@ -1293,6 +1313,7 @@ test("Stage 3 Groq and Fireworks provider integration: readiness, models, valida
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -1882,6 +1903,7 @@ test("Phase 1 continuity: Pipeline distinguishes manual/live turns, includes ass
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2009,6 +2031,7 @@ test("Phase 1 refinement: Shorter & Regenerate preserve original question, preve
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2140,6 +2163,7 @@ test("Phase 1 mic speech vs other speaker: mic speech is recorded as user/live a
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2888,6 +2912,7 @@ function makeRendererSettings(persona: PersonaId = "interview"): RendererSetting
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     endpoints: s.endpoints,
@@ -5980,6 +6005,7 @@ test("Dashboard readiness: distinguishes unconfigured, unverified, checking, fai
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
@@ -6128,6 +6154,7 @@ test("Dashboard session & cancellation: Stop generating preserves audio & allows
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
@@ -6477,6 +6504,7 @@ test("Career T3 integration: tailored versions, Interview Prep snapshots, source
       gemini: { configured: false, hint: "" },
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
+      deepgram: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
