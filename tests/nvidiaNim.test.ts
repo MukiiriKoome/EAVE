@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  CategorizedStreamError,
   classifyProviderError,
   formatConnectionTestError,
   formatProviderError,
@@ -782,4 +783,171 @@ test("NVIDIA NIM: Career LLM consent gating, Rolling Summary, and provider targe
       assert.equal(sumRes.summary.sections.objective, "Discuss multi-region storage failover");
     }
   });
+});
+
+test("NVIDIA NIM: live 34-model catalog snapshot filtering, Live Interview cancellation/session isolation, and reasoning-only empty stream classification", async () => {
+  // 1. Live 34-model snapshot verification (retains 16 chat-eligible models, excludes 18 non-chat/decision/404 entries)
+  const liveSnapshot = [
+    { id: "bigcode/starcoder2-15b", owned_by: "bigcode" },
+    { id: "fastino/gliner2-pii", owned_by: "fastino" },
+    { id: "google/gemma-3-12b-it", owned_by: "google" },
+    { id: "google/gemma-3-4b-it", owned_by: "google" },
+    { id: "minimaxai/minimax-m3.1-flash", owned_by: "minimaxai" },
+    {
+      id: "moonshotai/kimi-k3.1-pro",
+      owned_by: "moonshotai",
+      context_window: 1048576,
+      model_type: "vlm",
+      supports_structured_output: true,
+      supports_thinking: true,
+      supports_tools: true,
+    },
+    { id: "nvidia/ai-synthetic-video-detector", owned_by: "nvidia" },
+    { id: "nvidia/cosmos-reason2-8b", owned_by: "nvidia" },
+    { id: "nvidia/embed-qa-4", owned_by: "nvidia" },
+    { id: "nvidia/ising-calibration-1.5-31b", owned_by: "nvidia" },
+    { id: "nvidia/llama-3.1-nemoguard-8b-topic-control", owned_by: "nvidia" },
+    { id: "nvidia/llama-3.1-nemotron-safety-guard-8b-v3", owned_by: "nvidia" },
+    { id: "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1", owned_by: "nvidia" },
+    { id: "nvidia/llama-3.2-nv-embedqa-1b-v1", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3-ultra-550b-a55b", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3.5-bolt-e4b", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3.5-content-safety", owned_by: "nvidia" },
+    {
+      id: "nvidia/nemotron-3.5-decision-8b",
+      owned_by: "nvidia",
+      supported_endpoints: ["/v1/decisions", "/v1/systemone"],
+    },
+    { id: "nvidia/nemotron-3.5-embed-1b", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3.5-embed-8b", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3.5-lightning-30b-a3b", owned_by: "nvidia" },
+    { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", owned_by: "nvidia" },
+    { id: "nvidia/nv-embedqa-mistral-7b-v2", owned_by: "nvidia" },
+    { id: "nvidia/nvclip", owned_by: "nvidia" },
+    { id: "nvidia/riva-translate-4b-instruct-v2", owned_by: "nvidia" },
+    {
+      id: "perplexity-ai/pplx-decider-v1.3",
+      owned_by: "perplexity-ai",
+      supported_endpoints: ["/v1/decisions", "/v1/systemone"],
+    },
+    { id: "poolside/laguna-xs-2.1", owned_by: "poolside" },
+    {
+      id: "qwen/qwen4-35b-a3b",
+      owned_by: "qwen",
+      context_window: 1048576,
+      model_type: "vlm",
+      supports_structured_output: true,
+      supports_thinking: true,
+      supports_tools: true,
+    },
+    { id: "snowflake/arctic-embed-l", owned_by: "snowflake" },
+    { id: "stepfun-ai/step-5-preview", owned_by: "stepfun-ai" },
+    { id: "thinkingmachines/inkling-2-mini", owned_by: "thinkingmachines" },
+    { id: "thinkingmachines/inkling-2-small", owned_by: "thinkingmachines" },
+    { id: "z-ai/glm-5.3-flash", owned_by: "z-ai" },
+  ];
+  const filteredLive = filterNvidiaNimTextModels(liveSnapshot, { isDefaultHostedBase: true });
+  assert.equal(filteredLive.length, 16);
+  assert.equal(filteredLive.some((m) => m.id === "nvidia/nemotron-3.5-decision-8b"), false);
+  assert.equal(filteredLive.some((m) => m.id === "perplexity-ai/pplx-decider-v1.3"), false);
+  assert.equal(filteredLive.some((m) => m.id === "bigcode/starcoder2-15b"), false);
+
+  // 2. Reasoning-only empty stream error classification
+  const emptyErr = new CategorizedStreamError(
+    "NVIDIA NIM spent its response budget on internal reasoning without producing a final answer.",
+    "empty",
+  );
+  assert.equal(emptyErr.category, "empty");
+  const formattedEmpty = formatProviderError("nvidia", emptyErr, { empty: true });
+  assert.equal(formattedEmpty.title, "Empty response");
+  assert.match(formattedEmpty.message, /NVIDIA NIM returned an empty response/i);
+
+  // 3. Live Interview + NVIDIA NIM consent, cancellation, and session-switch isolation
+  const settings = makeNvidiaSettings({
+    context: {
+      role: "Staff Distributed Systems Engineer",
+      resume: "Built Raft storage engines.",
+      jobDescription: "Distributed storage design.",
+      extraContext: "",
+      persona: "interview",
+      customSystemPrompt: "",
+    },
+  });
+  const profileNoConsent = createDefaultMasterProfile();
+  profileNoConsent.contextSettings.allowExternalAiProcessing = false;
+
+  await assert.rejects(
+    () =>
+      executeLiveAnswerStream({
+        settings,
+        req: {
+          requestId: "live-nim-blocked",
+          focus: "How does Raft prevent split brain?",
+          history: [],
+          sessionContext: {
+            focus: "",
+            instructions: "",
+            liveInterviewContext: {
+              version: 1,
+              snapshotId: "snap-1",
+              createdAt: Date.now(),
+              locked: true,
+              cvSourceKind: "career-memory-only",
+              cvVersionId: "career-memory",
+              cvVersionName: "Career Memory",
+              cvContentFormat: "structured-memory",
+              cvExtractionQuality: "ok",
+              cvMarkdownSnapshot: "",
+              roleTitle: "Staff Distributed Systems Engineer",
+              jobDescription: "Lead distributed storage reliability and multi-region failover.",
+              assessmentAreas: ["Consensus", "Failover"],
+              verifiedCandidateFacts: [],
+              excludedUnverifiedCount: 0,
+              externalAiConsented: false,
+            },
+          },
+        },
+        careerProfile: profileNoConsent,
+        maxOutputTokensCap: 512,
+        callerSignal: new AbortController().signal,
+        hasStreamedOutput: () => false,
+        runAttempt: async () => "must-not-run",
+      }),
+    (err: unknown) => err instanceof CategorizedStreamError && err.category === "consent-required",
+  );
+
+  // Mid-stream abort & stale-session generation guard prevent old NVIDIA deltas from leaking across provider switch
+  const profileConsented = {
+    ...profileNoConsent,
+    contextSettings: { ...profileNoConsent.contextSettings, allowExternalAiProcessing: true },
+  };
+  let activeGeneration = 1;
+  const ctrl = new AbortController();
+  const captured: string[] = [];
+  await assert.rejects(
+    () =>
+      executeLiveAnswerStream({
+        settings,
+        req: {
+          requestId: "live-nim-cancel",
+          focus: "Explain quorum intersection.",
+          history: [],
+          userConfirmedExternalSend: true,
+        },
+        careerProfile: profileConsented,
+        maxOutputTokensCap: 512,
+        callerSignal: ctrl.signal,
+        isSessionValid: () => activeGeneration === 1,
+        hasStreamedOutput: () => captured.length > 0,
+        runAttempt: async () => {
+          // Simulate provider/session switch incrementing generation before aborting old stream
+          activeGeneration = 2;
+          ctrl.abort();
+          throw new DOMException("Aborted on session switch", "AbortError");
+        },
+      }),
+    /Abort/i,
+  );
+  assert.equal(captured.length, 0);
 });

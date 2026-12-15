@@ -368,6 +368,7 @@ async function executeTimedStream(opts: {
 
   let timedOut = false;
   let receivedAny = false;
+  let sawActivity = false;
   let firstByteMs: number | null = null;
   let firstTokenMs: number | null = null;
   let inputTokens: number | null = null;
@@ -396,6 +397,7 @@ async function executeTimedStream(opts: {
       }
     },
     onActivity: () => {
+      sawActivity = true;
       if (firstByteMs === null) {
         firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
       }
@@ -483,6 +485,13 @@ async function executeTimedStream(opts: {
 
     await Promise.race([streamPromise, abortPromise]);
 
+    if (sawActivity && !receivedAny && !callerSignal.aborted) {
+      throw new CategorizedStreamError(
+        `${PROVIDER_CATALOG[provider].name} spent its response budget on internal reasoning without producing a final answer. Try again or pick a faster non-reasoning model in Settings.`,
+        "empty",
+      );
+    }
+
     const totalDurationMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
     const generationDurationMs =
       firstTokenMs !== null ? Math.max(1, totalDurationMs - firstTokenMs) : null;
@@ -568,6 +577,28 @@ async function executeTimedStream(opts: {
         settings,
       );
       throw new Error(err.message);
+    }
+
+    if (err instanceof CategorizedStreamError) {
+      const outcome: ExecutedStreamOutcome = {
+        status,
+        connectionSetupMs: null,
+        timeToFirstByteMs: firstByteMs,
+        timeToFirstTokenMs: firstTokenMs,
+        generationDurationMs,
+        totalDurationMs,
+        inputTokens,
+        outputTokens,
+        tokensPerSecond: null,
+        errorCategory: err.category,
+        errorMessage: err.message,
+      };
+      markProviderRequestEnd(
+        provider,
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        settings,
+      );
+      throw err;
     }
 
     const detail = redactSecrets(err instanceof Error ? err.message : String(err), knownSecrets);

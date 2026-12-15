@@ -1134,7 +1134,7 @@ export function SettingsPanel({
               return (
                 <SectionShell
                   title="Speech recognition"
-                  description="Choose how Eave transcribes spoken audio in Conversation and Live Interview. Pick a fast online provider for sub-second speed, or Local Whisper for offline CPU privacy."
+                  description="Choose how Eave transcribes spoken audio in Conversation, Interview Prep, and Live Interview. Pick a fast online provider for sub-second speed, or Local Whisper for offline CPU privacy."
                 >
                   <SettingGroup>
                     <div className="space-y-4 py-3.5">
@@ -1152,6 +1152,15 @@ export function SettingsPanel({
                           ]}
                         />
                       </Field>
+
+                      {settings.llm.provider === "nvidia" && (
+                        <Notice
+                          tone="info"
+                          compact
+                          title="Speech is configured separately from NVIDIA NIM chat"
+                          message="NVIDIA NIM's hosted chat API (integrate.api.nvidia.com/v1) handles text chat only. NVIDIA Parakeet/Nemotron ASR requires Riva gRPC or a self-hosted GPU container, so Eave uses Local Whisper or your chosen online speech provider independently."
+                        />
+                      )}
 
                       {sttProvider === "local-whisper" ? (
                         <>
@@ -1328,6 +1337,15 @@ export function SettingsPanel({
                               : "OpenAI Cloud Speech"
                           }
                           message={ttsStatus.detail}
+                        />
+                      )}
+
+                      {settings.llm.provider === "nvidia" && (
+                        <Notice
+                          tone="info"
+                          compact
+                          title="Text-to-speech runs independently of NVIDIA NIM"
+                          message="NVIDIA Magpie TTS requires a self-hosted GPU NIM container or Riva gRPC function. Use built-in local System speech (offline) or OpenAI Cloud TTS here."
                         />
                       )}
 

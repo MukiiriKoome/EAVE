@@ -7,6 +7,7 @@ import {
 } from "../../../shared/types";
 import { useStore } from "../store";
 import { transcribeUtterance } from "./stt";
+import { ttsController } from "./ttsController";
 import { VoiceDictationController } from "./voiceDictation";
 
 export type DictationPhase = "idle" | "requesting" | "recording" | "transcribing";
@@ -170,6 +171,7 @@ export function useVoiceDictation(opts: {
       return;
     }
 
+    ttsController.stop();
     setError(null);
     resetMeterState();
 
