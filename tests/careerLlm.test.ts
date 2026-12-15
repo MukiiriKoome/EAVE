@@ -22,11 +22,13 @@ function makeProviderSettings(provider: LlmProviderId): Settings {
       gemini: "AIzaTestKey1234567890abcdef",
       groq: "gsk_testkey1234567890abcdef",
       fireworks: "fw_testkey1234567890abcdef",
+      nvidia: "nvapi-testkey1234567890abcdef",
       "openai-compatible": "sk-custom1234567890abcdef",
     },
     endpoints: {
       ollamaBaseUrl: "http://localhost:11434",
       openaiCompatibleBaseUrl: "https://example.invalid/v1",
+      nvidiaBaseUrl: "https://integrate.api.nvidia.com/v1",
     },
     context: {
       role: "",

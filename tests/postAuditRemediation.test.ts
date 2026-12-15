@@ -101,6 +101,7 @@ function makeRendererTestSettings(overrides?: Partial<RendererSettings>): Render
       groq: { configured: false },
       fireworks: { configured: false },
       deepgram: { configured: false },
+      nvidia: { configured: false },
       "openai-compatible": { configured: false },
     },
     ...overrides,

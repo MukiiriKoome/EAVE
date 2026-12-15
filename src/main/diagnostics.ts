@@ -39,6 +39,7 @@ function emptyActiveMap(): Record<LlmProviderId, number> {
   return {
     groq: 0,
     fireworks: 0,
+    nvidia: 0,
     gemini: 0,
     anthropic: 0,
     openai: 0,

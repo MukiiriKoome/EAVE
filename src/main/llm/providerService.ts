@@ -13,11 +13,13 @@ import {
 import {
   filterFireworksTextModels,
   filterGroqTextModels,
+  filterNvidiaNimTextModels,
   filterOpenAiTextModels,
   formatModelDisplayName,
   getFallbackModels,
   isLlmProviderConfigured,
   LLM_PROVIDER_ORDER,
+  NVIDIA_NIM_DEFAULT_BASE_URL,
   PROVIDER_CATALOG,
   resolveConnectionTestTarget,
   validateProviderBaseUrl,
@@ -76,6 +78,17 @@ export function resolveOpenAiCompatibleTarget(
     return {
       apiKey: resolveProviderKey(settings, "fireworks", model),
       baseURL: PROVIDER_CATALOG.fireworks.apiBaseUrl,
+    };
+  }
+  if (provider === "nvidia") {
+    const rawUrl = (settings.endpoints.nvidiaBaseUrl || NVIDIA_NIM_DEFAULT_BASE_URL).trim();
+    const urlCheck = validateProviderBaseUrl(rawUrl);
+    if (!urlCheck.ok) {
+      throw new ProviderConfigError("nvidia", model, "missingEndpoint", urlCheck.error);
+    }
+    return {
+      apiKey: resolveProviderKey(settings, "nvidia", model),
+      baseURL: urlCheck.normalized,
     };
   }
   if (provider === "ollama" || provider === "openai-compatible") {
@@ -231,7 +244,9 @@ function buildDiscoveryFingerprint(settings: Settings, provider: LlmProviderId):
       ? settings.endpoints.ollamaBaseUrl
       : provider === "openai-compatible"
         ? settings.endpoints.openaiCompatibleBaseUrl
-        : "";
+        : provider === "nvidia"
+          ? (settings.endpoints.nvidiaBaseUrl || NVIDIA_NIM_DEFAULT_BASE_URL)
+          : "";
   return `${provider}|${keySig}|${endpointSig}`;
 }
 
@@ -296,7 +311,8 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
     opts.sink?.onTestStart?.(provider, model, settings);
 
     let timedOut = false;
-    const timeoutMs = opts.timeoutMs ?? TEST_CONNECTION_TIMEOUT_MS;
+    const timeoutMs =
+      opts.timeoutMs ?? (provider === "nvidia" ? 18_000 : TEST_CONNECTION_TIMEOUT_MS);
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -499,6 +515,30 @@ export function createProviderTestCoordinator(): ProviderTestCoordinator {
           }
           details = filterFireworksTextModels(await compatResp.json());
         }
+      } else if (provider === "nvidia") {
+        const apiKey = (settings.apiKeys.nvidia || "").trim();
+        if (!apiKey) {
+          const res = makeFallbackDiscovery(provider, { status: "fallback" });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const rawBase = (settings.endpoints.nvidiaBaseUrl || NVIDIA_NIM_DEFAULT_BASE_URL).trim();
+        const urlCheck = validateProviderBaseUrl(rawBase);
+        if (!urlCheck.ok) {
+          const res = makeFallbackDiscovery(provider, { status: "error", error: urlCheck.error });
+          opts.sink?.onModelDiscovery?.(provider, res, settings);
+          return res;
+        }
+        const resp = await fetchWithTimeout(`${urlCheck.normalized}/models`, {
+          Authorization: `Bearer ${apiKey}`,
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${await resp.text()}`);
+        }
+        const json = (await resp.json()) as { data?: unknown[] };
+        details = filterNvidiaNimTextModels(Array.isArray(json.data) ? json.data : [], {
+          isDefaultHostedBase: urlCheck.normalized === NVIDIA_NIM_DEFAULT_BASE_URL,
+        });
       } else if (provider === "openai") {
         const apiKey = (settings.apiKeys.openai || "").trim();
         if (!apiKey) {

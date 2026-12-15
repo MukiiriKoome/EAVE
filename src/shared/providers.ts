@@ -55,7 +55,7 @@ export interface ProviderMetadata {
   apiBaseUrl?: string;
   requiresApiKey: boolean;
   apiKeyProvider?: ApiKeyProvider;
-  endpointField?: "ollamaBaseUrl" | "openaiCompatibleBaseUrl";
+  endpointField?: "ollamaBaseUrl" | "openaiCompatibleBaseUrl" | "nvidiaBaseUrl";
   supportsStreaming: boolean;
   supportsModelDiscovery: boolean;
   /** True when streaming endpoints report token counts with stream_options / native metadata. */
@@ -70,10 +70,13 @@ const DEFAULT_OPENAI_OVERHEAD: ProviderMessageOverheadSpec = {
   replyPrimingTokens: 3,
 };
 
+export const NVIDIA_NIM_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1";
+
 export const LLM_PROVIDER_ORDER: LlmProviderId[] = [
   "gemini",
   "groq",
   "fireworks",
+  "nvidia",
   "anthropic",
   "openai",
   "ollama",
@@ -128,6 +131,38 @@ export const PROVIDER_CATALOG: Record<LlmProviderId, ProviderMetadata> = {
     supportsModelDiscovery: true,
     supportsStreamUsage: true,
     defaultModel: LLM_DEFAULT_MODELS.fireworks,
+    capabilities: {
+      protocolFamily: "openai-compatible",
+      messageFormat: "openai-chat",
+      systemInstructionMode: "system-message",
+      requiresStrictAlternation: false,
+      supportsSystemInstructions: true,
+      supportsStreaming: true,
+      supportsCancellation: true,
+      supportsModelDiscovery: true,
+      supportsStreamUsage: true,
+      outputLimitParam: "max_tokens",
+      defaultFallbackContextWindow: 8_192,
+      messageOverhead: DEFAULT_OPENAI_OVERHEAD,
+    },
+  },
+  nvidia: {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    shortName: "NVIDIA NIM",
+    description:
+      "NVIDIA-hosted open-weight chat, reasoning, and multimodal models via build.nvidia.com (OpenAI-compatible; free developer tier subject to rate limits).",
+    websiteUrl: "https://build.nvidia.com/",
+    apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
+    apiKeyUrlLabel: "NVIDIA Build",
+    apiBaseUrl: NVIDIA_NIM_DEFAULT_BASE_URL,
+    requiresApiKey: true,
+    apiKeyProvider: "nvidia",
+    endpointField: "nvidiaBaseUrl",
+    supportsStreaming: true,
+    supportsModelDiscovery: true,
+    supportsStreamUsage: true,
+    defaultModel: LLM_DEFAULT_MODELS.nvidia,
     capabilities: {
       protocolFamily: "openai-compatible",
       messageFormat: "openai-chat",
@@ -357,6 +392,15 @@ export function formatModelDisplayName(provider: LlmProviderId, modelId: string)
     const short = clean.replace(/^accounts\/[^/]+\/models\//, "");
     return short || clean;
   }
+  if (provider === "nvidia") {
+    const slash = clean.indexOf("/");
+    if (slash > 0 && slash < clean.length - 1) {
+      const owner = clean.slice(0, slash);
+      const model = clean.slice(slash + 1);
+      return `${model} (${owner})`;
+    }
+    return clean;
+  }
   if (provider === "gemini") {
     return clean.replace(/^models\//, "");
   }
@@ -388,6 +432,7 @@ function isKnownLlmProviderId(v: unknown): v is LlmProviderId {
   return (
     v === "groq" ||
     v === "fireworks" ||
+    v === "nvidia" ||
     v === "gemini" ||
     v === "anthropic" ||
     v === "openai" ||
@@ -439,7 +484,7 @@ export function resolveConnectionTestTarget(
 export function isLlmProviderConfigured(
   provider: LlmProviderId,
   opts: {
-    endpoints: { ollamaBaseUrl: string; openaiCompatibleBaseUrl: string };
+    endpoints: { ollamaBaseUrl: string; openaiCompatibleBaseUrl: string; nvidiaBaseUrl?: string };
     apiKeyStatus?: Record<ApiKeyProvider, ApiKeyStatus>;
     apiKeys?: Record<string, string>;
     model?: string;
@@ -451,9 +496,15 @@ export function isLlmProviderConfigured(
     return false;
   };
 
+  if (provider === "nvidia") {
+    const effectiveUrl = opts.endpoints.nvidiaBaseUrl?.trim() || NVIDIA_NIM_DEFAULT_BASE_URL;
+    return validateProviderBaseUrl(effectiveUrl).ok && hasKey("nvidia");
+  }
+
   const meta = PROVIDER_CATALOG[provider];
   if (meta.endpointField) {
-    return opts.endpoints[meta.endpointField].trim().length > 0;
+    const raw = opts.endpoints[meta.endpointField] ?? "";
+    return raw.trim().length > 0 && validateProviderBaseUrl(raw).ok;
   }
   return meta.apiKeyProvider ? hasKey(meta.apiKeyProvider) : false;
 }
@@ -563,6 +614,93 @@ export function filterFireworksTextModels(rawPayload: unknown): ModelInfo[] {
   return out;
 }
 
+/**
+ * Hosted NVIDIA NIM model IDs known to return 404 or Deprecated on the default
+ * hosted gateway (`integrate.api.nvidia.com/v1`), informed by Free Claude Code's
+ * catalog exclusions. Custom self-hosted NIM endpoints bypass this list.
+ */
+export const NVIDIA_NIM_HOSTED_MODEL_EXCLUSIONS = new Set<string>([
+  "nvidia/nemotron-3-super-120b-a12b",
+  "01-ai/yi-large",
+  "adept/fuyu-8b",
+  "ai21labs/jamba-1.5-large-instruct",
+  "aisingapore/sea-lion-7b-instruct",
+  "bigcode/starcoder2-15b",
+]);
+
+const NVIDIA_NON_CHAT_RE =
+  /(embed|rerank|nvclip|video-detector|gliner|nemoguard|safety-guard|content-safety|whisper|parakeet|magpie|fastpitch|tts|asr|audio|diffusion|flux|sdxl|stable-diffusion|imagen|cosmos-predict|cosmos-transfer|calibration|riva-translate)/i;
+
+/**
+ * Filters NVIDIA NIM `/v1/models` responses to chat-completion text/VLM models,
+ * preserving exact model IDs and extracting API-reported context window and
+ * capability flags only when explicitly returned by the API.
+ */
+export function filterNvidiaNimTextModels(
+  rawModels: unknown[],
+  opts: { isDefaultHostedBase?: boolean } = {},
+): ModelInfo[] {
+  const seen = new Set<string>();
+  const out: ModelInfo[] = [];
+  const applyHostedExclusions = opts.isDefaultHostedBase !== false;
+
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    if (!id || seen.has(id)) continue;
+
+    if (Array.isArray(obj.supported_endpoints) && obj.supported_endpoints.length > 0) {
+      const endpoints = obj.supported_endpoints.filter(
+        (ep): ep is string => typeof ep === "string",
+      );
+      if (endpoints.length > 0 && !endpoints.some((ep) => ep.includes("/chat/completions"))) {
+        continue;
+      }
+    }
+
+    if (NVIDIA_NON_CHAT_RE.test(id)) continue;
+    if (applyHostedExclusions && NVIDIA_NIM_HOSTED_MODEL_EXCLUSIONS.has(id)) continue;
+
+    seen.add(id);
+
+    const contextWindow =
+      typeof obj.context_window === "number" &&
+      Number.isFinite(obj.context_window) &&
+      obj.context_window > 0
+        ? obj.context_window
+        : null;
+    const maxOutputTokens =
+      typeof obj.max_output_tokens === "number" &&
+      Number.isFinite(obj.max_output_tokens) &&
+      obj.max_output_tokens > 0
+        ? obj.max_output_tokens
+        : null;
+    const ownedBy = typeof obj.owned_by === "string" ? obj.owned_by : undefined;
+
+    out.push({
+      id,
+      displayName: formatModelDisplayName("nvidia", id),
+      supportsStreaming: true,
+      contextWindow,
+      ...(maxOutputTokens !== null ? { maxOutputTokens } : {}),
+      ...(ownedBy ? { ownedBy } : {}),
+      ...(typeof obj.supports_thinking === "boolean"
+        ? { supportsReasoning: obj.supports_thinking }
+        : {}),
+      ...(typeof obj.supports_tools === "boolean"
+        ? { supportsTools: obj.supports_tools }
+        : {}),
+      ...(typeof obj.supports_structured_output === "boolean"
+        ? { supportsStructuredOutput: obj.supports_structured_output }
+        : {}),
+      ...(obj.model_type === "vlm" ? { supportsVision: true } : {}),
+    });
+  }
+
+  return out;
+}
+
 const OPENAI_CHAT_INCLUDE_RE = /^(gpt-|o[134](-|$)|chatgpt-)/i;
 const OPENAI_NON_CHAT_EXCLUDE_RE = /(audio|realtime|tts|whisper|image|embedding|moderation|search|transcribe|diarize)/i;
 
@@ -634,9 +772,15 @@ export function validateProviderBaseUrl(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, error: "Only http:// and https:// URLs are supported for AI endpoints." };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "Endpoint URLs cannot include embedded usernames or passwords." };
+  }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     !host ||
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host === "0:0:0:0:0:0:0:0" ||
     METADATA_BLOCKED_HOSTS.has(host) ||
     host.startsWith("169.254.") ||
     host.startsWith("::ffff:169.254.") ||
@@ -654,12 +798,12 @@ export function validateProviderBaseUrl(
 
 /**
  * Determines whether sending requests to the active provider leaves the local machine.
- * Remote Ollama endpoints are treated as external destinations, whereas loopback
- * Ollama and loopback OpenAI-compatible servers stay local.
+ * Remote Ollama, custom endpoints, and hosted NVIDIA NIM endpoints are treated as external
+ * destinations, whereas loopback Ollama, loopback custom, and loopback self-hosted NIM servers stay local.
  */
 export function isExternalProviderDestination(
   provider: LlmProviderId,
-  endpoints?: { ollamaBaseUrl?: string; openaiCompatibleBaseUrl?: string },
+  endpoints?: { ollamaBaseUrl?: string; openaiCompatibleBaseUrl?: string; nvidiaBaseUrl?: string },
 ): boolean {
   if (provider === "ollama") {
     const raw = endpoints?.ollamaBaseUrl?.trim() ?? "";
@@ -670,6 +814,11 @@ export function isExternalProviderDestination(
   if (provider === "openai-compatible") {
     const raw = endpoints?.openaiCompatibleBaseUrl?.trim() ?? "";
     if (!raw) return true;
+    const checked = validateProviderBaseUrl(raw);
+    return checked.ok ? !checked.isLocal : true;
+  }
+  if (provider === "nvidia") {
+    const raw = endpoints?.nvidiaBaseUrl?.trim() || NVIDIA_NIM_DEFAULT_BASE_URL;
     const checked = validateProviderBaseUrl(raw);
     return checked.ok ? !checked.isLocal : true;
   }

@@ -14,6 +14,7 @@ import { IPC } from "@shared/ipc";
 import { safeDeepMerge } from "@shared/ipcValidation";
 import { migratePrivacySettings, PRIVACY_SCHEMA_VERSION } from "@shared/privacyStatus";
 import { DEFAULT_WORKSPACE_SETTINGS, migrateWorkspaceSettings } from "@shared/workspace";
+import { NVIDIA_NIM_DEFAULT_BASE_URL } from "@shared/providers";
 import { DEFAULT_TTS_SETTINGS } from "@shared/tts";
 import {
   createEmptyProfile,
@@ -32,6 +33,7 @@ const API_KEY_PROVIDERS: ApiKeyProvider[] = [
   "gemini",
   "groq",
   "fireworks",
+  "nvidia",
   "deepgram",
   "openai-compatible",
 ];
@@ -56,6 +58,7 @@ export const DEFAULT_SETTINGS: Settings = {
   endpoints: {
     ollamaBaseUrl: "http://localhost:11434",
     openaiCompatibleBaseUrl: "",
+    nvidiaBaseUrl: NVIDIA_NIM_DEFAULT_BASE_URL,
   },
   context: {
     role: "",

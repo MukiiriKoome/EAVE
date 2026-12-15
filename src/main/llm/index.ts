@@ -47,6 +47,7 @@ import {
 } from "../diagnostics";
 import { ContextBudgetError } from "./budget";
 import { executeLiveAnswerStream } from "./liveStreamCore";
+import { SlidingWindowRateLimiter, withNvidiaTransientRetry } from "./nvidiaReliability";
 import { formatProviderRequestPayload } from "./prompt";
 import { generateRollingSummaryWithTransport } from "./summarizer";
 import {
@@ -59,8 +60,15 @@ import {
 
 const MAX_TOKENS = 1024;
 const STREAM_IDLE_TIMEOUT_MS = 35_000;
+const NVIDIA_STREAM_IDLE_TIMEOUT_MS = 45_000;
 const STREAM_TOTAL_TIMEOUT_MS = 120_000;
 const BENCHMARK_TIMEOUT_MS = 25_000;
+
+const nvidiaLimiter = new SlidingWindowRateLimiter({
+  rateLimit: 40,
+  windowMs: 60_000,
+  maxConcurrency: 4,
+});
 
 const testCoordinator = createProviderTestCoordinator();
 
@@ -140,6 +148,7 @@ function createOpenAiCompatibleClient(settings: Settings, provider: LlmProviderI
 
 interface AdapterCallbacks {
   onFirstByte: () => void;
+  onActivity?: () => void;
   onDelta: (t: string) => void;
   onUsage: (usage: { inputTokens?: number | null; outputTokens?: number | null }) => void;
 }
@@ -256,13 +265,29 @@ async function streamOpenAiCompatible(
 
   for await (const chunk of stream) {
     if (signal.aborted) break;
+    const chunkErr = (chunk as { error?: unknown }).error;
+    if (chunkErr) {
+      const msg =
+        typeof chunkErr === "string"
+          ? chunkErr
+          : typeof (chunkErr as { message?: unknown }).message === "string"
+            ? String((chunkErr as { message?: unknown }).message)
+            : JSON.stringify(chunkErr);
+      throw new Error(msg);
+    }
     if (chunk.usage) {
       cb.onUsage({
         inputTokens: chunk.usage.prompt_tokens ?? null,
         outputTokens: chunk.usage.completion_tokens ?? null,
       });
     }
-    const delta = chunk.choices[0]?.delta?.content;
+    const deltaObj = chunk.choices[0]?.delta as
+      | { content?: string | null; reasoning_content?: string | null }
+      | undefined;
+    if (deltaObj?.reasoning_content) {
+      cb.onActivity?.();
+    }
+    const delta = deltaObj?.content;
     if (delta) cb.onDelta(delta);
   }
 }
@@ -370,6 +395,13 @@ async function executeTimedStream(opts: {
         firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
       }
     },
+    onActivity: () => {
+      if (firstByteMs === null) {
+        firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
+      }
+      clearTimeout(idleTimer);
+      idleTimer = resetIdleTimer();
+    },
     onDelta: (delta) => {
       if (firstByteMs === null) {
         firstByteMs = Math.max(1, Math.round(performance.now() - dispatchPerf));
@@ -397,12 +429,25 @@ async function executeTimedStream(opts: {
   let onCombinedAbort: (() => void) | null = null;
   try {
     const protocolFamily = getProviderCapabilities(provider).protocolFamily;
-    const streamPromise =
-      protocolFamily === "anthropic"
-        ? streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal)
-        : protocolFamily === "gemini"
-          ? streamGemini(settings, model, conversation, maxTokens, cb, combined.signal)
-          : streamOpenAiCompatible(
+    const runOpenAiCompatible = async (): Promise<void> => {
+      if (provider !== "nvidia") {
+        return streamOpenAiCompatible(
+          settings,
+          provider,
+          model,
+          conversation,
+          maxTokens,
+          cb,
+          combined.signal,
+        );
+      }
+      return withNvidiaTransientRetry({
+        signal: combined.signal,
+        hasStreamedOutput: () => receivedAny,
+        run: async () => {
+          const release = await nvidiaLimiter.acquire(combined.signal);
+          try {
+            return await streamOpenAiCompatible(
               settings,
               provider,
               model,
@@ -411,6 +456,18 @@ async function executeTimedStream(opts: {
               cb,
               combined.signal,
             );
+          } finally {
+            release();
+          }
+        },
+      });
+    };
+    const streamPromise =
+      protocolFamily === "anthropic"
+        ? streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal)
+        : protocolFamily === "gemini"
+          ? streamGemini(settings, model, conversation, maxTokens, cb, combined.signal)
+          : runOpenAiCompatible();
     streamPromise.catch(() => undefined);
 
     const abortPromise = new Promise<never>((_, reject) => {
@@ -668,7 +725,8 @@ export async function streamAnswer(
             estimatedSummaryTokens: budget.estimatedSummaryTokens,
             summaryReducedOrOmitted: budget.summaryReducedOrOmitted,
           },
-          idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+          idleTimeoutMs:
+            provider === "nvidia" ? NVIDIA_STREAM_IDLE_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS,
           totalTimeoutMs: STREAM_TOTAL_TIMEOUT_MS,
           onDelta: (delta) => {
             streamedAnyDelta = true;

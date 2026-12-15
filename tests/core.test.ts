@@ -16,6 +16,7 @@ import "./workspaceSwitchingAndLifecycle.test";
 import "./voiceWhisperTts.test";
 import "./cvMarkdownLinks.test";
 import "./conversationThreads.test";
+import "./nvidiaNim.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";
@@ -419,6 +420,7 @@ test("isAiReady accurately reports provider configuration status", () => {
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -518,6 +520,7 @@ test("formatProviderLabel formats provider and model cleanly for UI metadata", (
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -1137,6 +1140,7 @@ test("Stage 2 Pipeline suppresses stale answers and tears down races on stop()",
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     endpoints: s.endpoints,
@@ -1314,6 +1318,7 @@ test("Stage 3 Groq and Fireworks provider integration: readiness, models, valida
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -1582,6 +1587,7 @@ test("Stage 4 explicit provider routing tests isolate all 7 providers and never 
       providerModels: {
         groq: "llama-3.3-70b-versatile",
         fireworks: "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        nvidia: "nvidia/nemotron-3.5-lightning-30b-a3b",
         anthropic: "claude-sonnet-4-5-20250929",
         openai: "gpt-4o-mini",
         ollama: "llama3.1",
@@ -1592,6 +1598,7 @@ test("Stage 4 explicit provider routing tests isolate all 7 providers and never 
       gemini: "AIzaSyTestGeminiKey1234567890",
       groq: "gsk_TestGroqKey12345678901234",
       fireworks: "fw_TestFireworksKey1234567890",
+      nvidia: "nvapi-TestNvidiaKey123456789012",
       anthropic: "sk-ant-TestAnthropicKey123456",
       openai: "sk-TestOpenAiKey123456789012",
       "openai-compatible": "custom-secret-token-987654",
@@ -1599,6 +1606,7 @@ test("Stage 4 explicit provider routing tests isolate all 7 providers and never 
     endpoints: {
       ollamaBaseUrl: "http://127.0.0.1:11434",
       openaiCompatibleBaseUrl: "https://custom-llm.example.test/v1",
+      nvidiaBaseUrl: "https://integrate.api.nvidia.com/v1",
     },
   };
 
@@ -1676,6 +1684,7 @@ test("Stage 4 explicit provider routing tests isolate all 7 providers and never 
   for (const [prov, expectedBase, expectedKey] of [
     ["anthropic", undefined, settings.apiKeys.anthropic],
     ["openai", "https://api.openai.com/v1", settings.apiKeys.openai],
+    ["nvidia", "https://integrate.api.nvidia.com/v1", settings.apiKeys.nvidia],
     ["ollama", "http://127.0.0.1:11434/v1", "ollama"],
     ["openai-compatible", "https://custom-llm.example.test/v1", settings.apiKeys["openai-compatible"]],
   ] as [LlmProviderId, string | undefined, string][]) {
@@ -1904,6 +1913,7 @@ test("Phase 1 continuity: Pipeline distinguishes manual/live turns, includes ass
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2032,6 +2042,7 @@ test("Phase 1 refinement: Shorter & Regenerate preserve original question, preve
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2164,6 +2175,7 @@ test("Phase 1 mic speech vs other speaker: mic speech is recorded as user/live a
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
   };
@@ -2913,6 +2925,7 @@ function makeRendererSettings(persona: PersonaId = "interview"): RendererSetting
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     endpoints: s.endpoints,
@@ -6006,6 +6019,7 @@ test("Dashboard readiness: distinguishes unconfigured, unverified, checking, fai
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
@@ -6155,6 +6169,7 @@ test("Dashboard session & cancellation: Stop generating preserves audio & allows
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },
@@ -6505,6 +6520,7 @@ test("Career T3 integration: tailored versions, Interview Prep snapshots, source
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     context: { role: "", resume: "", jobDescription: "", extraContext: "", persona: "interview" as const, customSystemPrompt: "" },

@@ -133,7 +133,9 @@ export function SecureKeyField({
                 aria-describedby={fieldError ? errId : undefined}
                 className="pr-10"
                 value={draft}
-                placeholder="Paste API key…"
+                placeholder={
+                  provider === "nvidia" ? "nvapi-…" : "Paste API key…"
+                }
                 onChange={(e) => {
                   const next = e.target.value;
                   setDraft(next);

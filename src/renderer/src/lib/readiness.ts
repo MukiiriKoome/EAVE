@@ -62,9 +62,11 @@ export function isAiReady(settings: RendererSettings): { ready: boolean; reason:
         ? "Groq"
         : p === "fireworks"
           ? "Fireworks"
-          : p === "anthropic"
-            ? "Anthropic"
-            : "OpenAI";
+          : p === "nvidia"
+            ? "NVIDIA NIM"
+            : p === "anthropic"
+              ? "Anthropic"
+              : "OpenAI";
 
   return {
     ready: true,
@@ -87,6 +89,9 @@ export function formatProviderLabel(settings: RendererSettings): string {
   }
   if (provider === "fireworks") {
     return model ? `Fireworks · ${formatModelDisplayName("fireworks", model)}` : "Fireworks AI";
+  }
+  if (provider === "nvidia") {
+    return model ? `NVIDIA NIM · ${formatModelDisplayName("nvidia", model)}` : "NVIDIA NIM";
   }
   if (provider === "anthropic") {
     return model ? `Claude · ${model}` : "Anthropic";

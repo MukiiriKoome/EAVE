@@ -1,5 +1,9 @@
 import type { OverlaySyncPayload } from "./ipc";
-import { isLoopbackHostname, validateProviderBaseUrl } from "./providers";
+import {
+  isLoopbackHostname,
+  NVIDIA_NIM_DEFAULT_BASE_URL,
+  validateProviderBaseUrl,
+} from "./providers";
 import {
   buildMessagesFromLegacySnapshot,
   deriveConversationTitle,
@@ -265,6 +269,16 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
           if (checked.ok) next.openaiCompatibleBaseUrl = checked.normalized;
         }
       }
+      const nvidia = asBoundedString(out.endpoints.nvidiaBaseUrl, 1024);
+      if (nvidia !== undefined) {
+        const trimmed = nvidia.trim();
+        if (trimmed === "") {
+          next.nvidiaBaseUrl = NVIDIA_NIM_DEFAULT_BASE_URL;
+        } else {
+          const checked = validateProviderBaseUrl(trimmed);
+          if (checked.ok) next.nvidiaBaseUrl = checked.normalized;
+        }
+      }
       out.endpoints = next;
     }
   }
@@ -509,6 +523,7 @@ export function isValidLlmProvider(value: unknown): value is LlmProviderId {
   return (
     value === "groq" ||
     value === "fireworks" ||
+    value === "nvidia" ||
     value === "anthropic" ||
     value === "openai" ||
     value === "gemini" ||
@@ -522,7 +537,7 @@ export function validateBooleanArg(value: unknown): boolean | null {
 
 export function validateBenchmarkRequest(input: unknown): BenchmarkRequest | null {
   if (!isPlainObject(input)) return null;
-  if (!Array.isArray(input.providers) || input.providers.length === 0 || input.providers.length > 7) {
+  if (!Array.isArray(input.providers) || input.providers.length === 0 || input.providers.length > 8) {
     return null;
   }
   const providers: LlmProviderId[] = [];

@@ -24,6 +24,7 @@ export type ApiKeyProvider =
   | "gemini"
   | "groq"
   | "fireworks"
+  | "nvidia"
   | "deepgram"
   | "openai-compatible";
 
@@ -36,6 +37,7 @@ export interface ApiKeyStatus {
 export type LlmProviderId =
   | "groq" // Groq ultra-fast inference (OpenAI-compatible)
   | "fireworks" // Fireworks AI serverless inference (OpenAI-compatible)
+  | "nvidia" // NVIDIA NIM build.nvidia.com (OpenAI-compatible)
   | "anthropic" // Claude (default)
   | "openai" // GPT
   | "gemini" // Google Gemini (@google/genai)
@@ -287,6 +289,7 @@ export interface Settings {
   endpoints: {
     ollamaBaseUrl: string;
     openaiCompatibleBaseUrl: string;
+    nvidiaBaseUrl?: string;
   };
   context: ContextSettings;
   profile?: UserProfile;
@@ -366,6 +369,11 @@ export interface ModelInfo {
   /** Only populated when explicitly documented/reported by provider API; null otherwise. */
   maxOutputTokens?: number | null;
   ownedBy?: string;
+  /** Optional API-reported capability flags (never guessed when omitted by provider). */
+  supportsReasoning?: boolean | null;
+  supportsTools?: boolean | null;
+  supportsStructuredOutput?: boolean | null;
+  supportsVision?: boolean | null;
 }
 
 export interface ModelDiscoveryResult {
@@ -525,6 +533,7 @@ export interface DiagnosticsSnapshot {
 export const LLM_DEFAULT_MODELS: Record<LlmProviderId, string> = {
   groq: "llama-3.3-70b-versatile",
   fireworks: "accounts/fireworks/models/llama-v3p3-70b-instruct",
+  nvidia: "nvidia/nemotron-3.5-lightning-30b-a3b",
   anthropic: "claude-sonnet-4-5-20250929",
   openai: "gpt-4o-mini",
   gemini: "gemini-2.5-flash",
@@ -542,6 +551,14 @@ export const LLM_MODEL_SUGGESTIONS: Record<LlmProviderId, string[]> = {
   fireworks: [
     "accounts/fireworks/models/llama-v3p3-70b-instruct",
     "accounts/fireworks/models/deepseek-v3",
+  ],
+  nvidia: [
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "qwen/qwen4-35b-a3b",
+    "moonshotai/kimi-k3.1-pro",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "google/gemma-3-12b-it",
+    "nvidia/nemotron-3-ultra-550b-a55b",
   ],
   anthropic: ["claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101"],
   openai: ["gpt-4o-mini", "gpt-4o", "o4-mini"],

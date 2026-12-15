@@ -455,6 +455,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
               { value: "gemini", label: "Google Gemini", description: "Free tier via AI Studio" },
               { value: "groq", label: "Groq", description: "Ultra-fast open models" },
               { value: "fireworks", label: "Fireworks AI", description: "Serverless open models" },
+              { value: "nvidia", label: "NVIDIA NIM", description: "Hosted open models via build.nvidia.com" },
               { value: "anthropic", label: "Anthropic", description: "Claude models" },
               { value: "openai", label: "OpenAI", description: "GPT models" },
               { value: "ollama", label: "Ollama", description: "Local, offline" },
@@ -467,6 +468,12 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
           {provider === "gemini" && (
             <p className="font-caption2 leading-relaxed text-ink-muted">
               Free-tier limits and model availability depend on Google&apos;s current offering.
+            </p>
+          )}
+          {provider === "nvidia" && (
+            <p className="font-caption2 leading-relaxed text-ink-muted">
+              Free developer inference on build.nvidia.com is subject to NVIDIA&apos;s rate limits
+              and model availability. You can customize the API URL later in AI Settings.
             </p>
           )}
           {(provider === "ollama" || provider === "openai-compatible") && (
@@ -521,9 +528,13 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                         ? aiReady
                           ? "Optional key configured — enter new key to replace"
                           : "Optional API key (leave blank if not required)"
-                        : aiReady
-                          ? "Key configured — enter new key to replace"
-                          : "Paste API key"
+                        : provider === "nvidia"
+                          ? aiReady
+                            ? "Key configured — enter new nvapi- key to replace"
+                            : "nvapi-…"
+                          : aiReady
+                            ? "Key configured — enter new key to replace"
+                            : "Paste API key"
                     }
                     error={Boolean(keyError)}
                     autoComplete="off"
@@ -541,9 +552,13 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                         ? aiReady
                           ? "Optional key configured — enter new key to replace"
                           : "Optional API key (leave blank if not required)"
-                        : aiReady
-                          ? "Key configured — enter new key to replace"
-                          : "Paste API key"
+                        : provider === "nvidia"
+                          ? aiReady
+                            ? "Key configured — enter new nvapi- key to replace"
+                            : "nvapi-…"
+                          : aiReady
+                            ? "Key configured — enter new key to replace"
+                            : "Paste API key"
                     }
                     error={Boolean(keyError)}
                     autoComplete="off"

@@ -14,6 +14,7 @@ import {
   getProviderSelectedModel,
   isLlmProviderConfigured,
   LLM_PROVIDER_ORDER,
+  NVIDIA_NIM_DEFAULT_BASE_URL,
   PROVIDER_CATALOG,
 } from "@shared/providers";
 import {
@@ -23,6 +24,7 @@ import {
   type DiagnosticsSnapshot,
   type LlmProviderId,
   type ModelDiscoveryResult,
+  type ModelInfo,
   type RendererSettings,
   type SettingsPatch,
   type TestConnectionResult,
@@ -179,6 +181,7 @@ export function AiProvidersPanel({
   const [modelError, setModelError] = useState<string | null>(null);
   const [ollamaUrlError, setOllamaUrlError] = useState<string | null>(null);
   const [customUrlError, setCustomUrlError] = useState<string | null>(null);
+  const [nvidiaUrlError, setNvidiaUrlError] = useState<string | null>(null);
   const [discoveryByProvider, setDiscoveryByProvider] = useState<
     Partial<Record<LlmProviderId, ModelDiscoveryResult>>
   >({});
@@ -229,6 +232,7 @@ export function AiProvidersPanel({
     setModelError(null);
     setOllamaUrlError(null);
     setCustomUrlError(null);
+    setNvidiaUrlError(null);
   }, [selectedProvider, settings.llm]);
 
   const loadModels = async (provider: LlmProviderId, forceRefresh = false): Promise<void> => {
@@ -237,8 +241,11 @@ export function AiProvidersPanel({
     setLoadingModelsFor(provider);
     try {
       const res = await window.keet.llm.listModels(provider, forceRefresh);
-      setDiscoveryByProvider((prev) => ({ ...prev, [provider]: res }));
-      if (forceRefresh) {
+      const superseded = Boolean(res.error && /superseded/i.test(res.error));
+      if (!superseded) {
+        setDiscoveryByProvider((prev) => ({ ...prev, [provider]: res }));
+      }
+      if (forceRefresh && !superseded) {
         if (res.error) {
           feedback.warning(`${meta.name} model refresh fell back to defaults.`, `models:${provider}`);
         } else {
@@ -368,6 +375,15 @@ export function AiProvidersPanel({
         return;
       }
     }
+    if (provider === "nvidia") {
+      const nUrl = (settings.endpoints.nvidiaBaseUrl || NVIDIA_NIM_DEFAULT_BASE_URL).trim();
+      const nErr = validateEndpointUrl(nUrl, "NVIDIA NIM base URL");
+      setNvidiaUrlError(nErr);
+      if (nErr) {
+        feedback.warning("Fix NVIDIA NIM base URL before activating.", "settings:invalid");
+        return;
+      }
+    }
     const candidateModel = modelDraft.trim() || getProviderSelectedModel(settings.llm, provider);
     const mErr = validateModelId(candidateModel, provider === "openai-compatible");
     setModelError(mErr);
@@ -426,15 +442,17 @@ export function AiProvidersPanel({
   const selectedDiscovery = discoveryByProvider[selectedProvider];
   const selectedTestResult = testResults[selectedProvider];
 
-  const availableModels =
+  const availableModels: ModelInfo[] =
     selectedDiscovery?.details && selectedDiscovery.details.length > 0
       ? selectedDiscovery.details
-      : LLM_MODEL_SUGGESTIONS[selectedProvider].map((id) => ({
-          id,
-          displayName: formatModelDisplayName(selectedProvider, id),
-          supportsStreaming: true,
-          contextWindow: null,
-        }));
+      : LLM_MODEL_SUGGESTIONS[selectedProvider].map(
+          (id): ModelInfo => ({
+            id,
+            displayName: formatModelDisplayName(selectedProvider, id),
+            supportsStreaming: true,
+            contextWindow: null,
+          }),
+        );
 
   const selectedModelDetail = availableModels.find((m) => m.id === modelDraft) ?? null;
 
@@ -686,6 +704,83 @@ export function AiProvidersPanel({
               </div>
             )}
 
+            {selectedProvider === "nvidia" && (
+              <div className="space-y-3">
+                <Notice
+                  tone="info"
+                  compact
+                  message="Free NVIDIA Build endpoints are subject to provider-defined availability and rate limits. Eave never switches you automatically to another paid provider."
+                />
+                <div className="space-y-1.5">
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <Input
+                        label="API base URL"
+                        value={settings.endpoints.nvidiaBaseUrl ?? NVIDIA_NIM_DEFAULT_BASE_URL}
+                        error={Boolean(nvidiaUrlError)}
+                        placeholder={NVIDIA_NIM_DEFAULT_BASE_URL}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNvidiaUrlError(
+                            val.trim()
+                              ? validateEndpointUrl(val, "NVIDIA NIM base URL")
+                              : null,
+                          );
+                          onSettingsUpdated({
+                            ...settings,
+                            endpoints: { ...settings.endpoints, nvidiaBaseUrl: val },
+                          });
+                        }}
+                        onBlur={(e) => {
+                          const trimmed = e.target.value.trim();
+                          const nextUrl = trimmed || NVIDIA_NIM_DEFAULT_BASE_URL;
+                          const err = validateEndpointUrl(nextUrl, "NVIDIA NIM base URL");
+                          setNvidiaUrlError(err);
+                          if (!err) {
+                            setTestResults((prev) => {
+                              const copy = { ...prev };
+                              delete copy.nvidia;
+                              return copy;
+                            });
+                            setDiscoveryByProvider((prev) => {
+                              const copy = { ...prev };
+                              delete copy.nvidia;
+                              return copy;
+                            });
+                            void savePatch({ endpoints: { nvidiaBaseUrl: nextUrl } });
+                          }
+                        }}
+                      />
+                    </div>
+                    {(settings.endpoints.nvidiaBaseUrl ?? NVIDIA_NIM_DEFAULT_BASE_URL).trim() !==
+                      NVIDIA_NIM_DEFAULT_BASE_URL && (
+                      <Button
+                        variant="ghost"
+                        size="md"
+                        onClick={() => {
+                          setNvidiaUrlError(null);
+                          setTestResults((prev) => {
+                            const copy = { ...prev };
+                            delete copy.nvidia;
+                            return copy;
+                          });
+                          setDiscoveryByProvider((prev) => {
+                            const copy = { ...prev };
+                            delete copy.nvidia;
+                            return copy;
+                          });
+                          void savePatch({ endpoints: { nvidiaBaseUrl: NVIDIA_NIM_DEFAULT_BASE_URL } });
+                        }}
+                      >
+                        Reset default
+                      </Button>
+                    )}
+                  </div>
+                  <FieldMessage tone="error" message={nvidiaUrlError} />
+                </div>
+              </div>
+            )}
+
             {/* Endpoints for Ollama / OpenAI-compatible */}
             {selectedProvider === "ollama" && (
               <Input
@@ -763,14 +858,20 @@ export function AiProvidersPanel({
                     setModelDraft(nextId);
                     void commitModelSelection(selectedProvider, nextId);
                   }}
-                  options={availableModels.map((m) => ({
-                    value: m.id,
-                    label: m.displayName,
-                    description: m.contextWindow
-                      ? `${Math.round(m.contextWindow / 1000)}k context window`
-                      : undefined,
-                    disabled: false,
-                  }))}
+                  options={availableModels.map((m) => {
+                    const caps: string[] = [];
+                    if (m.contextWindow) caps.push(`${Math.round(m.contextWindow / 1000)}k context`);
+                    if (m.supportsReasoning === true) caps.push("Reasoning");
+                    if (m.supportsTools === true) caps.push("Tools");
+                    if (m.supportsStructuredOutput === true) caps.push("JSON");
+                    if (m.supportsVision === true) caps.push("Vision");
+                    return {
+                      value: m.id,
+                      label: m.displayName,
+                      description: caps.length > 0 ? caps.join(" · ") : undefined,
+                      disabled: false,
+                    };
+                  })}
                   allowCustom={true}
                   placeholder="Select or type model identifier…"
                   loading={loadingModelsFor === selectedProvider}
@@ -825,6 +926,23 @@ export function AiProvidersPanel({
                       ? `${selectedModelDetail.contextWindow.toLocaleString()} tokens`
                       : "Not available"}
                   </span>
+                  {selectedModelDetail &&
+                    (selectedModelDetail.supportsReasoning === true ||
+                      selectedModelDetail.supportsTools === true ||
+                      selectedModelDetail.supportsStructuredOutput === true ||
+                      selectedModelDetail.supportsVision === true) && (
+                      <span>
+                        Capabilities:{" "}
+                        {[
+                          selectedModelDetail.supportsReasoning ? "Reasoning" : null,
+                          selectedModelDetail.supportsTools ? "Tools" : null,
+                          selectedModelDetail.supportsStructuredOutput ? "Structured output" : null,
+                          selectedModelDetail.supportsVision ? "Vision" : null,
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    )}
                   {selectedDiscovery && (
                     <span>
                       Source: {selectedDiscovery.live ? "Live API list" : "Curated fallback"}

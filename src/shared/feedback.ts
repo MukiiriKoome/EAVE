@@ -1,3 +1,4 @@
+import { validateProviderBaseUrl } from "./providers";
 import {
   getSttProviderLabel,
   type ApiKeyProvider,
@@ -40,6 +41,7 @@ const SECRET_PATTERNS = [
   /AIza[0-9A-Za-z_-]{20,}/g,
   /gsk_[A-Za-z0-9_-]{16,}/g,
   /fw_[A-Za-z0-9_-]{12,}/g,
+  /nvapi-[A-Za-z0-9_-]{12,}/g,
   /(Bearer\s+)[A-Za-z0-9._-]{12,}/gi,
 ];
 
@@ -72,6 +74,8 @@ export function providerDisplayName(provider: LlmProviderId): string {
       return "Groq";
     case "fireworks":
       return "Fireworks AI";
+    case "nvidia":
+      return "NVIDIA NIM";
     case "gemini":
       return "Google Gemini";
     case "anthropic":
@@ -91,6 +95,8 @@ function providerKeySourceHint(provider: LlmProviderId): string {
       return "Groq Console";
     case "fireworks":
       return "Fireworks AI Dashboard";
+    case "nvidia":
+      return "NVIDIA Build (build.nvidia.com)";
     case "gemini":
       return "Google AI Studio";
     case "anthropic":
@@ -105,11 +111,11 @@ function providerKeySourceHint(provider: LlmProviderId): string {
 }
 
 const SERVER_CAPACITY_RE =
-  /\b(500|502|503|504)\b|overloaded|service unavailable|internal server|no capacity available|capacity temporarily unavailable/i;
+  /\b(500|502|503|504)\b|overloaded|service unavailable|internal server|no capacity available|capacity temporarily unavailable|degraded function cannot be invoked/i;
 const OUTPUT_LIMIT_RE =
   /max_tokens.*(exceed|limit|too large|must be|greater than|invalid)|max_output_tokens.*(exceed|limit|too large|invalid)|max_completion_tokens.*(exceed|limit|too large|must be)|output.?token.?limit|exceeds.*maximum output/i;
 const CONTEXT_LENGTH_RE =
-  /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|input.*exceeds.*context|request too large|payload too large|\b413\b|exceeds the maximum number of tokens|reduce the length of the messages|context window.*exceeded/i;
+  /max_tokens must be at least 1,\s*got\s+-[1-9]\d*|context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|input.*exceeds.*context|request too large|payload too large|\b413\b|exceeds the maximum number of tokens|reduce the length of the messages|context window.*exceeded/i;
 
 /**
  * Classifies a provider error into a structured diagnostic category with zero secrets.
@@ -154,13 +160,20 @@ export function classifyProviderError(
   if (SERVER_CAPACITY_RE.test(raw)) {
     return "server";
   }
+  if (/max_tokens must be at least 1,\s*got\s+-[1-9]\d*/i.test(raw)) {
+    return "context-length";
+  }
   if (OUTPUT_LIMIT_RE.test(raw)) {
     return "output-limit";
   }
   if (CONTEXT_LENGTH_RE.test(raw)) {
     return "context-length";
   }
-  if (/404|not.?found|model.*not found|unsupported model|does not exist|model_not_found/i.test(raw)) {
+  if (
+    /404|not.?found|model.*not found|unsupported model|does not exist|model_not_found|deprecated|does not have access to function/i.test(
+      raw,
+    )
+  ) {
     return "invalid-model";
   }
   if (/429|rate.?limit|quota|resource_exhausted|insufficient_quota|too many requests/i.test(raw)) {
@@ -420,7 +433,10 @@ export function formatProviderError(
       dedupeKey: `ai:ratelimit:${provider}`,
       tone: "warning",
       title: "Rate limit reached",
-      message: `${name} is temporarily limiting requests, so this answer couldn't be generated. Wait a moment before trying again or check your quota.`,
+      message:
+        provider === "nvidia"
+          ? "NVIDIA NIM temporarily rate-limited or reached your free developer quota for this request. Wait briefly and retry, or switch providers explicitly in Settings."
+          : `${name} is temporarily limiting requests, so this answer couldn't be generated. Wait a moment before trying again or check your quota.`,
       blocking: false,
       action: { label: "Retry", kind: "retry-answer" },
     };
@@ -795,21 +811,14 @@ export function validateApiKey(provider: ApiKeyProvider, rawValue: string): stri
   return null;
 }
 
-/** Validates an Ollama or OpenAI-compatible HTTP(S) base URL. */
+/** Validates an Ollama, NVIDIA NIM, or OpenAI-compatible HTTP(S) base URL with SSRF guards. */
 export function validateEndpointUrl(rawValue: string, label: string): string | null {
   const value = rawValue.trim();
   if (!value) {
     return `Enter a valid ${label} (for example, https://api.example.com/v1).`;
   }
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return `${label} must start with http:// or https://.`;
-    }
-    return null;
-  } catch {
-    return `Enter a valid URL starting with http:// or https:// for ${label}.`;
-  }
+  const checked = validateProviderBaseUrl(value);
+  return checked.ok ? null : checked.error;
 }
 
 /** Validates a model identifier when required by the active provider. */

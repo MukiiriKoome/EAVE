@@ -84,6 +84,7 @@ function makeRendererSettings(): RendererSettings {
       groq: { configured: false, hint: "" },
       fireworks: { configured: false, hint: "" },
       deepgram: { configured: false, hint: "" },
+      nvidia: { configured: false, hint: "" },
       "openai-compatible": { configured: false, hint: "" },
     },
     keyStorageEncrypted: true,

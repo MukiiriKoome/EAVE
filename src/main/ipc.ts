@@ -179,6 +179,7 @@ const VALID_KEY_PROVIDERS = new Set<ApiKeyProvider>([
   "gemini",
   "groq",
   "fireworks",
+  "nvidia",
   "deepgram",
   "openai-compatible",
 ]);
@@ -367,6 +368,9 @@ export function registerIpc(): void {
     }
     if (sanitized.endpoints?.openaiCompatibleBaseUrl !== undefined) {
       resetProviderHealthOnCredentialChange("openai-compatible", getSettings());
+    }
+    if (sanitized.endpoints?.nvidiaBaseUrl !== undefined) {
+      resetProviderHealthOnCredentialChange("nvidia", getSettings());
     }
     return isOverlay ? getOverlayRendererSettings() : saved;
   });
