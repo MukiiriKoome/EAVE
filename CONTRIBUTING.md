@@ -1,8 +1,8 @@
-# Contributing to Keet
+# Contributing to Eave
 
-Thanks for your interest in Keet. Contributions of every size are welcome: bug reports, docs fixes, small polish PRs, and roadmap features alike. This guide covers how to get set up, how the project is laid out, and the conventions that keep the codebase coherent.
+Thanks for your interest in Eave. Contributions of every size are welcome: bug reports, documentation fixes, UX refinements, reliability hardening, and new providers alike. This guide covers local setup, project structure, test isolation rules, and the conventions that keep Eave predictable and safe.
 
-If you are planning something large (anything from the [ROADMAP](./ROADMAP.md), or a change that touches the process boundaries), please open an issue first so we can agree on the approach before you write a lot of code.
+> Note: Internal package/IPC identifiers still use `keet` (`window.keet`, `package.json`), while the product branding lives in [`src/shared/branding.ts`](./src/shared/branding.ts).
 
 ## Prerequisites
 
@@ -13,91 +13,80 @@ If you are planning something large (anything from the [ROADMAP](./ROADMAP.md), 
 ## Getting started
 
 ```bash
-git clone https://github.com/eeshsaxena/keet.git
-cd keet
+git clone https://github.com/b-aragu/EAVE.git
+cd EAVE
 npm install
 npm run dev
 ```
 
-`npm run dev` launches the app with electron-vite and hot reload.
+`npm run dev` launches Eave with `electron-vite` hot reload.
 
 ## Scripts
 
-These are the real scripts in `package.json`. Please do not add ad-hoc ones without discussion.
+These are the real scripts in `package.json`:
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Launch the app in development with hot reload. |
-| `npm run build` | Type-check-safe production build (electron-vite). |
-| `npm run typecheck` | Type-check the Node and web sides (`typecheck:node` + `typecheck:web`). |
-| `npm run lint` | Run ESLint across the repo. |
-| `npm run package` | Build an installer for the current OS (electron-builder). |
+| `npm run dev` | Launch Eave in development with hot reload. |
+| `npm run typecheck` | Type-check main/preload (`tsconfig.node.json`) and renderer (`tsconfig.web.json`). |
+| `npm run lint` | Run ESLint across the repository. |
+| `npm test` | Bundle (`esbuild`) and run the Node unit &amp; integration suite (`tests/core.test.ts`). |
+| `npm run build` | Build main, preload, worker, and renderer production bundles (`out/`). |
+| `npm run package` | Package an installer for the current OS (`electron-builder`). |
 | `npm run package:win` / `:mac` / `:linux` | Build a platform-specific installer. |
 
-Before opening a PR, please run:
+Before opening a pull request, verify that all four pass cleanly:
 
 ```bash
-npm run typecheck
-npm run lint
-npm run build
+npm run typecheck && npm run build && npm run lint && npm test
 ```
-
-and make sure they pass.
 
 ## Project layout
 
-Keet is a standard Electron three-layer app. Keep code in the layer where it belongs; the boundaries are the whole point of the design.
+Eave is a strict three-layer Electron application plus a shared contract module and Node test suite:
 
-```
+```text
 src/
-  main/       Node / Electron main process: settings + API keys, LLM providers
-              (streaming), cloud STT, window creation, and the stealth flags.
-              Secrets live here and only here.
-  preload/    The contextBridge layer. Exposes a typed, minimal `window.keet`
-              IPC surface to the renderer. No business logic.
-  renderer/   React UI: control panel + overlay, audio capture (mic + system
-              loopback), VAD + WAV encoding, and the local STT worker.
-  shared/     Types and constants used across all three layers:
-                types.ts     - Settings, providers, transcript, LLM/STT shapes
-                ipc.ts       - Centralized IPC channel names (never hardcode a
-                               channel string; import from here)
-                branding.ts  - App name / tagline / id, the single source of truth
+  main/          Electron main process: encrypted settings & API keys, atomic JSON persistence
+                 (`atomicWrite.ts`, `conversationStore.ts`, `careerStore.ts`), LLM streaming,
+                 Local Whisper & cloud STT, TTS, CV extraction, and window/tray lifecycle.
+  preload/       `contextBridge` surface exposing a minimal typed `window.keet` API.
+  shared/        Pure TypeScript types, IPC channels (`ipc.ts`), validation (`ipcValidation.ts`),
+                 Career/CV Markdown helpers (`career.ts`, `cvMarkdown.ts`, `cvImport.ts`),
+                 interview scoring/pacing (`interview.ts`), and provider definitions (`providers.ts`).
+  renderer/src/  React + Tailwind CSS UI:
+    control/     Main workspace shell (`ControlApp.tsx`, `LivePanel.tsx`), multi-thread
+                 Conversation (`ConversationSidebar.tsx`, `ConversationChatView.tsx`),
+                 Live Interview wizard/history/review, Practice room, and Settings.
+    career/      CV Studio, Interview Prep (`InterviewPrepWorkspace.tsx`, `InterviewReportView.tsx`),
+                 Career Memory, and Backup & Sync.
+    overlay/     Always-on-top floating assistant overlay (`OverlayApp.tsx`).
+    components/  Shared UI primitives (`ui.tsx`, `OnboardingModal.tsx`, `SpeakControls.tsx`, `AiProvidersPanel.tsx`).
+    lib/         Audio capture, Voice Activity Detection, `Pipeline` state machine, TTS, and helpers.
+tests/           Unit and integration suites imported into `tests/core.test.ts`.
 ```
 
-## Conventions
+## Engineering conventions
 
-A few rules keep the codebase safe and consistent. Please follow them in PRs.
+- **API keys never leave the main process.** Secrets are encrypted via Electron `safeStorage` and stored only in main-process settings. Never pass keys over IPC to the renderer, DOM, or logs.
+- **Validate IPC at the boundary.** Import channel names from `src/shared/ipc.ts`, assert trusted senders (`assertTrustedSender`) on every handler in `src/main/ipc.ts`, and validate untrusted payloads in `src/shared/ipcValidation.ts`.
+- **Keep durable state atomic and recoverable.** Critical local stores (`career-profile.json`, `conversation-history.json`, `settings.json`) use `writeJsonAtomicDurable` with schema validation and `.bak` recovery. Never silently clobber user data.
+- **Respect External AI consent & provider boundaries.** Both foreground and background AI/STT/TTS paths must honor user consent preferences and distinguish local models from remote/cloud endpoints accurately.
+- **No Tailwind `/opacity` modifiers on CSS-variable colors.** Colors in `tailwind.config.js` resolve directly to CSS custom properties (`var(--...)`), not RGB channels, so Tailwind v3 generates no rules for classes like `bg-accent-tint/50` or `bg-bg-app/95`. Always use solid semantic classes (`bg-accent-tint`, `bg-state-warning-soft`, `bg-state-error-soft`, `bg-bg-surface`, `bg-bg-hover`) or standard `opacity-*` utilities.
+- **Use relative imports inside `tests/`-reachable shared/lib code.** `npm test` bundles via `esbuild --platform=node`; code imported by Node tests should avoid Vite `@shared/...` path aliases.
+- **Never test against real user profiles.** Always pass an isolated temporary `--user-data-dir` (or temporary store path override in unit tests) and clean up temp folders afterward.
 
-- **TypeScript everywhere.** No new `.js` source in `src/`. Prefer explicit shared types from `src/shared/types.ts` over inline shapes that can drift.
-- **API keys never leave the main process.** They must not reach the renderer, the DOM, logs, or any URL. LLM and cloud-STT calls that need keys run in main and stream results back over IPC. This is a hard rule; PRs that leak a key into the renderer will be asked to change.
-- **Use the centralized IPC channel names.** Import channel constants from `src/shared/ipc.ts`; do not hardcode `"llm:start"`-style strings in main, preload, or renderer.
-- **Keep the preload thin.** It is a typed bridge, not a place for logic. Add a minimal, typed method to `window.keet` and put the work in main or renderer.
-- **Local-first and bring-your-own-key stay defaults.** New providers are welcome, but the app must keep working with no cloud key set, and no data should be sent anywhere except the provider the user explicitly chose.
-- **Rename the app in one place.** Product name, tagline, and app id come from `src/shared/branding.ts` and `package.json`; do not scatter the literal name through the code.
-- **Match the existing style.** Run `npm run lint` and follow what the linter and the surrounding code already do.
+## Adding an AI or Speech provider
 
-## Adding a provider
-
-New STT and LLM providers are a great first contribution:
-
-1. Add the provider's id to the relevant union in `src/shared/types.ts` (`SttProviderId` or `LlmProviderId`).
-2. Implement it in the main process (for cloud / key-bearing providers) or in the renderer worker (for a local, in-page engine like the transformers.js Whisper path).
-3. Wire it into settings and the control-panel UI.
-4. Update the provider tables in the [README](./README.md).
+1. Add the provider ID and capability metadata in [`src/shared/types.ts`](./src/shared/types.ts) and [`src/shared/providers.ts`](./src/shared/providers.ts) / [`src/shared/ipcValidation.ts`](./src/shared/ipcValidation.ts).
+2. Implement streaming/transcription in `src/main/llm/` or `src/main/stt/` respecting external processing consent, timeouts, and cancellation (`AbortSignal`).
+3. Surface configuration cleanly in Settings (`AiProvidersPanel.tsx` / `SettingsPanel.tsx`) and update the provider list in [`README.md`](./README.md).
+4. Add unit/integration coverage in `tests/` (with mock HTTP transports — no live API keys required in CI).
 
 ## Pull requests
 
-- Branch from the default branch and keep PRs focused; one logical change per PR is easiest to review.
-- Describe **what** changed and **why**. Link the issue it addresses.
-- Make sure `typecheck`, `lint`, and `build` pass.
-- Update docs (README / ROADMAP) when your change affects behavior, providers, or the roadmap.
+- Keep PRs focused and describe **what** changed, **why**, and how you verified it.
+- Ensure `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` all pass with zero warnings.
+- Include screenshots in PR descriptions for visual/UX changes (`docs/screenshots/` when updating documented screens).
 
-## Reporting bugs and requesting features
-
-Open an issue with clear steps to reproduce (for bugs) or the problem you are trying to solve (for features). Please include your OS, Node version, and which STT / LLM providers you were using, since a lot of behavior depends on that combination.
-
-## Responsible use
-
-Keet is a dual-use tool. Please keep contributions aligned with the legitimate productivity and accessibility uses described in the README's Responsible use section. By contributing you agree your contributions are licensed under the project's [MIT License](./LICENSE).
-
-Thanks for helping make Keet better.
+Thanks for helping make Eave more dependable and calm to use.
