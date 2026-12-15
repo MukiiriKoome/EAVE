@@ -353,7 +353,7 @@ export function OverlayApp(): JSX.Element {
           </span>
 
           {state.persona && (
-            <span className="ml-0.5 truncate rounded-md border border-line-subtle bg-bg-surface/80 px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
+            <span className="ml-0.5 truncate rounded-md border border-line-subtle bg-bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
               {state.persona}
             </span>
           )}
@@ -591,7 +591,7 @@ export function OverlayApp(): JSX.Element {
                       return (
                         <div
                           key={prev.id}
-                          className="rounded-xl border border-line-subtle bg-bg-subtle/80 p-2.5"
+                          className="rounded-xl border border-line-subtle bg-bg-subtle p-2.5"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <button
@@ -639,7 +639,7 @@ export function OverlayApp(): JSX.Element {
           )}
         </div>
 
-        <ToastViewport className="bottom-3" />
+        <ToastViewport placement="bottom-right" compact />
 
         <CommandPalette
           open={commandPaletteOpen}

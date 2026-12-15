@@ -44,7 +44,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     "border border-transparent bg-transparent text-ink-secondary font-normal hover:bg-bg-hover hover:text-ink-primary disabled:opacity-40",
   destructive:
-    "border border-state-error-border bg-state-error-soft text-state-error font-medium hover:bg-state-error/20 disabled:opacity-45",
+    "border border-state-error-border bg-state-error-soft text-state-error font-medium hover:bg-state-error hover:text-ink-inverse disabled:opacity-45",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -900,64 +900,155 @@ const TOAST_SEVERITY_LABEL: Record<ToastTone, string> = {
 
 const TONE_CLASSES: Record<ToastTone, string> = {
   success: "border-state-success-border",
-  info: "border-line",
+  info: "border-line-strong",
   warning: "border-state-warning-border",
   error: "border-state-error-border",
 };
 
-const TONE_ICONS: Record<ToastTone, ReactNode> = {
-  success: <Check size={14} strokeWidth={2} className="shrink-0 text-state-success" aria-hidden="true" />,
-  error: (
-    <AlertCircle size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-state-error" aria-hidden="true" />
-  ),
-  warning: (
-    <AlertTriangle size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-state-warning" aria-hidden="true" />
-  ),
-  info: <Info size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-accent-text" aria-hidden="true" />,
+const TONE_BADGE_CLASSES: Record<ToastTone, string> = {
+  success: "border-state-success-border bg-state-success-soft text-state-success",
+  info: "border-accent-border bg-accent-tint text-accent-text",
+  warning: "border-state-warning-border bg-state-warning-soft text-state-warning",
+  error: "border-state-error-border bg-state-error-soft text-state-error",
 };
 
-/** Individual toast component with proper ARIA roles. */
-export function Toast({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: string) => void }): JSX.Element {
+function ToastGlyph({ tone, size }: { tone: ToastTone; size: number }): JSX.Element {
+  switch (tone) {
+    case "success":
+      return <Check size={size} strokeWidth={2.1} aria-hidden="true" />;
+    case "error":
+      return <AlertCircle size={size} strokeWidth={1.85} aria-hidden="true" />;
+    case "warning":
+      return <AlertTriangle size={size} strokeWidth={1.85} aria-hidden="true" />;
+    case "info":
+      return <Info size={size} strokeWidth={1.85} aria-hidden="true" />;
+  }
+}
+
+/** Individual desktop notification banner with hover-pause, accessible ARIA roles, and clean laptop proportions. */
+export function Toast({
+  toast,
+  onDismiss,
+  onPause,
+  onResume,
+  compact = false,
+}: {
+  toast: ToastItem;
+  onDismiss: (id: string) => void;
+  onPause?: (id: string) => void;
+  onResume?: (id: string) => void;
+  compact?: boolean;
+}): JSX.Element {
   const isError = toast.tone === "error";
   const liveRegion = isError ? "assertive" : "polite";
+  const singleLine = !toast.title && !toast.action;
 
   return (
     <div
       role={isError ? "alert" : "status"}
       aria-live={liveRegion}
-      className={`pointer-events-auto animate-entry flex max-w-[440px] items-start gap-space-2.5 rounded-lg border bg-bg-popover px-space-3.5 py-space-2.5 shadow-float ${TONE_CLASSES[toast.tone]}`}
+      onMouseEnter={() => onPause?.(toast.id)}
+      onMouseLeave={() => onResume?.(toast.id)}
+      onFocus={() => onPause?.(toast.id)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          onResume?.(toast.id);
+        }
+      }}
+      className={`pointer-events-auto eave-toast-surface animate-toast-in flex border transition-[border-color,transform] duration-150 ${
+        singleLine ? "items-center" : "items-start"
+      } ${
+        compact
+          ? "w-[310px] max-w-[calc(100vw-1.5rem)] gap-3 rounded-xl px-3.5 py-2.5"
+          : "w-[384px] sm:w-[424px] max-w-[calc(100vw-2.5rem)] gap-3.5 rounded-2xl px-4 py-3.5"
+      } ${TONE_CLASSES[toast.tone]}`}
     >
-      <div className="shrink-0 mt-0.5">{TONE_ICONS[toast.tone]}</div>
-      <div className="flex-1 min-w-0">
-        {toast.title && (
-          <div className="font-medium text-ink-primary">{toast.title}</div>
-        )}
-        <div className="font-caption2 text-ink-secondary leading-snug">
-          <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
-          {toast.message}
-        </div>
+      <div
+        className={`flex shrink-0 items-center justify-center border ${
+          compact
+            ? `${singleLine ? "" : "mt-0.5"} h-7 w-7 rounded-lg`
+            : `${singleLine ? "" : "mt-0.5"} h-9 w-9 rounded-[11px]`
+        } ${TONE_BADGE_CLASSES[toast.tone]}`}
+        aria-hidden="true"
+      >
+        <ToastGlyph tone={toast.tone} size={compact ? 14 : 18} />
       </div>
-      {toast.action && (
-        <Button variant="ghost" size="sm" onClick={toast.action.onClick}>
-          {toast.action.label}
-        </Button>
-      )}
-      <IconButton
-        size="xs"
-        variant="ghost"
+
+      <div className="min-w-0 flex-1">
+        <span className="sr-only">{TOAST_SEVERITY_LABEL[toast.tone]}</span>
+        {toast.title ? (
+          <>
+            <div
+              className={`${
+                compact ? "text-[12.5px]" : "text-[13.5px]"
+              } font-semibold leading-[1.35] tracking-[-0.01em] text-ink-primary break-words`}
+            >
+              {toast.title}
+            </div>
+            <div
+              className={`mt-1 ${
+                compact ? "text-[12px]" : "text-[13px]"
+              } leading-[1.45] text-ink-secondary break-words`}
+            >
+              {toast.message}
+            </div>
+          </>
+        ) : (
+          <div
+            className={`${
+              compact ? "text-[12.5px]" : "text-[13.5px]"
+            } font-medium leading-[1.45] text-ink-primary break-words`}
+          >
+            {toast.message}
+          </div>
+        )}
+
+        {toast.action && (
+          <div className={compact ? "mt-2" : "mt-2.5"}>
+            <Button
+              variant="secondary"
+              size={compact ? "xs" : "sm"}
+              onClick={() => {
+                toast.action?.onClick();
+                onDismiss(toast.id);
+              }}
+            >
+              {toast.action.label}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label="Dismiss notification"
+        className={`-mr-1 ${
+          singleLine ? "" : "-mt-0.5"
+        } inline-flex shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${
+          compact ? "h-6 w-6" : "h-7 w-7"
+        } ${FOCUS_RING}`}
       >
-        <X size={12} strokeWidth={ICON_STROKE} />
-      </IconButton>
+        <X size={compact ? 13 : 14} strokeWidth={ICON_STROKE} />
+      </button>
     </div>
   );
 }
 
-/** Toast viewport - accessible notification region. */
-export function ToastViewport({ className = "" }: { className?: string }): JSX.Element | null {
+/** Toast viewport - accessible desktop notification region. */
+export function ToastViewport({
+  placement = "top-right",
+  compact = false,
+  className = "",
+}: {
+  placement?: "top-right" | "bottom-right";
+  compact?: boolean;
+  className?: string;
+}): JSX.Element | null {
   const toasts = useFeedbackStore((s) => s.toasts);
   const dismissToast = useFeedbackStore((s) => s.dismissToast);
+  const pauseToast = useFeedbackStore((s) => s.pauseToast);
+  const resumeToast = useFeedbackStore((s) => s.resumeToast);
 
   if (toasts.length === 0) return null;
 
@@ -970,15 +1061,27 @@ export function ToastViewport({ className = "" }: { className?: string }): JSX.E
     action: t.action,
   }));
 
+  const posClasses =
+    placement === "bottom-right"
+      ? "bottom-3 right-3 gap-2"
+      : "top-[64px] right-5 gap-3";
+
   return (
     <div
       role="region"
       aria-label="Notifications"
       aria-live="polite"
-      className={`pointer-events-none fixed bottom-4 right-4 z-[var(--z-toast)] flex w-full max-w-[calc(100vw-2rem)] flex-col gap-2 ${className}`}
+      className={`pointer-events-none fixed z-[var(--z-toast)] flex flex-col items-end ${posClasses} ${className}`}
     >
       {mappedToasts.map((toast) => (
-        <Toast key={toast.id} toast={toast} onDismiss={dismissToast} />
+        <Toast
+          key={toast.id}
+          toast={toast}
+          compact={compact}
+          onDismiss={dismissToast}
+          onPause={pauseToast}
+          onResume={resumeToast}
+        />
       ))}
     </div>
   );

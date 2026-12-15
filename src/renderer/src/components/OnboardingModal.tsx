@@ -3,8 +3,15 @@ import type { LocalWhisperStatus } from "@shared/whisperModels";
 import { validateApiKey } from "@shared/feedback";
 import { validateProviderBaseUrl } from "@shared/providers";
 import {
+  CLOUD_STT_PROVIDERS,
+  getSttProviderLabel,
+  isCloudSttProvider,
   LLM_DEFAULT_MODELS,
+  STT_DEFAULT_MODELS,
+  STT_PROVIDER_CATALOG,
+  type CloudSttProviderId,
   type LlmProviderId,
+  type SttProviderId,
   type TestConnectionResult,
 } from "@shared/types";
 import { feedback } from "../lib/feedbackService";
@@ -16,7 +23,7 @@ import { EaveMark } from "./EaveBrand";
 import { Check, CheckCircle2, Cpu, Eye, EyeOff, ICON_STROKE, Mic, Zap } from "./icons";
 import { AnswerMarkdown } from "./AnswerMarkdown";
 import { Combobox } from "./Combobox";
-import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Spinner } from "./ui";
+import { Button, Dialog, FieldMessage, FOCUS_RING, Input, Notice, Select, Spinner } from "./ui";
 
 interface Props {
   open: boolean;
@@ -52,6 +59,11 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [whisperStatus, setWhisperStatus] = useState<LocalWhisperStatus | null>(null);
+  const [sttMode, setSttMode] = useState<"online" | "local">("local");
+  const [sttApiKey, setSttApiKey] = useState("");
+  const [showSttKey, setShowSttKey] = useState(false);
+  const [sttKeyError, setSttKeyError] = useState<string | null>(null);
+  const [savingSttKey, setSavingSttKey] = useState(false);
 
   const wasOpenRef = useRef(false);
 
@@ -63,6 +75,15 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setTestResult(null);
     setKeyError(null);
     setBaseUrlError(null);
+    setSttApiKey("");
+    setSttKeyError(null);
+    const hasConfiguredOnlineStt =
+      isCloudSttProvider(settings.stt.provider) ||
+      CLOUD_STT_PROVIDERS.some((p) => {
+        const keyP = STT_PROVIDER_CATALOG[p].apiKeyProvider;
+        return Boolean(keyP && settings.apiKeyStatus[keyP]?.configured);
+      });
+    setSttMode(hasConfiguredOnlineStt ? "online" : "local");
     setStep(isAiReady(settings).ready ? 2 : 1);
   }, [open, settings]);
 
@@ -228,6 +249,68 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     onClose();
   };
 
+  const handleSelectSttProvider = async (next: SttProviderId): Promise<void> => {
+    setSttKeyError(null);
+    setSttApiKey("");
+    try {
+      const updated = await window.keet.settings.set({
+        stt: { provider: next, model: STT_DEFAULT_MODELS[next] },
+      });
+      setSettings(updated);
+    } catch {
+      feedback.toast("Could not switch speech recognition provider", { tone: "error" });
+    }
+  };
+
+  const handleSelectSttMode = async (mode: "online" | "local"): Promise<void> => {
+    setSttMode(mode);
+    setSttKeyError(null);
+    if (mode === "local") {
+      if (settings.stt.provider !== "local-whisper") {
+        await handleSelectSttProvider("local-whisper");
+      }
+      return;
+    }
+    if (!isCloudSttProvider(settings.stt.provider)) {
+      const configuredCloud =
+        CLOUD_STT_PROVIDERS.find((p) => {
+          const keyP = STT_PROVIDER_CATALOG[p].apiKeyProvider;
+          return p === settings.llm.provider && Boolean(keyP && settings.apiKeyStatus[keyP]?.configured);
+        }) ??
+        CLOUD_STT_PROVIDERS.find((p) => {
+          const keyP = STT_PROVIDER_CATALOG[p].apiKeyProvider;
+          return Boolean(keyP && settings.apiKeyStatus[keyP]?.configured);
+        }) ??
+        "groq";
+      await handleSelectSttProvider(configuredCloud);
+    }
+  };
+
+  const handleSaveSttKey = async (cloudProvider: CloudSttProviderId): Promise<void> => {
+    const apiKeyProvider = STT_PROVIDER_CATALOG[cloudProvider].apiKeyProvider;
+    if (!apiKeyProvider) return;
+    const err = validateApiKey(apiKeyProvider, sttApiKey);
+    if (err) {
+      setSttKeyError(err);
+      return;
+    }
+    setSavingSttKey(true);
+    setSttKeyError(null);
+    try {
+      const updated = await window.keet.settings.setApiKey(apiKeyProvider, sttApiKey.trim());
+      setSettings(updated);
+      setSttApiKey("");
+      feedback.toast(`${getSttProviderLabel(cloudProvider)} key saved`, {
+        tone: "success",
+        dedupeKey: "onboarding:stt-key",
+      });
+    } catch {
+      setSttKeyError("Could not save API key. Please try again.");
+    } finally {
+      setSavingSttKey(false);
+    }
+  };
+
   const handleFinish = async (): Promise<void> => {
     try {
       const updated = await window.keet.settings.set({
@@ -240,13 +323,22 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     onClose();
   };
 
+  const activeCloudSttKeyConfigured = (() => {
+    if (!isCloudSttProvider(settings.stt.provider)) return false;
+    const keyP = STT_PROVIDER_CATALOG[settings.stt.provider].apiKeyProvider;
+    return !keyP || Boolean(settings.apiKeyStatus[keyP]?.configured);
+  })();
+
   const stepsMeta = [
     { id: 1 as const, label: "AI provider", icon: Cpu, done: aiReady },
     {
       id: 2 as const,
       label: "Audio & Voice",
       icon: Mic,
-      done: micCheck.status === "ready" || whisperStatus?.state === "ready",
+      done:
+        activeCloudSttKeyConfigured ||
+        micCheck.status === "ready" ||
+        whisperStatus?.state === "ready",
     },
     { id: 3 as const, label: "Try Eave", icon: Zap, done: Boolean(sampleAnswer) },
   ];
@@ -324,7 +416,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
                   ? "bg-bg-elevated text-ink-primary shadow-sm"
                   : canActivate
                     ? "text-ink-secondary hover:text-ink-primary"
-                    : "cursor-not-allowed text-ink-muted/45"
+                    : "cursor-not-allowed text-ink-muted opacity-50"
               }`}
             >
               {s.done && !active ? (
@@ -507,27 +599,150 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
         </div>
       )}
 
-      {step === 2 && (
-        <div
-          role="tabpanel"
-          id="onboarding-panel-2"
-          aria-labelledby="onboarding-tab-2"
-          tabIndex={0}
-          ref={(el) => (stepPanelRefs.current[2] = el)}
-          className="max-h-[420px] space-y-3 overflow-y-auto pr-1"
-        >
-          <WhisperSetupCard
-            settings={settings}
-            onSettingsUpdated={setSettings}
-            compact
-            onStatusChange={setWhisperStatus}
-          />
-          <p className="font-caption2 text-ink-muted">
-            You can skip speech model installation and install it later in Settings — text Conversation works immediately.
-          </p>
-          <AudioCheck />
-        </div>
-      )}
+      {step === 2 && (() => {
+        const selectedCloudStt: CloudSttProviderId = isCloudSttProvider(settings.stt.provider)
+          ? settings.stt.provider
+          : "groq";
+        const cloudMeta = STT_PROVIDER_CATALOG[selectedCloudStt];
+        const cloudKeyProvider = cloudMeta.apiKeyProvider;
+        const cloudKeyReady = Boolean(
+          cloudKeyProvider && settings.apiKeyStatus[cloudKeyProvider]?.configured,
+        );
+        return (
+          <div
+            role="tabpanel"
+            id="onboarding-panel-2"
+            aria-labelledby="onboarding-tab-2"
+            tabIndex={0}
+            ref={(el) => (stepPanelRefs.current[2] = el)}
+            className="max-h-[420px] space-y-3 overflow-y-auto pr-1"
+          >
+            <div
+              className="grid grid-cols-2 gap-2 rounded-xl border border-line-subtle bg-bg-surface p-1"
+              role="group"
+              aria-label="Speech recognition mode"
+            >
+              <button
+                type="button"
+                data-testid="onboarding-stt-online"
+                aria-pressed={sttMode === "online"}
+                onClick={() => void handleSelectSttMode("online")}
+                className={`rounded-lg px-3 py-2 text-left transition-colors ${FOCUS_RING} ${
+                  sttMode === "online"
+                    ? "bg-accent-tint text-ink-primary"
+                    : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                }`}
+              >
+                <div className="font-caption1 font-medium">Fast online</div>
+                <div className="font-caption2 text-ink-muted">Sub-second cloud STT</div>
+              </button>
+              <button
+                type="button"
+                data-testid="onboarding-stt-local"
+                aria-pressed={sttMode === "local"}
+                onClick={() => void handleSelectSttMode("local")}
+                className={`rounded-lg px-3 py-2 text-left transition-colors ${FOCUS_RING} ${
+                  sttMode === "local"
+                    ? "bg-accent-tint text-ink-primary"
+                    : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                }`}
+              >
+                <div className="font-caption1 font-medium">Offline local (CPU)</div>
+                <div className="font-caption2 text-ink-muted">On-device, no key</div>
+              </button>
+            </div>
+
+            {sttMode === "online" ? (
+              <div
+                data-testid="onboarding-online-stt-card"
+                className="space-y-3 rounded-xl border border-line bg-bg-surface p-3.5"
+              >
+                <div className="space-y-1.5">
+                  <label className="block font-caption1 font-medium text-ink-secondary">
+                    Fast online speech provider
+                  </label>
+                  <Select
+                    aria-label="Fast online speech provider"
+                    value={selectedCloudStt}
+                    onChange={(e) => void handleSelectSttProvider(e.target.value as SttProviderId)}
+                    options={[
+                      ["groq", "Groq Cloud — Ultra-fast (~200 ms, free tier)"],
+                      ["deepgram", "Deepgram — Ultra-fast Nova-3 (~150–300 ms)"],
+                      ["fireworks", "Fireworks AI — Ultra-fast Whisper (~200 ms)"],
+                      ["gemini", "Google Gemini — Fast (reuses Gemini key)"],
+                      ["openai", "OpenAI Cloud — GPT-4o Transcribe / Whisper"],
+                    ]}
+                  />
+                  <p className="font-caption2 text-ink-muted">{cloudMeta.description}</p>
+                </div>
+
+                {cloudKeyReady ? (
+                  <Notice
+                    tone="success"
+                    compact
+                    title={`Using saved ${cloudMeta.shortLabel} key`}
+                    message={`Fast speech recognition (${STT_DEFAULT_MODELS[selectedCloudStt]}) is ready.`}
+                  />
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <Input
+                          type={showSttKey ? "text" : "password"}
+                          className="pr-10"
+                          value={sttApiKey}
+                          onChange={(e) => {
+                            setSttApiKey(e.target.value);
+                            if (sttKeyError) setSttKeyError(null);
+                          }}
+                          placeholder={`Paste ${cloudMeta.shortLabel} API key`}
+                          error={Boolean(sttKeyError)}
+                          autoComplete="off"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSttKey((v) => !v)}
+                          className={`absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+                          aria-label={showSttKey ? "Hide speech API key" : "Show speech API key"}
+                          aria-pressed={showSttKey}
+                        >
+                          {showSttKey ? (
+                            <EyeOff size={14} strokeWidth={ICON_STROKE} />
+                          ) : (
+                            <Eye size={14} strokeWidth={ICON_STROKE} />
+                          )}
+                        </button>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        loading={savingSttKey}
+                        disabled={!sttApiKey.trim()}
+                        onClick={() => void handleSaveSttKey(selectedCloudStt)}
+                      >
+                        Save
+                      </Button>
+                    </div>
+                    <FieldMessage message={sttKeyError} />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <WhisperSetupCard
+                settings={settings}
+                onSettingsUpdated={setSettings}
+                compact
+                onStatusChange={setWhisperStatus}
+              />
+            )}
+
+            <p className="font-caption2 text-ink-muted">
+              You can skip speech setup or switch providers anytime in Settings — text Conversation works immediately.
+            </p>
+            <AudioCheck />
+          </div>
+        );
+      })()}
 
       {step === 3 && (
         <div

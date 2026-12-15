@@ -1364,8 +1364,8 @@ export function evaluateRollingSummaryExternalConsent(
 }
 
 /**
- * Evaluates whether Cloud Speech-to-Text (`openai` / `groq`) is permitted to transmit
- * captured microphone and call audio off-device under external AI consent settings.
+ * Evaluates whether Cloud Speech-to-Text (`groq`, `deepgram`, `fireworks`, `gemini`, `openai`)
+ * is permitted to transmit captured microphone and call audio off-device under external AI consent settings.
  */
 export function evaluateCloudSttExternalConsent(
   settings: Pick<Settings, "stt">,

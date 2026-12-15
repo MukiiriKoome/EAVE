@@ -146,7 +146,7 @@ export function ExperienceSelectionModal({ open, onClose, onSelect }: Props): JS
               className={`relative flex flex-col rounded-xl border p-5 pb-2.5 text-left transition-colors duration-150 ${FOCUS_RING} ${
                 checked
                   ? "border-accent bg-accent-tint shadow-sm"
-                  : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-elevated/60"
+                  : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-hover"
               }`}
             >
               <span

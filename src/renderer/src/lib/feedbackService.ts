@@ -52,19 +52,45 @@ export interface BannerInput {
   };
 }
 
-export const DEFAULT_TOAST_DURATION_MS = 2600;
+export const DEFAULT_TOAST_DURATION_MS = 4200;
 const MAX_VISIBLE_TOASTS = 3;
 const MAX_VISIBLE_BANNERS = 3;
 
-const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+interface ToastTimerEntry {
+  timer: ReturnType<typeof setTimeout> | null;
+  startedAt: number;
+  remainingMs: number;
+  paused: boolean;
+}
+
+const toastTimers = new Map<string, ToastTimerEntry>();
 let seq = 0;
 
 function clearToastTimer(id: string): void {
   const existing = toastTimers.get(id);
-  if (existing) {
-    clearTimeout(existing);
-    toastTimers.delete(id);
+  if (existing?.timer) {
+    clearTimeout(existing.timer);
   }
+  toastTimers.delete(id);
+}
+
+function scheduleToastTimer(
+  id: string,
+  durationMs: number,
+  onExpire: () => void,
+): void {
+  clearToastTimer(id);
+  if (durationMs <= 0) return;
+  const timer = setTimeout(() => {
+    toastTimers.delete(id);
+    onExpire();
+  }, durationMs);
+  toastTimers.set(id, {
+    timer,
+    startedAt: Date.now(),
+    remainingMs: durationMs,
+    paused: false,
+  });
 }
 
 interface FeedbackStore {
@@ -72,6 +98,8 @@ interface FeedbackStore {
   banners: BannerItem[];
 
   notifyToast: (message: string, opts?: ToastOptions) => string;
+  pauseToast: (id: string) => void;
+  resumeToast: (id: string) => void;
   dismissToast: (id: string) => void;
   clearToasts: () => void;
 
@@ -88,8 +116,16 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
 
   notifyToast: (message, opts = {}) => {
     const tone: FeedbackTone = opts.tone ?? "success";
-    const durationMs = opts.durationMs ?? DEFAULT_TOAST_DURATION_MS;
-    const dedupeKey = opts.dedupeKey ?? `${tone}:${message}`;
+    const defaultDuration =
+      tone === "error"
+        ? 5600
+        : tone === "warning"
+          ? 4800
+          : DEFAULT_TOAST_DURATION_MS;
+    const minActionDuration = opts.action ? 5500 : defaultDuration;
+    const durationMs =
+      opts.durationMs ?? Math.max(defaultDuration, minActionDuration);
+    const dedupeKey = opts.dedupeKey ?? `${tone}:${opts.title ? `${opts.title}:` : ""}${message}`;
     const current = get().toasts;
     const existing = current.find((t) => t.dedupeKey === dedupeKey);
 
@@ -108,12 +144,7 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
       set({
         toasts: current.map((t) => (t.id === existing.id ? updated : t)),
       });
-      if (durationMs > 0) {
-        toastTimers.set(
-          existing.id,
-          setTimeout(() => get().dismissToast(existing.id), durationMs),
-        );
-      }
+      scheduleToastTimer(existing.id, durationMs, () => get().dismissToast(existing.id));
       return existing.id;
     }
 
@@ -136,13 +167,27 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
     }
 
     set({ toasts: next });
-    if (durationMs > 0) {
-      toastTimers.set(
-        id,
-        setTimeout(() => get().dismissToast(id), durationMs),
-      );
-    }
+    scheduleToastTimer(id, durationMs, () => get().dismissToast(id));
     return id;
+  },
+
+  pauseToast: (id) => {
+    const entry = toastTimers.get(id);
+    if (!entry || entry.paused) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    const elapsed = Date.now() - entry.startedAt;
+    entry.remainingMs = Math.max(1200, entry.remainingMs - elapsed);
+    entry.paused = true;
+  },
+
+  resumeToast: (id) => {
+    const entry = toastTimers.get(id);
+    if (!entry || !entry.paused) return;
+    const delay = Math.max(1200, entry.remainingMs);
+    scheduleToastTimer(id, delay, () => get().dismissToast(id));
   },
 
   dismissToast: (id) => {
@@ -151,7 +196,7 @@ export const useFeedbackStore = create<FeedbackStore>()((set, get) => ({
   },
 
   clearToasts: () => {
-    for (const id of toastTimers.keys()) {
+    for (const id of Array.from(toastTimers.keys())) {
       clearToastTimer(id);
     }
     set({ toasts: [] });
@@ -232,7 +277,9 @@ export const feedback = {
   error: (message: string, dedupeKey?: string): string =>
     useFeedbackStore
       .getState()
-      .notifyToast(message, { tone: "error", dedupeKey, durationMs: 4200 }),
+      .notifyToast(message, { tone: "error", dedupeKey, durationMs: 5600 }),
+  pauseToast: (id: string): void => useFeedbackStore.getState().pauseToast(id),
+  resumeToast: (id: string): void => useFeedbackStore.getState().resumeToast(id),
   banner: (input: BannerInput): string => useFeedbackStore.getState().upsertBanner(input),
   formatted: (fb: FormattedFeedback): void => useFeedbackStore.getState().pushFormatted(fb),
   resolveBanner: (dedupeKey: string): void =>

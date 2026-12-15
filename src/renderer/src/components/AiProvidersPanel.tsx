@@ -559,7 +559,7 @@ export function AiProvidersPanel({
                             ? "bg-state-error"
                             : configState.state === "configured"
                               ? "bg-accent"
-                              : "bg-ink-muted/40"
+                              : "bg-line-strong"
                     }`}
                     aria-hidden="true"
                   />
@@ -1118,7 +1118,7 @@ export function AiProvidersPanel({
                   </thead>
                   <tbody className="divide-y divide-line-subtle font-mono">
                     {filteredHistory.map((r) => (
-                      <tr key={r.id} className="hover:bg-bg-subtle/60">
+                      <tr key={r.id} className="hover:bg-bg-hover">
                         <td className="whitespace-nowrap px-2.5 py-1.5 font-sans text-ink-muted">
                           {formatShortTime(r.dispatchedAt)}
                         </td>
@@ -1249,7 +1249,7 @@ export function AiProvidersPanel({
                     key={id}
                     className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 font-caption1 transition-colors ${
                       checked
-                        ? "border-accent-border bg-accent-tint/60"
+                        ? "border-accent-border bg-accent-tint"
                         : "border-line-subtle bg-bg-subtle"
                     }`}
                   >

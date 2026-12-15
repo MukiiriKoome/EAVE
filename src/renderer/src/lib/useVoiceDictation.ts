@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sanitizeErrorText } from "../../../shared/feedback";
-import type { RendererSettings } from "../../../shared/types";
+import { formatSttError, sanitizeErrorText } from "../../../shared/feedback";
+import {
+  isCloudSttProvider,
+  STT_PROVIDER_CATALOG,
+  type RendererSettings,
+} from "../../../shared/types";
 import { useStore } from "../store";
 import { transcribeUtterance } from "./stt";
 import { VoiceDictationController } from "./voiceDictation";
@@ -168,6 +172,17 @@ export function useVoiceDictation(opts: {
 
     setError(null);
     resetMeterState();
+
+    if (isCloudSttProvider(curSettings.stt.provider)) {
+      const apiKeyProvider = STT_PROVIDER_CATALOG[curSettings.stt.provider].apiKeyProvider;
+      if (apiKeyProvider && !curSettings.apiKeyStatus[apiKeyProvider]?.configured) {
+        setError({
+          message: formatSttError(curSettings.stt.provider, null, { missingKey: true }).message,
+          actionKind: "open-speech-settings",
+        });
+        return;
+      }
+    }
 
     if (
       curSettings.stt.provider === "local-whisper" &&

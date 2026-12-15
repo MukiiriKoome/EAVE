@@ -1,4 +1,9 @@
-import type { RendererSettings, Speaker } from "@shared/types";
+import {
+  isCloudSttProvider,
+  STT_PROVIDER_CATALOG,
+  type RendererSettings,
+  type Speaker,
+} from "../../../shared/types";
 import { encodeWav16 } from "./audioUtils";
 import { localWhisperTranscribe } from "./localWhisperClient";
 
@@ -6,6 +11,12 @@ export interface TranscribeUtteranceMeta {
   requestId?: string;
   sessionGeneration?: number;
   userConfirmedExternalSend?: boolean;
+}
+
+/** Generates a short quiet 16 kHz PCM WAV buffer for testing online STT connectivity & latency. */
+export function createSyntheticTestWav(durationSec = 0.5, sampleRate = 16000): ArrayBuffer {
+  const samples = new Float32Array(Math.max(1600, Math.round(durationSec * sampleRate)));
+  return encodeWav16(samples, sampleRate);
 }
 
 /** Transcribe one finalized utterance (16 kHz mono) using the selected provider. */
@@ -32,7 +43,7 @@ export async function transcribeUtterance(
     );
   }
 
-  if (provider === "openai" || provider === "groq") {
+  if (isCloudSttProvider(provider)) {
     const wav = encodeWav16(samples16k, 16000);
     const requestId = meta?.requestId?.trim() || crypto.randomUUID();
     const onAbort = (): void => {
@@ -63,7 +74,10 @@ export async function transcribeUtterance(
     }
   }
 
+  const supported = Object.values(STT_PROVIDER_CATALOG)
+    .map((entry) => entry.shortLabel)
+    .join(", ");
   throw new Error(
-    `Voice engine "${provider}" is not supported. Choose Local Whisper, Groq, or OpenAI in Setup.`,
+    `Voice engine "${provider}" is not supported. Choose ${supported} in Settings.`,
   );
 }

@@ -1,10 +1,11 @@
-import type {
-  ApiKeyProvider,
-  LlmErrorCategory,
-  LlmProviderId,
-  PersonaId,
-  SttProviderId,
-  TestConnectionOutcome,
+import {
+  getSttProviderLabel,
+  type ApiKeyProvider,
+  type LlmErrorCategory,
+  type LlmProviderId,
+  type PersonaId,
+  type SttProviderId,
+  type TestConnectionOutcome,
 } from "./types";
 
 export type FeedbackTone = "info" | "success" | "warning" | "error";
@@ -488,8 +489,7 @@ export function formatSttError(
   opts: { secrets?: (string | undefined)[]; status?: number; missingKey?: boolean } = {},
 ): FormattedFeedback {
   const raw = sanitizeErrorText(err, opts.secrets);
-  const label =
-    provider === "groq" ? "Groq" : provider === "openai" ? "OpenAI" : "Local Whisper";
+  const label = getSttProviderLabel(provider);
 
   if (opts.missingKey) {
     return {
@@ -509,7 +509,7 @@ export function formatSttError(
         tone: "warning",
         title: "Local Whisper model not installed",
         message:
-          "Local Whisper needs a downloaded speech model (~43 MB) before transcribing. Open Speech recognition settings to install and verify it, or switch to Groq / OpenAI STT.",
+          "Local Whisper needs a downloaded speech model (~43 MB) before transcribing. Open Speech recognition settings to install and verify it, or switch to a fast online provider (Groq, Deepgram, Fireworks, Gemini, or OpenAI).",
         blocking: true,
         action: { label: "Install Whisper", kind: "open-speech-settings" },
       };

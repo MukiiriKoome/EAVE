@@ -32,6 +32,7 @@ const API_KEY_PROVIDERS: ApiKeyProvider[] = [
   "gemini",
   "groq",
   "fireworks",
+  "deepgram",
   "openai-compatible",
 ];
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { LocalWhisperStatus } from "@shared/whisperModels";
+import { getSttProviderLabel, STT_PROVIDER_CATALOG } from "@shared/types";
 import { formatAudioFeedback } from "@shared/feedback";
 import { AudioProbe, formatAudioError } from "../lib/audio";
 import { feedback } from "../lib/feedbackService";
@@ -454,9 +455,12 @@ export function SetupPopover({
                   : whisperStatus
                     ? "needs-attention"
                     : "not-configured"
-                : settings.apiKeyStatus[settings.stt.provider]?.configured
-                  ? "ready"
-                  : "needs-attention"
+                : (() => {
+                    const keyP = STT_PROVIDER_CATALOG[settings.stt.provider]?.apiKeyProvider;
+                    return !keyP || settings.apiKeyStatus[keyP]?.configured
+                      ? "ready"
+                      : "needs-attention";
+                  })()
             }
           />
           <div className="min-w-0 flex-1">
@@ -472,7 +476,14 @@ export function SetupPopover({
                       : whisperStatus
                         ? "Local Whisper not installed"
                         : "Local Whisper"
-                : `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} Cloud Whisper`}
+                : (() => {
+                    const sttLabel = getSttProviderLabel(settings.stt.provider);
+                    const keyP = STT_PROVIDER_CATALOG[settings.stt.provider]?.apiKeyProvider;
+                    const configured = !keyP || Boolean(settings.apiKeyStatus[keyP]?.configured);
+                    return configured
+                      ? `${sttLabel} online transcription ready`
+                      : `${sttLabel} API key needed`;
+                  })()}
             </div>
           </div>
           <Button

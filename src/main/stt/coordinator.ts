@@ -1,26 +1,52 @@
 import { randomUUID } from "node:crypto";
+import { formatSttError, redactSecrets } from "../../shared/feedback";
 import {
+  isCloudSttProvider,
+  STT_DEFAULT_MODELS,
   STT_MODEL_SUGGESTIONS,
+  type ApiKeyProvider,
+  type CloudSttProviderId,
   type SttProviderId,
   type SttTranscribeRequest,
   type SttTranscribeResult,
 } from "../../shared/types";
 
 export const CLOUD_STT_ENDPOINTS: Record<
-  "openai" | "groq",
-  { url: string; keyName: "openai" | "groq"; defaultModel: string }
+  CloudSttProviderId,
+  { url: string; keyName: ApiKeyProvider; defaultModel: string }
 > = {
-  openai: {
-    url: "https://api.openai.com/v1/audio/transcriptions",
-    keyName: "openai",
-    defaultModel: "whisper-1",
-  },
   groq: {
     url: "https://api.groq.com/openai/v1/audio/transcriptions",
     keyName: "groq",
-    defaultModel: "whisper-large-v3-turbo",
+    defaultModel: STT_DEFAULT_MODELS.groq,
+  },
+  deepgram: {
+    url: "https://api.deepgram.com/v1/listen",
+    keyName: "deepgram",
+    defaultModel: STT_DEFAULT_MODELS.deepgram,
+  },
+  fireworks: {
+    url: "https://audio-turbo.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions",
+    keyName: "fireworks",
+    defaultModel: STT_DEFAULT_MODELS.fireworks,
+  },
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models",
+    keyName: "gemini",
+    defaultModel: STT_DEFAULT_MODELS.gemini,
+  },
+  openai: {
+    url: "https://api.openai.com/v1/audio/transcriptions",
+    keyName: "openai",
+    defaultModel: STT_DEFAULT_MODELS.openai,
   },
 };
+
+export function resolveFireworksSttUrl(model: string): string {
+  return model.toLowerCase().includes("turbo")
+    ? "https://audio-turbo.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions"
+    : "https://audio-prod.us-virginia-1.direct.fireworks.ai/v1/audio/transcriptions";
+}
 
 /**
  * Resolves a provider-compatible cloud STT model ID, rejecting local HuggingFace IDs
@@ -172,4 +198,204 @@ export function createCloudSttCoordinator(deps: CloudSttCoordinatorDeps): CloudS
     abortAll,
     activeCount: () => active.size,
   };
+}
+
+export interface CloudSttExecutionDeps {
+  getApiKey: (keyName: ApiKeyProvider) => string;
+  getAllSecrets: () => string[];
+  timeoutMs?: number;
+}
+
+const DEFAULT_STT_TIMEOUT_MS = 20_000;
+
+function extractCloudTranscript(provider: CloudSttProviderId, payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "";
+  if (provider === "deepgram") {
+    const dg = payload as {
+      results?: { channels?: Array<{ alternatives?: Array<{ transcript?: unknown }> }> };
+    };
+    const transcript = dg.results?.channels?.[0]?.alternatives?.[0]?.transcript;
+    return typeof transcript === "string" ? transcript.trim() : "";
+  }
+  if (provider === "gemini") {
+    const gem = payload as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>;
+    };
+    const parts = gem.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return "";
+    return parts
+      .map((p) => (typeof p?.text === "string" ? p.text : ""))
+      .join("")
+      .trim();
+  }
+  const openaiLike = payload as { text?: unknown };
+  return typeof openaiLike.text === "string" ? openaiLike.text.trim() : "";
+}
+
+function buildCloudFetchInit(
+  provider: CloudSttProviderId,
+  model: string,
+  req: SttTranscribeRequest,
+  key: string,
+  signal: AbortSignal,
+): { url: string; init: RequestInit } {
+  const cfg = CLOUD_STT_ENDPOINTS[provider];
+  const lang = req.language.trim();
+
+  if (provider === "deepgram") {
+    const url = new URL(cfg.url);
+    url.searchParams.set("model", model);
+    url.searchParams.set("smart_format", "true");
+    url.searchParams.set("punctuate", "true");
+    if (lang && lang !== "auto") {
+      url.searchParams.set("language", lang);
+    } else {
+      url.searchParams.set("detect_language", "true");
+    }
+    return {
+      url: url.toString(),
+      init: {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${key}`,
+          "Content-Type": "audio/wav",
+        },
+        body: new Uint8Array(req.wav),
+        signal,
+      },
+    };
+  }
+
+  if (provider === "gemini") {
+    const prompt =
+      lang && lang !== "auto"
+        ? `Transcribe the spoken audio verbatim (language hint: ${lang}). Return only the spoken words with standard punctuation and no commentary. If there is no speech, return an empty string.`
+        : "Transcribe the spoken audio verbatim. Return only the spoken words with standard punctuation and no commentary. If there is no speech, return an empty string.";
+    return {
+      url: `${cfg.url}/${encodeURIComponent(model)}:generateContent`,
+      init: {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": key,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: "audio/wav",
+                    data: Buffer.from(req.wav).toString("base64"),
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        }),
+        signal,
+      },
+    };
+  }
+
+  const form = new FormData();
+  form.append("file", new Blob([req.wav], { type: "audio/wav" }), "audio.wav");
+  form.append("model", model);
+  form.append("response_format", "json");
+  if (lang && lang !== "auto") form.append("language", lang);
+
+  return {
+    url: provider === "fireworks" ? resolveFireworksSttUrl(model) : cfg.url,
+    init: {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+      signal,
+    },
+  };
+}
+
+/**
+ * Pure main-process cloud STT executor supporting Groq, Deepgram, Fireworks AI,
+ * Google Gemini, and OpenAI with uniform abort, timeout, and secret redaction.
+ */
+export async function executeCloudSttRequest(
+  req: SttTranscribeRequest,
+  deps: CloudSttExecutionDeps,
+  callerSignal?: AbortSignal,
+  fetchFn: typeof fetch = fetch,
+): Promise<SttTranscribeResult> {
+  if (!isCloudSttProvider(req.provider)) {
+    return {
+      text: "",
+      error:
+        "Selected speech recognition provider isn't supported. Choose Local Whisper, Groq, Deepgram, Fireworks AI, Google Gemini, or OpenAI in Settings.",
+    };
+  }
+
+  if (callerSignal?.aborted) {
+    return { text: "", cancelled: true, error: "Cancelled" };
+  }
+
+  const cfg = CLOUD_STT_ENDPOINTS[req.provider];
+  const key = deps.getApiKey(cfg.keyName).trim();
+  const initialSecrets = deps.getAllSecrets();
+  if (!key) {
+    return {
+      text: "",
+      error: formatSttError(req.provider, null, { missingKey: true }).message,
+    };
+  }
+
+  const collectSecrets = (): string[] =>
+    Array.from(new Set([key, ...initialSecrets, ...deps.getAllSecrets()].filter(Boolean)));
+
+  const model = resolveCloudSttModel(req.provider, req.model, cfg.defaultModel);
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = (): void => controller.abort();
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_STT_TIMEOUT_MS;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const { url, init } = buildCloudFetchInit(req.provider, model, req, key, controller.signal);
+    const res = await fetchFn(url, init);
+    if (callerSignal?.aborted) {
+      return { text: "", cancelled: true, error: "Cancelled" };
+    }
+    if (!res.ok) {
+      const secrets = collectSecrets();
+      const body = redactSecrets((await res.text()).slice(0, 240), secrets);
+      console.warn(`[stt:${req.provider}] HTTP ${res.status}:`, body);
+      return {
+        text: "",
+        error: formatSttError(req.provider, body, { status: res.status, secrets }).message,
+      };
+    }
+    const data: unknown = await res.json();
+    if (callerSignal?.aborted) {
+      return { text: "", cancelled: true, error: "Cancelled" };
+    }
+    return { text: extractCloudTranscript(req.provider, data) };
+  } catch (err) {
+    if (callerSignal?.aborted && !timedOut) {
+      return { text: "", cancelled: true, error: "Cancelled" };
+    }
+    const secrets = collectSecrets();
+    const detail = redactSecrets(err instanceof Error ? err.message : String(err), secrets);
+    console.warn(`[stt:${req.provider}] transcription failed:`, detail);
+    return {
+      text: "",
+      error: formatSttError(req.provider, err, { secrets }).message,
+    };
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
 }

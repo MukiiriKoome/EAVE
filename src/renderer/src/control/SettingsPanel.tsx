@@ -19,8 +19,10 @@ import {
   type FeedbackActionKind,
 } from "@shared/feedback";
 import {
+  isCloudSttProvider,
   STT_DEFAULT_MODELS,
   STT_MODEL_SUGGESTIONS,
+  STT_PROVIDER_CATALOG,
   type CommunicationStylePreference,
   type PersonaId,
   type PlatformInfo,
@@ -42,6 +44,7 @@ import {
 } from "@shared/tts";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
+import { createSyntheticTestWav } from "../lib/stt";
 import { ttsController, useTtsPlayback } from "../lib/ttsController";
 import {
   formatProviderLabel,
@@ -52,6 +55,7 @@ import {
 import type { CareerSection } from "../career/CareerWorkspace";
 import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
+import { SecureKeyField } from "../components/SecureKeyField";
 import { WhisperSetupCard } from "../components/WhisperSetupCard";
 import { HowEaveWorks } from "../components/HowEaveWorks";
 import {
@@ -214,6 +218,9 @@ export function SettingsPanel({
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+  const [sttTesting, setSttTesting] = useState(false);
+  const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [savingSttConsent, setSavingSttConsent] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [resetCareerDialogOpen, setResetCareerDialogOpen] = useState(false);
   const [clearContextDialogOpen, setClearContextDialogOpen] = useState(false);
@@ -290,10 +297,78 @@ export function SettingsPanel({
   };
 
   const handleSttProviderChange = async (provider: SttProviderId): Promise<void> => {
+    setSttTestResult(null);
     const suggestions = STT_MODEL_SUGGESTIONS[provider];
     const keepModel = suggestions.includes(settings.stt.model);
     const nextModel = keepModel ? settings.stt.model : STT_DEFAULT_MODELS[provider];
     await savePatch({ stt: { provider, model: nextModel } });
+  };
+
+  const runSttTest = async (): Promise<void> => {
+    if (!isCloudSttProvider(settings.stt.provider)) return;
+    const activeProvider = settings.stt.provider;
+    const meta = STT_PROVIDER_CATALOG[activeProvider];
+    setSttTesting(true);
+    setSttTestResult(null);
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const wav = createSyntheticTestWav(0.5, 16000);
+      const res = await window.keet.stt.transcribe({
+        provider: activeProvider,
+        model: settings.stt.model || STT_DEFAULT_MODELS[activeProvider],
+        language: settings.stt.language || "auto",
+        wav,
+        requestId: `settings-stt-test-${Date.now()}`,
+      });
+      const elapsedMs = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+      );
+      if (res.cancelled) {
+        setSttTestResult({ ok: false, message: "Speech test cancelled." });
+      } else if (res.error) {
+        setSttTestResult({ ok: false, message: res.error });
+      } else {
+        setSttTestResult({
+          ok: true,
+          message: `Connected to ${meta.shortLabel} (${settings.stt.model || STT_DEFAULT_MODELS[activeProvider]}) · ${elapsedMs} ms round-trip.`,
+        });
+      }
+    } catch (err) {
+      setSttTestResult({
+        ok: false,
+        message:
+          sanitizeErrorText(err) ||
+          `Could not reach ${meta.shortLabel} speech recognition. Check your key and connection.`,
+      });
+    } finally {
+      setSttTesting(false);
+    }
+  };
+
+  const enableExternalAiForStt = async (): Promise<void> => {
+    if (!career) return;
+    setSavingSttConsent(true);
+    try {
+      const saved = await window.keet.career.save({
+        ...career,
+        updatedAt: Date.now(),
+        contextSettings: {
+          ...career.contextSettings,
+          allowExternalAiProcessing: true,
+        },
+      });
+      setCareer(saved);
+      setSttTestResult(null);
+      feedback.success("External AI processing enabled", "stt:consent-enabled");
+    } catch (err) {
+      feedback.error(
+        sanitizeErrorText(err) || "Could not update External AI preference.",
+        "settings:save-failed",
+      );
+    } finally {
+      setSavingSttConsent(false);
+    }
   };
 
   const runTest = async (): Promise<void> => {
@@ -1041,84 +1116,152 @@ export function SettingsPanel({
               </SectionShell>
             )}
 
-            {section === "speech" && (
-              <SectionShell
-                title="Speech recognition"
-                description="Choose how Eave transcribes spoken audio in Conversation and Live Interview. Audio-to-text settings are separate from speech playback."
-              >
-                <SettingGroup>
-                  <div className="space-y-4 py-3.5">
-                    <Field label="Transcription provider">
-                      <Select
-                        value={settings.stt.provider}
-                        onChange={(e) => void handleSttProviderChange(e.target.value as SttProviderId)}
-                        options={[
-                          ["local-whisper", "Local Whisper (On-device, private, no key)"],
-                          ["groq", "Groq Cloud (Fast Whisper API)"],
-                          ["openai", "OpenAI Cloud (Whisper / GPT-4o Transcribe)"],
-                        ]}
-                      />
-                    </Field>
+            {section === "speech" && (() => {
+              const sttProvider = settings.stt.provider;
+              const sttMeta = STT_PROVIDER_CATALOG[sttProvider];
+              const isCloudStt = isCloudSttProvider(sttProvider);
+              const apiKeyProvider = sttMeta.apiKeyProvider;
+              const sttKeyConfigured =
+                !apiKeyProvider || Boolean(settings.apiKeyStatus[apiKeyProvider]?.configured);
+              const externalBlocked = Boolean(
+                isCloudStt && career && !career.contextSettings.allowExternalAiProcessing,
+              );
+              const presetModels = STT_MODEL_SUGGESTIONS[sttProvider] ?? [];
+              const modelOptions: [string, string][] = presetModels.map((m) => [m, m]);
+              if (settings.stt.model && !presetModels.includes(settings.stt.model)) {
+                modelOptions.unshift([settings.stt.model, `${settings.stt.model} (custom)`]);
+              }
+              return (
+                <SectionShell
+                  title="Speech recognition"
+                  description="Choose how Eave transcribes spoken audio in Conversation and Live Interview. Pick a fast online provider for sub-second speed, or Local Whisper for offline CPU privacy."
+                >
+                  <SettingGroup>
+                    <div className="space-y-4 py-3.5">
+                      <Field label="Transcription provider" hint={sttMeta.description}>
+                        <Select
+                          value={sttProvider}
+                          onChange={(e) => void handleSttProviderChange(e.target.value as SttProviderId)}
+                          options={[
+                            ["groq", "Groq Cloud — Ultra-fast (~200 ms, free tier)"],
+                            ["deepgram", "Deepgram — Ultra-fast Nova-3 (~150–300 ms)"],
+                            ["fireworks", "Fireworks AI — Ultra-fast Whisper (~200 ms)"],
+                            ["gemini", "Google Gemini — Fast (reuses Gemini key)"],
+                            ["openai", "OpenAI Cloud — GPT-4o Transcribe / Whisper"],
+                            ["local-whisper", "Local Whisper — Offline on-device (CPU, no key)"],
+                          ]}
+                        />
+                      </Field>
 
-                    {settings.stt.provider === "local-whisper" ? (
-                      <WhisperSetupCard settings={settings} onSettingsUpdated={setSettings} />
-                    ) : (
-                      <>
-                        <Field label="Cloud speech model">
-                          <DebouncedInput
-                            value={settings.stt.model}
-                            onCommit={(v) => void savePatch({ stt: { model: v } })}
-                            list="stt-models"
+                      {sttProvider === "local-whisper" ? (
+                        <>
+                          <WhisperSetupCard settings={settings} onSettingsUpdated={setSettings} />
+                          <Notice
+                            tone="info"
+                            compact
+                            title="Need faster transcription?"
+                            message="Local Whisper runs on your laptop CPU and can take several seconds per utterance. Switch to Groq, Deepgram, Fireworks AI, Google Gemini, or OpenAI above for sub-second online speed."
                           />
-                          <datalist id="stt-models">
-                            {(STT_MODEL_SUGGESTIONS[settings.stt.provider] ?? []).map((m) => (
-                              <option key={m} value={m} />
-                            ))}
-                          </datalist>
-                        </Field>
-                        <Notice
-                          tone="info"
-                          compact
-                          title={`Cloud transcription (${settings.stt.provider === "groq" ? "Groq" : "OpenAI"})`}
-                          message="Recorded utterances are sent over HTTPS to your selected cloud provider for transcription."
-                        />
-                      </>
-                    )}
+                        </>
+                      ) : (
+                        <>
+                          <Field label="Speech model">
+                            <Select
+                              value={settings.stt.model || STT_DEFAULT_MODELS[sttProvider]}
+                              onChange={(e) => void savePatch({ stt: { model: e.target.value } })}
+                              options={modelOptions}
+                            />
+                          </Field>
 
-                    <Field
-                      label="Language"
-                      hint={
-                        settings.stt.provider === "local-whisper" &&
-                        settings.stt.model.endsWith(".en")
-                          ? "English-only Whisper models always use English automatically."
-                          : 'Use "auto" to detect automatically, or an ISO code like "en" or "es".'
-                      }
-                    >
-                      <DebouncedInput
-                        value={settings.stt.language}
-                        onCommit={(v) => void savePatch({ stt: { language: v || "auto" } })}
-                        placeholder="auto"
-                      />
-                    </Field>
+                          {apiKeyProvider && (
+                            <SecureKeyField
+                              provider={apiKeyProvider}
+                              label={sttMeta.shortLabel}
+                              description={
+                                sttMeta.sharedWithLlm
+                                  ? `Shared with ${sttMeta.shortLabel} in AI providers — enter once and use for both speech and AI.`
+                                  : `Stored encrypted locally for ${sttMeta.label} speech recognition.`
+                              }
+                              keyUrl={sttMeta.apiKeyUrl}
+                              keyUrlLabel={sttMeta.apiKeyUrlLabel}
+                              status={
+                                settings.apiKeyStatus[apiKeyProvider] ?? {
+                                  configured: false,
+                                  hint: "",
+                                }
+                              }
+                              keyStorageEncrypted={settings.keyStorageEncrypted}
+                              onSaved={(next) => {
+                                setSettings(next);
+                                setSttTestResult(null);
+                              }}
+                            />
+                          )}
 
-                    {settings.stt.provider !== "local-whisper" &&
-                      !settings.apiKeyStatus[settings.stt.provider]?.configured && (
-                        <Notice
-                          tone="warning"
-                          compact
-                          title={`${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} API key required for cloud speech recognition`}
-                          message="Configure your key under AI providers to transcribe with cloud Whisper, or switch back to Local Whisper."
-                          action={
-                            <Button variant="secondary" size="xs" onClick={() => setSection("ai")}>
-                              Open AI providers
+                          {externalBlocked && (
+                            <Notice
+                              tone="warning"
+                              compact
+                              title="External AI processing is currently off"
+                              message="Online speech recognition sends recorded audio over HTTPS. Enable External AI processing to transcribe with cloud providers, or switch to Local Whisper."
+                              action={
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  loading={savingSttConsent}
+                                  onClick={() => void enableExternalAiForStt()}
+                                >
+                                  Enable External AI
+                                </Button>
+                              }
+                            />
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-bg-surface px-3.5 py-2.5">
+                            <p className="min-w-0 flex-1 font-caption2 leading-relaxed text-ink-muted">
+                              Utterances are sent directly over HTTPS to {sttMeta.label} ({sttMeta.speedTag}).
+                            </p>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              loading={sttTesting}
+                              disabled={!sttKeyConfigured || externalBlocked}
+                              onClick={() => void runSttTest()}
+                            >
+                              Test transcription
                             </Button>
-                          }
-                        />
+                          </div>
+
+                          {sttTestResult && (
+                            <Notice
+                              tone={sttTestResult.ok ? "success" : "error"}
+                              compact
+                              message={sttTestResult.message}
+                            />
+                          )}
+                        </>
                       )}
-                  </div>
-                </SettingGroup>
-              </SectionShell>
-            )}
+
+                      <Field
+                        label="Language"
+                        hint={
+                          sttProvider === "local-whisper" &&
+                          settings.stt.model.endsWith(".en")
+                            ? "English-only Whisper models always use English automatically."
+                            : 'Use "auto" to detect automatically, or an ISO code like "en" or "es".'
+                        }
+                      >
+                        <DebouncedInput
+                          value={settings.stt.language}
+                          onCommit={(v) => void savePatch({ stt: { language: v || "auto" } })}
+                          placeholder="auto"
+                        />
+                      </Field>
+                    </div>
+                  </SettingGroup>
+                </SectionShell>
+              );
+            })()}
 
             {section === "tts" && (() => {
               const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings.tts ?? {}) };
@@ -1397,7 +1540,7 @@ export function SettingsPanel({
                             </div>
                           </div>
                         </button>
-                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line-subtle/70 pt-2 font-caption2">
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line-subtle pt-2 font-caption2">
                           <span
                             className={
                               effectiveCareerActive ? "text-state-success font-medium" : "text-ink-muted"
