@@ -1161,6 +1161,7 @@ export function ControlApp(): JSX.Element {
   const handleNewChat = useCallback(async (): Promise<void> => {
     const st = useStore.getState();
     if (st.answering) return;
+    ttsController.stop();
     await flushConversationSave();
     pipelineRef.current?.endSession("clear-session");
     setLastFocus("");
@@ -1176,6 +1177,7 @@ export function ControlApp(): JSX.Element {
       const st = useStore.getState();
       if (st.answering || st.listening) return;
       if (!st.temporaryChat && st.activeThreadId === threadId) return;
+      ttsController.stop();
       await flushConversationSave();
       const loaded = await window.keet.conversation?.getThread?.(threadId).catch(() => null);
       if (!loaded) return;
@@ -1233,6 +1235,7 @@ export function ControlApp(): JSX.Element {
       if (!res) return;
       useStore.getState().setConversationThreads(res.threads);
       if (useStore.getState().activeThreadId === threadId) {
+        ttsController.stop();
         pipelineRef.current?.endSession("clear-session");
         setLastFocus("");
         useStore.getState().clearConversation();
@@ -1259,6 +1262,7 @@ export function ControlApp(): JSX.Element {
   const handleToggleTemporaryChat = useCallback(async (): Promise<void> => {
     const st = useStore.getState();
     if (st.answering) return;
+    ttsController.stop();
     if (!st.temporaryChat) {
       await flushConversationSave();
     }
@@ -1266,7 +1270,11 @@ export function ControlApp(): JSX.Element {
     setLastFocus("");
     const latest = useStore.getState();
     latest.clearConversation();
-    latest.setTemporaryChat(!st.temporaryChat);
+    const nextTemporary = !st.temporaryChat;
+    latest.setTemporaryChat(nextTemporary);
+    if (!nextTemporary) {
+      await window.keet.conversation?.setActive?.(null).catch(() => undefined);
+    }
   }, [flushConversationSave]);
 
   const handleEditAndResend = useCallback(

@@ -779,49 +779,105 @@ export function Tooltip({
   delayMs?: number;
 }): JSX.Element {
   const [isVisible, setIsVisible] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const tooltipId = useId();
   const timeoutRef = useRef<number | null>(null);
-  const childRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
 
   // Only one child element is allowed
   const child = React.Children.only(children) as React.ReactElement;
 
-  const showTooltip = () => {
+  const showTooltip = useCallback(() => {
     if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
     timeoutRef.current = window.setTimeout(() => setIsVisible(true), delayMs);
-  };
+  }, [delayMs]);
 
-  const hideTooltip = () => {
+  const hideTooltip = useCallback(() => {
     if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
+    timeoutRef.current = null;
     setIsVisible(false);
-  };
+    setPos(null);
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       hideTooltip();
-      childRef.current?.blur();
+      (e.currentTarget as HTMLElement | null)?.blur?.();
     }
   };
 
-  const handleFocus = () => {
-    showTooltip();
-  };
-
-  const handleBlur = () => {
-    hideTooltip();
-  };
-
-  // Cleanup on unmount
+  // Cleanup timer on unmount
   useEffect(() => {
     return () => {
       if (timeoutRef.current) window.clearTimeout(timeoutRef.current);
     };
   }, []);
 
-  // Clone child with enhanced props
+  // Keep tooltip clamped inside viewport edges and auto-flip when needed
+  useLayoutEffect(() => {
+    if (!isVisible) {
+      setPos(null);
+      return;
+    }
+    const triggerEl = triggerRef.current;
+    const tipEl = tooltipRef.current;
+    if (!triggerEl || !tipEl || typeof window === "undefined") return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+    const margin = 10;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = triggerRect.left + triggerRect.width / 2 - tipRect.width / 2;
+    left = Math.max(margin, Math.min(left, vw - tipRect.width - margin));
+
+    let top =
+      side === "top"
+        ? triggerRect.top - gap - tipRect.height
+        : triggerRect.bottom + gap;
+
+    if (
+      side === "bottom" &&
+      top + tipRect.height > vh - margin &&
+      triggerRect.top - gap - tipRect.height >= margin
+    ) {
+      top = triggerRect.top - gap - tipRect.height;
+    } else if (
+      side === "top" &&
+      top < margin &&
+      triggerRect.bottom + gap + tipRect.height <= vh - margin
+    ) {
+      top = triggerRect.bottom + gap;
+    }
+
+    top = Math.max(margin, Math.min(top, vh - tipRect.height - margin));
+    setPos({ left, top });
+  }, [isVisible, label, side]);
+
+  // Dismiss on scroll, resize, window blur, or Escape
+  useEffect(() => {
+    if (!isVisible || typeof window === "undefined") return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") hideTooltip();
+    };
+    window.addEventListener("scroll", hideTooltip, { capture: true, passive: true });
+    window.addEventListener("resize", hideTooltip);
+    window.addEventListener("blur", hideTooltip);
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("scroll", hideTooltip, true);
+      window.removeEventListener("resize", hideTooltip);
+      window.removeEventListener("blur", hideTooltip);
+      window.removeEventListener("keydown", onEscape);
+    };
+  }, [isVisible, hideTooltip]);
+
+  // Clone child with enhanced props (preserving any child ref)
   const enhancedChild = React.cloneElement(child, {
-    ref: childRef,
-    "aria-describedby": isVisible ? tooltipId : undefined,
+    "aria-describedby": isVisible ? tooltipId : child.props["aria-describedby"],
     onMouseEnter: (e: React.MouseEvent) => {
       if (!child.props.disabled) {
         child.props.onMouseEnter?.(e);
@@ -835,12 +891,12 @@ export function Tooltip({
     onFocus: (e: React.FocusEvent) => {
       if (!child.props.disabled) {
         child.props.onFocus?.(e);
-        handleFocus();
+        showTooltip();
       }
     },
     onBlur: (e: React.FocusEvent) => {
       child.props.onBlur?.(e);
-      handleBlur();
+      hideTooltip();
     },
     onKeyDown: (e: React.KeyboardEvent) => {
       child.props.onKeyDown?.(e);
@@ -848,20 +904,30 @@ export function Tooltip({
     },
   });
 
+  const tooltipNode =
+    isVisible && typeof document !== "undefined"
+      ? createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            style={
+              pos
+                ? { left: `${pos.left}px`, top: `${pos.top}px`, visibility: "visible" }
+                : { left: "0px", top: "0px", visibility: "hidden" }
+            }
+            className="pointer-events-none fixed z-[var(--z-tooltip)] max-w-[min(280px,calc(100vw-20px))] whitespace-normal rounded-md border border-line bg-bg-popover px-2.5 py-1 text-center font-caption2 font-medium leading-snug text-ink-primary shadow-popover"
+          >
+            {label}
+          </span>,
+          document.body,
+        )
+      : null;
+
   return (
-    <span className="relative inline-flex">
+    <span ref={triggerRef} className="inline-flex">
       {enhancedChild}
-      {isVisible && (
-        <span
-          id={tooltipId}
-          role="tooltip"
-          className={`pointer-events-none absolute left-1/2 z-[var(--z-popover)] -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-bg-popover px-2 py-1 font-caption2 font-medium text-ink-primary shadow-popover animate-fade-in ${
-            side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
-          }`}
-        >
-          {label}
-        </span>
-      )}
+      {tooltipNode}
     </span>
   );
 }
@@ -1064,14 +1130,14 @@ export function ToastViewport({
   const posClasses =
     placement === "bottom-right"
       ? "bottom-3 right-3 gap-2"
-      : "top-[64px] right-5 gap-3";
+      : "top-[64px] right-3 sm:right-5 gap-3";
 
   return (
     <div
       role="region"
       aria-label="Notifications"
       aria-live="polite"
-      className={`pointer-events-none fixed z-[var(--z-toast)] flex flex-col items-end ${posClasses} ${className}`}
+      className={`pointer-events-none fixed z-[var(--z-toast)] flex max-w-[calc(100vw-1.5rem)] flex-col items-end ${posClasses} ${className}`}
     >
       {mappedToasts.map((toast) => (
         <Toast

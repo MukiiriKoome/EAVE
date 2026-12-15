@@ -11,9 +11,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Clock,
   Copy,
   Edit,
+  EyeOff,
   Loader2,
   PanelLeft,
   Plus,
@@ -130,6 +130,11 @@ export function ConversationChatView({
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
+    setEditingTitle(false);
+    setEditingMsgIndex(null);
+  }, [activeThreadId, temporaryChat]);
+
+  useEffect(() => {
     feedEndRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, answering, answer.length]);
 
@@ -211,6 +216,28 @@ export function ConversationChatView({
         data-testid="conversation-message-feed"
         className="mx-auto w-full max-w-[760px] space-y-6 px-4 pb-8 pt-6 sm:px-6"
       >
+        {temporaryChat && visibleMessages.length > 0 && (
+          <div
+            data-testid="temporary-chat-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-state-warning-border bg-state-warning-soft px-3.5 py-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-2 font-caption1 text-ink-primary">
+              <EyeOff size={14} className="shrink-0 text-state-warning" aria-hidden="true" />
+              <span>
+                <strong className="font-medium text-state-warning">Temporary chat</strong>
+                {" — messages stay only for this session and won't be saved to history."}
+              </span>
+            </div>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={answering}
+              onClick={onToggleTemporaryChat}
+            >
+              Switch to saved chat
+            </Button>
+          </div>
+        )}
         {visibleMessages.map((msg, idx) => {
           if (msg.role === "user") {
             const isEditingThis = editingMsgIndex === idx;
@@ -259,7 +286,7 @@ export function ConversationChatView({
                   </div>
                 ) : (
                   <div className="flex max-w-[82%] flex-col items-end gap-1">
-                    <div className="rounded-2xl rounded-tr-sm border border-line-subtle bg-bg-surface px-4 py-2.5 font-body leading-relaxed text-ink-primary whitespace-pre-wrap">
+                    <div className="max-w-full break-words [overflow-wrap:anywhere] rounded-2xl rounded-tr-sm border border-line-subtle bg-bg-surface px-4 py-2.5 font-body leading-relaxed text-ink-primary whitespace-pre-wrap">
                       {msg.text}
                     </div>
                     <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -585,10 +612,29 @@ export function ConversationChatView({
               className="h-7 min-w-[180px] rounded-md border border-accent-border bg-bg-surface px-2 font-body-strong text-ink-primary outline-none"
             />
           ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {temporaryChat && (
+                <EyeOff size={14} className="shrink-0 text-state-warning" aria-hidden="true" />
+              )}
               <span className="truncate font-body-strong text-ink-primary">
                 {temporaryChat ? "Temporary chat" : activeThreadTitle || "New conversation"}
               </span>
+              {temporaryChat ? (
+                <span
+                  data-testid="conversation-mode-pill"
+                  className="inline-flex shrink-0 items-center rounded-full border border-dashed border-state-warning-border bg-state-warning-soft px-2 py-0.5 font-caption2 font-medium text-state-warning"
+                >
+                  Not saved
+                </span>
+              ) : (
+                <span
+                  data-testid="conversation-mode-pill"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-muted"
+                >
+                  <Check size={10} aria-hidden="true" />
+                  <span>{activeThreadId ? "Saved" : "Auto-saves"}</span>
+                </span>
+              )}
               {activeThreadId && !temporaryChat && (
                 <button
                   type="button"
@@ -630,28 +676,54 @@ export function ConversationChatView({
               <span className="hidden sm:inline">New chat</span>
             </Button>
           )}
-          <Tooltip
-            label={
-              temporaryChat
-                ? "Temporary chat enabled — messages won't be saved to history"
-                : "Enable temporary chat (not saved to history)"
-            }
+          <div
+            role="group"
+            aria-label="Chat persistence mode"
+            className="inline-flex items-center rounded-lg border border-line-subtle bg-bg-subtle p-0.5"
           >
-            <Button
-              variant={temporaryChat ? "secondary" : "ghost"}
-              size="xs"
-              data-testid="temporary-chat-toggle"
-              aria-pressed={temporaryChat}
-              disabled={answering}
-              onClick={onToggleTemporaryChat}
-              className={temporaryChat ? "border-accent-border bg-accent-tint text-accent-text" : ""}
+            <Tooltip label="Saved chat — automatically stored in your local sidebar history">
+              <button
+                type="button"
+                data-testid="saved-chat-toggle"
+                aria-pressed={!temporaryChat}
+                disabled={answering}
+                onClick={() => {
+                  if (temporaryChat) onToggleTemporaryChat();
+                }}
+                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-caption1 transition-colors disabled:opacity-50 ${
+                  !temporaryChat
+                    ? "bg-bg-surface font-medium text-ink-primary shadow-xs"
+                    : "text-ink-muted hover:text-ink-primary"
+                } ${FOCUS_RING}`}
+              >
+                <Check size={12} aria-hidden="true" />
+                <span className="hidden sm:inline">Saved</span>
+              </button>
+            </Tooltip>
+            <Tooltip
+              label={
+                temporaryChat
+                  ? "Temporary chat active — messages won't be saved to history"
+                  : "Switch to temporary chat (not saved to history)"
+              }
             >
-              <Clock size={13} />
-              <span className="hidden sm:inline">
-                {temporaryChat ? "Temporary on" : "Temporary"}
-              </span>
-            </Button>
-          </Tooltip>
+              <button
+                type="button"
+                data-testid="temporary-chat-toggle"
+                aria-pressed={temporaryChat}
+                disabled={answering}
+                onClick={onToggleTemporaryChat}
+                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-caption1 transition-colors disabled:opacity-50 ${
+                  temporaryChat
+                    ? "border border-dashed border-state-warning-border bg-state-warning-soft font-medium text-state-warning"
+                    : "border border-transparent text-ink-muted hover:text-ink-primary"
+                } ${FOCUS_RING}`}
+              >
+                <EyeOff size={12} aria-hidden="true" />
+                <span className="hidden sm:inline">Temporary</span>
+              </button>
+            </Tooltip>
+          </div>
         </div>
       </div>
 
@@ -660,16 +732,29 @@ export function ConversationChatView({
         {isEmpty ? (
           <div className="mx-auto flex h-full w-full max-w-[660px] flex-col justify-center px-5 py-8">
             <div className="space-y-2">
-              <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-accent-tint text-accent-text">
-                <EaveMark size={19} />
+              <div className="flex items-center gap-2.5">
+                {temporaryChat ? (
+                  <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-state-warning-border bg-state-warning-soft text-state-warning">
+                    <EyeOff size={18} aria-hidden="true" />
+                  </div>
+                ) : (
+                  <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-accent-tint text-accent-text">
+                    <EaveMark size={19} />
+                  </div>
+                )}
+                {temporaryChat && (
+                  <span className="inline-flex items-center rounded-full border border-dashed border-state-warning-border bg-state-warning-soft px-2.5 py-0.5 font-caption2 font-medium text-state-warning">
+                    Not saved to history
+                  </span>
+                )}
               </div>
               <h1 className="font-title2 font-medium tracking-[-0.015em] text-ink-primary">
                 {temporaryChat ? "Temporary chat" : "Ask Eave anything."}
               </h1>
               <p className="max-w-[52ch] font-body text-ink-secondary">
                 {temporaryChat
-                  ? "This chat stays only for this session and will not appear in your saved sidebar history."
-                  : "Start a persistent conversation, dictate with your microphone, or switch to Live Interview for real calls."}
+                  ? "Nothing you ask here is saved to disk or added to your sidebar history. Switch back to Saved anytime to keep conversations."
+                  : "Conversations save automatically to your local history so you can search, pin, and pick up right where you left off."}
               </p>
             </div>
 
@@ -741,7 +826,11 @@ export function ConversationChatView({
         <div className="mx-auto max-w-[760px] space-y-1.5">
           {dictationErrorNode}
           <div
-            className={`flex flex-col gap-1.5 rounded-2xl border bg-bg-surface px-3.5 py-2.5 shadow-surface transition-[border-color,box-shadow,background-color] duration-200 ${composerBorderClass}`}
+            className={`flex flex-col gap-1.5 rounded-2xl border px-3.5 py-2.5 shadow-surface transition-[border-color,box-shadow,background-color] duration-200 ${
+              temporaryChat && dictationPhase === "idle"
+                ? "border-dashed border-state-warning-border bg-bg-subtle"
+                : `bg-bg-surface ${composerBorderClass}`
+            }`}
           >
             <label htmlFor="prompt-input" className="visually-hidden">
               Ask Eave a question
@@ -775,13 +864,15 @@ export function ConversationChatView({
 
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
-                {dictationPhase !== "idle" && manualInput ? inlineDictationStatusNode : (
-                  <span className="font-caption2 text-ink-muted">
-                    {temporaryChat
-                      ? "Temporary chat · Won't be saved"
-                      : activeThreadId
-                        ? "Saved locally"
-                        : "Starts a saved chat"}
+                {dictationPhase !== "idle" && manualInput ? inlineDictationStatusNode : temporaryChat ? (
+                  <span className="inline-flex items-center gap-1.5 font-caption2 font-medium text-state-warning">
+                    <EyeOff size={11} aria-hidden="true" />
+                    <span>Temporary · Not saved to history</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 font-caption2 text-ink-muted">
+                    <Check size={11} aria-hidden="true" />
+                    <span>{activeThreadId ? "Saved locally to history" : "Saves automatically to history"}</span>
                   </span>
                 )}
               </div>
