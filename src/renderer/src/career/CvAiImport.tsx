@@ -757,7 +757,7 @@ export function CvAiImport({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {/* Current (My) Value */}
-          <div className={`rounded-lg border p-3 ${hasCurrent ? "bg-bg-surface" : "bg-bg-subtle/50"}`}>
+          <div className={`rounded-lg border p-3 ${hasCurrent ? "bg-bg-surface" : "bg-bg-subtle"}`}>
             <div className="flex items-center gap-1.5 font-caption2 text-ink-muted mb-2">
               <ShieldCheck size={10} strokeWidth={ICON_STROKE} className="text-state-success" />
               <span>My Record (Verified)</span>
@@ -768,7 +768,7 @@ export function CvAiImport({
           </div>
 
           {/* AI Extracted Value */}
-          <div className={`rounded-lg border p-3 ${hasAi ? "bg-accent-tint/30" : "bg-bg-subtle/50"}`}>
+          <div className={`rounded-lg border p-3 ${hasAi ? "bg-accent-tint" : "bg-bg-subtle"}`}>
             <div className="flex items-center gap-1.5 font-caption2 text-ink-muted mb-2">
               <Sparkles size={10} strokeWidth={ICON_STROKE} className="text-accent-text" />
               <span>AI Extracted (Suggested)</span>
@@ -1017,7 +1017,7 @@ export function CvAiImport({
                       </div>
                       <div className="space-y-2 max-h-60 overflow-y-auto">
                         {parsedData.experience.map((exp, idx) => (
-                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-3 font-caption1">
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint p-3 font-caption1">
                             <div className="font-medium text-ink-primary">
                               {exp.title} {exp.company ? ` @ ${exp.company}` : ""} {exp.dateRange ? `(${exp.dateRange})` : ""}
                             </div>
@@ -1042,7 +1042,7 @@ export function CvAiImport({
                       <div className="font-body-strong text-ink-primary">Education ({parsedData.education.length} entries)</div>
                       <div className="space-y-1">
                         {parsedData.education.map((edu, idx) => (
-                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-2 font-caption1">
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint p-2 font-caption1">
                             <div className="font-medium text-ink-primary">{edu.degree} — {edu.institution}</div>
                             {edu.dateRange && <div className="text-ink-secondary">{edu.dateRange}</div>}
                             {edu.details && <div className="text-ink-secondary">{edu.details}</div>}
@@ -1058,7 +1058,7 @@ export function CvAiImport({
                       <div className="font-body-strong text-ink-primary">Projects ({parsedData.projects.length} entries)</div>
                       <div className="space-y-1">
                         {parsedData.projects.map((proj, idx) => (
-                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint/30 p-2 font-caption1">
+                          <div key={idx} className="rounded-lg border border-line-subtle bg-accent-tint p-2 font-caption1">
                             <div className="font-medium text-ink-primary">{proj.name}</div>
                             {proj.description && <div className="text-ink-secondary">{proj.description.slice(0, 120)}…</div>}
                             {proj.technologies.length > 0 && <div className="text-ink-muted">Tech: {proj.technologies.join(", ")}</div>}

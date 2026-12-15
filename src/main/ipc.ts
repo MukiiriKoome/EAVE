@@ -97,9 +97,16 @@ import {
 } from "./careerStore";
 import {
   clearPersistedConversation,
+  deleteConversationThread,
+  getConversationThread,
+  listConversationThreads,
   loadPersistedConversation,
   registerConversationUserDataDirResolver,
+  renameConversationThread,
+  saveConversationThread,
   savePersistedConversation,
+  setActiveConversationThread,
+  setConversationThreadPinned,
 } from "./conversationStore";
 import { runCareerWorkflowWithTransport } from "./llm/careerLlm";
 import { safeSendToWebContents } from "./safeIpc";
@@ -172,6 +179,7 @@ const VALID_KEY_PROVIDERS = new Set<ApiKeyProvider>([
   "gemini",
   "groq",
   "fireworks",
+  "deepgram",
   "openai-compatible",
 ]);
 
@@ -1874,5 +1882,44 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.conversationClear, (e) => {
     assertTrustedSender(e, ["control"]);
     clearPersistedConversation();
+  });
+  ipcMain.handle(IPC.conversationList, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return listConversationThreads();
+  });
+  ipcMain.handle(IPC.conversationGetThread, (e, threadId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof threadId !== "string" || !threadId.trim()) return null;
+    return getConversationThread(threadId.trim());
+  });
+  ipcMain.handle(IPC.conversationSaveThread, (e, raw: unknown, opts: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const setActive =
+      opts && typeof opts === "object" && (opts as { setActive?: unknown }).setActive === false
+        ? false
+        : true;
+    return saveConversationThread(raw, { setActive });
+  });
+  ipcMain.handle(IPC.conversationRenameThread, (e, threadId: unknown, title: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof threadId !== "string" || typeof title !== "string") return null;
+    return renameConversationThread(threadId.trim(), title);
+  });
+  ipcMain.handle(IPC.conversationPinThread, (e, threadId: unknown, pinned: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof threadId !== "string" || typeof pinned !== "boolean") return null;
+    return setConversationThreadPinned(threadId.trim(), pinned);
+  });
+  ipcMain.handle(IPC.conversationDeleteThread, (e, threadId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    if (typeof threadId !== "string" || !threadId.trim()) {
+      return listConversationThreads();
+    }
+    return deleteConversationThread(threadId.trim());
+  });
+  ipcMain.handle(IPC.conversationSetActive, (e, threadId: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const id = typeof threadId === "string" && threadId.trim() ? threadId.trim() : null;
+    return setActiveConversationThread(id);
   });
 }

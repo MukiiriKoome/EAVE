@@ -10,8 +10,13 @@ export type Speaker = "you" | "them";
 
 export type SttProviderId =
   | "local-whisper" // in-renderer, transformers.js (Whisper) — private, no key
-  | "openai" // OpenAI audio/transcriptions (whisper-1 / gpt-4o-transcribe)
-  | "groq"; // Groq whisper-large-v3-turbo — fast + cheap cloud
+  | "groq" // Groq whisper-large-v3-turbo — ultra-fast cloud
+  | "deepgram" // Deepgram Nova-3 — ultra-fast streaming/prerecorded cloud
+  | "fireworks" // Fireworks AI Whisper Turbo — ultra-fast cloud
+  | "gemini" // Google Gemini audio transcription (reuses Gemini key)
+  | "openai"; // OpenAI audio/transcriptions (gpt-4o-mini-transcribe / whisper-1)
+
+export type CloudSttProviderId = Exclude<SttProviderId, "local-whisper">;
 
 export type ApiKeyProvider =
   | "anthropic"
@@ -19,6 +24,7 @@ export type ApiKeyProvider =
   | "gemini"
   | "groq"
   | "fireworks"
+  | "deepgram"
   | "openai-compatible";
 
 export interface ApiKeyStatus {
@@ -547,7 +553,10 @@ export const LLM_MODEL_SUGGESTIONS: Record<LlmProviderId, string[]> = {
 export const STT_DEFAULT_MODELS: Record<SttProviderId, string> = {
   "local-whisper": "Xenova/whisper-tiny.en",
   groq: "whisper-large-v3-turbo",
-  openai: "whisper-1",
+  deepgram: "nova-3",
+  fireworks: "whisper-v3-turbo",
+  gemini: "gemini-2.5-flash-lite",
+  openai: "gpt-4o-mini-transcribe",
 };
 
 export const STT_MODEL_SUGGESTIONS: Record<SttProviderId, string[]> = {
@@ -558,9 +567,124 @@ export const STT_MODEL_SUGGESTIONS: Record<SttProviderId, string[]> = {
     "Xenova/whisper-base",
     "Xenova/whisper-small",
   ],
-  groq: ["whisper-large-v3-turbo", "whisper-large-v3"],
-  openai: ["whisper-1", "gpt-4o-transcribe"],
+  groq: ["whisper-large-v3-turbo", "whisper-large-v3", "distil-whisper-large-v3-en"],
+  deepgram: ["nova-3", "nova-2", "nova-2-meeting"],
+  fireworks: ["whisper-v3-turbo", "whisper-v3"],
+  gemini: ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+  openai: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
 };
+
+export interface SttProviderMeta {
+  id: SttProviderId;
+  label: string;
+  shortLabel: string;
+  speedTag: string;
+  description: string;
+  apiKeyProvider: ApiKeyProvider | null;
+  sharedWithLlm: boolean;
+  apiKeyUrl?: string;
+  apiKeyUrlLabel?: string;
+  isLocal: boolean;
+}
+
+export const CLOUD_STT_PROVIDERS: readonly CloudSttProviderId[] = [
+  "groq",
+  "deepgram",
+  "fireworks",
+  "gemini",
+  "openai",
+];
+
+export const STT_PROVIDER_CATALOG: Record<SttProviderId, SttProviderMeta> = {
+  groq: {
+    id: "groq",
+    label: "Groq Cloud",
+    shortLabel: "Groq",
+    speedTag: "Ultra-fast · ~200 ms",
+    description: "Near-instant Whisper Large V3 Turbo inference with a generous free tier.",
+    apiKeyProvider: "groq",
+    sharedWithLlm: true,
+    apiKeyUrl: "https://console.groq.com/keys",
+    apiKeyUrlLabel: "console.groq.com",
+    isLocal: false,
+  },
+  deepgram: {
+    id: "deepgram",
+    label: "Deepgram",
+    shortLabel: "Deepgram",
+    speedTag: "Ultra-fast · ~150–300 ms",
+    description: "Purpose-built Nova-3 speech recognition with ultra-low latency.",
+    apiKeyProvider: "deepgram",
+    sharedWithLlm: false,
+    apiKeyUrl: "https://console.deepgram.com/",
+    apiKeyUrlLabel: "console.deepgram.com",
+    isLocal: false,
+  },
+  fireworks: {
+    id: "fireworks",
+    label: "Fireworks AI",
+    shortLabel: "Fireworks AI",
+    speedTag: "Ultra-fast · ~200 ms",
+    description: "Low-latency Whisper Turbo inference sharing your Fireworks AI key.",
+    apiKeyProvider: "fireworks",
+    sharedWithLlm: true,
+    apiKeyUrl: "https://fireworks.ai/account/api-keys",
+    apiKeyUrlLabel: "fireworks.ai",
+    isLocal: false,
+  },
+  gemini: {
+    id: "gemini",
+    label: "Google Gemini",
+    shortLabel: "Gemini",
+    speedTag: "Fast · reuses Gemini key",
+    description: "Fast multimodal speech transcription reusing your Google Gemini key.",
+    apiKeyProvider: "gemini",
+    sharedWithLlm: true,
+    apiKeyUrl: "https://aistudio.google.com/apikey",
+    apiKeyUrlLabel: "aistudio.google.com",
+    isLocal: false,
+  },
+  openai: {
+    id: "openai",
+    label: "OpenAI Cloud",
+    shortLabel: "OpenAI",
+    speedTag: "Fast · GPT-4o Transcribe",
+    description: "High-accuracy GPT-4o Transcribe and Whisper API sharing your OpenAI key.",
+    apiKeyProvider: "openai",
+    sharedWithLlm: true,
+    apiKeyUrl: "https://platform.openai.com/api-keys",
+    apiKeyUrlLabel: "platform.openai.com",
+    isLocal: false,
+  },
+  "local-whisper": {
+    id: "local-whisper",
+    label: "Local Whisper",
+    shortLabel: "Local Whisper",
+    speedTag: "Offline · CPU",
+    description: "Runs privately on your device without an API key; speed depends on CPU.",
+    apiKeyProvider: null,
+    sharedWithLlm: false,
+    isLocal: true,
+  },
+};
+
+export function isCloudSttProvider(value: unknown): value is CloudSttProviderId {
+  return (
+    value === "groq" ||
+    value === "deepgram" ||
+    value === "fireworks" ||
+    value === "gemini" ||
+    value === "openai"
+  );
+}
+
+export function isValidSttProvider(value: unknown): value is SttProviderId {
+  return value === "local-whisper" || isCloudSttProvider(value);
+}
+
+export function getSttProviderLabel(provider: SttProviderId): string {
+  return STT_PROVIDER_CATALOG[provider]?.shortLabel ?? provider;
+}
 
 export type ConversationRole = "user" | "other" | "assistant";
 
@@ -803,4 +927,187 @@ export interface PersistedConversationSnapshot {
   previousAnswers: PersistedConversationAnswer[];
   lastQuestion: string;
   answer: string;
+}
+
+export interface ConversationMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number;
+  providerLabel?: string;
+  durationMs?: number | null;
+  shorter?: boolean;
+  source?: InputSource;
+  drafts?: AnswerDraft[];
+}
+
+export interface ConversationThread {
+  version: 2;
+  id: string;
+  title: string;
+  titleAutoGenerated: boolean;
+  pinned: boolean;
+  persona: ConversationPersonaId;
+  createdAt: number;
+  updatedAt: number;
+  messages: ConversationMessage[];
+  /** Legacy-compatible mirror fields for pipeline & overlay continuity. */
+  transcript: TranscriptEntry[];
+  previousAnswers: PersistedConversationAnswer[];
+  lastQuestion: string;
+  answer: string;
+}
+
+export interface ConversationThreadSummary {
+  id: string;
+  title: string;
+  pinned: boolean;
+  persona: ConversationPersonaId;
+  messageCount: number;
+  preview: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PersistedConversationStore {
+  version: 2;
+  activeThreadId: string | null;
+  threads: ConversationThread[];
+}
+
+export function deriveConversationTitle(firstUserMessage: string): string {
+  const clean = firstUserMessage
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[#>*`-\s]+/, "")
+    .trim();
+  if (!clean) return "New conversation";
+  if (clean.length <= 54) return clean;
+  const cut = clean.slice(0, 54);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
+export function buildMessagesFromLegacySnapshot(
+  snap: Pick<PersistedConversationSnapshot, "transcript" | "previousAnswers" | "lastQuestion" | "answer" | "updatedAt">,
+): ConversationMessage[] {
+  const messages: ConversationMessage[] = [];
+  const chronologicalPrev = [...snap.previousAnswers].reverse();
+
+  const pushExchange = (
+    id: string,
+    question: unknown,
+    answerText: unknown,
+    createdAt: number,
+    meta?: { providerLabel?: string; durationMs?: number | null; shorter?: boolean; source?: InputSource },
+  ): void => {
+    const q = typeof question === "string" ? question.trim() : "";
+    const a = typeof answerText === "string" ? answerText.trim() : "";
+    if (q) {
+      const prevMsg = messages[messages.length - 1];
+      if (!prevMsg || prevMsg.role !== "user" || prevMsg.text.trim() !== q) {
+        messages.push({
+          id: `${id}-q`,
+          role: "user",
+          text: q,
+          createdAt: Math.max(1, createdAt - 1),
+          source: meta?.source ?? "manual",
+        });
+      }
+    }
+    if (a) {
+      messages.push({
+        id,
+        role: "assistant",
+        text: a,
+        createdAt,
+        ...(meta?.providerLabel ? { providerLabel: meta.providerLabel } : {}),
+        ...(meta?.durationMs !== undefined ? { durationMs: meta.durationMs } : {}),
+        ...(meta?.shorter ? { shorter: true } : {}),
+      });
+    }
+  };
+
+  for (const prev of chronologicalPrev) {
+    pushExchange(prev.id, prev.question, prev.text, prev.createdAt, {
+      providerLabel: prev.providerLabel,
+      durationMs: prev.durationMs,
+      shorter: prev.shorter,
+      source: prev.focusSource,
+    });
+  }
+
+  const latestAns = typeof snap.answer === "string" ? snap.answer.trim() : "";
+  const latestQ = typeof snap.lastQuestion === "string" ? snap.lastQuestion.trim() : "";
+  const alreadyEndedWithSame =
+    chronologicalPrev.length > 0 &&
+    String(chronologicalPrev[chronologicalPrev.length - 1]?.text ?? "").trim() === latestAns &&
+    String(chronologicalPrev[chronologicalPrev.length - 1]?.question ?? "").trim() === latestQ;
+
+  if (!alreadyEndedWithSame && (latestQ || latestAns)) {
+    pushExchange(`latest-${snap.updatedAt || Date.now()}`, latestQ, latestAns, snap.updatedAt || Date.now(), {
+      source: "manual",
+    });
+  }
+
+  if (messages.length === 0 && snap.transcript.length > 0) {
+    for (const t of snap.transcript) {
+      messages.push({
+        id: t.id,
+        role: "user",
+        text: t.text,
+        createdAt: t.ts,
+        source: t.source ?? "manual",
+      });
+    }
+  }
+
+  return messages;
+}
+
+export function migrateV1SnapshotToThread(
+  snap: PersistedConversationSnapshot,
+): ConversationThread {
+  const messages = buildMessagesFromLegacySnapshot(snap);
+  const firstUser =
+    messages.find((m) => m.role === "user")?.text ||
+    snap.transcript[0]?.text ||
+    snap.lastQuestion ||
+    "";
+  const createdAt = messages[0]?.createdAt ?? snap.transcript[0]?.ts ?? snap.updatedAt ?? Date.now();
+  return {
+    version: 2,
+    id: "legacy-thread-1",
+    title: deriveConversationTitle(firstUser),
+    titleAutoGenerated: true,
+    pinned: false,
+    persona: snap.persona,
+    createdAt,
+    updatedAt: snap.updatedAt || createdAt,
+    messages,
+    transcript: snap.transcript,
+    previousAnswers: snap.previousAnswers,
+    lastQuestion: snap.lastQuestion,
+    answer: snap.answer,
+  };
+}
+
+export function summarizeConversationThread(
+  thread: ConversationThread,
+): ConversationThreadSummary {
+  const lastMsg = thread.messages[thread.messages.length - 1];
+  const rawPreview = lastMsg?.text || thread.answer || thread.lastQuestion || "";
+  const compactPreview = rawPreview.replace(/\s+/g, " ").trim();
+  const preview =
+    compactPreview.length > 90 ? `${compactPreview.slice(0, 89).trimEnd()}…` : compactPreview;
+  return {
+    id: thread.id,
+    title: thread.title,
+    pinned: thread.pinned,
+    persona: thread.persona,
+    messageCount: thread.messages.length,
+    preview,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+  };
 }

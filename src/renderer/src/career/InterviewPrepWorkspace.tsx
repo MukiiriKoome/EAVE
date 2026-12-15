@@ -16,6 +16,7 @@ import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { CareerWorkflowApiResult } from "@shared/api";
 import {
   DEFAULT_INTERVIEW_DURATION_MINUTES,
+  extractWeakFocusAreasForRetry,
   parseFocusAreasInput,
   validateInterviewConfigReady,
   type InterviewConfig,
@@ -31,10 +32,15 @@ import { feedback } from "../lib/feedbackService";
 import { ttsController } from "../lib/ttsController";
 import { SpeakControls } from "../components/SpeakControls";
 import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Edit,
   ICON_STROKE,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Sparkles,
@@ -95,6 +101,7 @@ interface Props {
   selectedCvVersionId?: string;
   onSelectCvVersionId?: (versionId: string) => void;
   onOpenCvStudio?: () => void;
+  onOpenCareerMemory?: () => void;
   onImportCv?: () => void;
   onSaveCareer: (next: CareerProfileUnion, toastMsg?: string) => Promise<boolean | void>;
   onCareerUpdated?: (next: CareerProfileUnion) => void;
@@ -105,6 +112,7 @@ interface Props {
   ) => void;
   onOpenAiSettings: () => void;
   onGoToLiveSession?: () => void;
+  onOpenLiveInterview?: () => void;
   onContinueLiveSession?: (record: LiveInterviewSessionRecord) => void;
   workflowState: {
     running: boolean;
@@ -134,13 +142,14 @@ export function InterviewPrepWorkspace({
   selectedCvVersionId,
   onSelectCvVersionId,
   onOpenCvStudio,
+  onOpenCareerMemory,
   onImportCv,
   onSaveCareer,
   onCareerUpdated,
   onLoadIntoSessionContext,
   onOpenAiSettings,
   onGoToLiveSession,
-  onContinueLiveSession,
+  onOpenLiveInterview,
   workflowState,
 }: Props): JSX.Element {
   const isV1 = isCareerProfile(career);
@@ -248,7 +257,10 @@ export function InterviewPrepWorkspace({
     : undefined;
   const requiresExplicitCvChoice = cvSelectionResolution.requiresExplicitChoice && !selectedVersion;
 
-  const savedPreps = career.materials.filter((m) => m.kind === "interview-prep");
+  const savedPreps = useMemo(
+    () => career.materials.filter((m) => m.kind === "interview-prep"),
+    [career.materials],
+  );
   const savedConfigs: InterviewConfig[] = useMemo(
     () => (isMasterProfile(career) ? career.interviewConfigs ?? [] : []),
     [career],
@@ -257,15 +269,19 @@ export function InterviewPrepWorkspace({
     () => (isMasterProfile(career) ? career.interviewSessions ?? [] : []),
     [career],
   );
-  const savedLiveSessions: LiveInterviewSessionRecord[] = useMemo(
-    () => (isMasterProfile(career) ? career.liveInterviewSessions ?? [] : []),
-    [career],
+  const liveSessionCount = isMasterProfile(career)
+    ? (career.liveInterviewSessions ?? []).length
+    : 0;
+
+  const hasSavedHistory =
+    savedSessions.length > 0 || savedConfigs.length > 0 || savedPreps.length > 0;
+
+  const [activeView, setActiveView] = useState<"home" | "configure" | "report">(() =>
+    hasSavedHistory ? "home" : "configure",
   );
-  const [historyFilter, setHistoryFilter] = useState<"all" | "practice" | "live">("all");
+  const [homeTab, setHomeTab] = useState<"sessions" | "configs" | "packs">("sessions");
   const [historyQuery, setHistoryQuery] = useState("");
-  const [reviewingLiveId, setReviewingLiveId] = useState<string | null>(null);
   const [pendingDeleteSession, setPendingDeleteSession] = useState<{
-    kind: "practice" | "live";
     id: string;
     label: string;
   } | null>(null);
@@ -286,6 +302,7 @@ export function InterviewPrepWorkspace({
   const [focusAreaInput, setFocusAreaInput] = useState("");
   const [optionalInstructions, setOptionalInstructions] = useState("");
   const [selectedPrepPackId, setSelectedPrepPackId] = useState<string>("");
+  const [showOptionalSettings, setShowOptionalSettings] = useState(false);
   const [activeSnapshot, setActiveSnapshot] = useState<ActivePrepSnapshot | null>(null);
   const [reviewingSessionId, setReviewingSessionId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -308,6 +325,14 @@ export function InterviewPrepWorkspace({
     ? savedSessions.find((s) => s.id === reviewingSessionId) ?? null
     : null;
 
+  const unfinishedPracticeSessions = useMemo(
+    () =>
+      savedSessions.filter(
+        (s) => s.status === "paused" || s.status === "interrupted" || s.status === "active",
+      ),
+    [savedSessions],
+  );
+
   const handleVersionSelect = (nextId: string): void => {
     setLocalVersionId(nextId);
     onSelectCvVersionId?.(nextId);
@@ -319,7 +344,7 @@ export function InterviewPrepWorkspace({
     }
   };
 
-  const applySavedPrepToForm = (prepId: string): void => {
+  const applySavedPrepToForm = (prepId: string, openConfigure = false): void => {
     setSelectedPrepPackId(prepId);
     const prep = savedPreps.find((p) => p.id === prepId);
     if (!prep) return;
@@ -329,6 +354,10 @@ export function InterviewPrepWorkspace({
     if (prep.sourceCvVersionId && versionOptions.some((o) => o.id === prep.sourceCvVersionId)) {
       setLocalVersionId(prep.sourceCvVersionId);
       onSelectCvVersionId?.(prep.sourceCvVersionId);
+    }
+    if (openConfigure) {
+      setShowOptionalSettings(true);
+      setActiveView("configure");
     }
   };
 
@@ -342,11 +371,55 @@ export function InterviewPrepWorkspace({
     setFocusAreas(cfg.focusAreas);
     setOptionalInstructions(cfg.optionalInstructions);
     setSelectedPrepPackId(cfg.prepPackId ?? "");
+    if (cfg.interviewerName || cfg.prepPackId || cfg.optionalInstructions) {
+      setShowOptionalSettings(true);
+    }
     if (cfg.selectedCvVersionId && versionOptions.some((o) => o.id === cfg.selectedCvVersionId)) {
       setLocalVersionId(cfg.selectedCvVersionId);
       onSelectCvVersionId?.(cfg.selectedCvVersionId);
     }
     setReviewingSessionId(null);
+    setActiveView("configure");
+  };
+
+  const prefillFromSession = (
+    sess: InterviewSession,
+    nextFocusAreas: string[],
+    opts?: { preserveConfigId?: boolean },
+  ): void => {
+    setEditingConfigId(opts?.preserveConfigId && sess.configId ? sess.configId : "");
+    setTargetRole(sess.roleTitle || "");
+    setCompany(sess.company || "");
+    setInterviewerName(sess.interviewerName || "");
+    setDurationMinutes(sess.durationMinutes || DEFAULT_INTERVIEW_DURATION_MINUTES);
+    setJdText(sess.jobDescriptionSnapshot || "");
+    setFocusAreas(nextFocusAreas);
+    setOptionalInstructions(sess.optionalInstructions || "");
+    setSelectedPrepPackId("");
+    if (sess.interviewerName || sess.optionalInstructions) {
+      setShowOptionalSettings(true);
+    }
+    if (
+      sess.selectedCvVersionId &&
+      versionOptions.some((o) => o.id === sess.selectedCvVersionId)
+    ) {
+      setLocalVersionId(sess.selectedCvVersionId);
+      onSelectCvVersionId?.(sess.selectedCvVersionId);
+    }
+    setReviewingSessionId(null);
+    setActiveView("configure");
+  };
+
+  const handleRetryWeakAreas = (weakAreas: string[], sess: InterviewSession): void => {
+    prefillFromSession(sess, weakAreas, { preserveConfigId: false });
+    feedback.toast(
+      `Loaded ${weakAreas.length} weak focus area${weakAreas.length === 1 ? "" : "s"} into setup`,
+      { tone: "info" },
+    );
+  };
+
+  const handleAdjustSetupFromSession = (sess: InterviewSession): void => {
+    prefillFromSession(sess, sess.focusAreas, { preserveConfigId: true });
   };
 
   const handleRemoveFocusArea = (area: string): void => {
@@ -383,7 +456,10 @@ export function InterviewPrepWorkspace({
       company: company.trim(),
       roleTitle: targetRole.trim(),
       interviewerName: interviewerName.trim(),
-      durationMinutes: Math.max(5, Math.min(120, Number(durationMinutes) || DEFAULT_INTERVIEW_DURATION_MINUTES)),
+      durationMinutes: Math.max(
+        5,
+        Math.min(120, Number(durationMinutes) || DEFAULT_INTERVIEW_DURATION_MINUTES),
+      ),
       jobDescription: jdText.trim(),
       focusAreas: mergedFocusAreas.slice(0, 16),
       optionalInstructions: optionalInstructions.trim(),
@@ -395,7 +471,9 @@ export function InterviewPrepWorkspace({
 
   const handleSaveConfig = async (): Promise<void> => {
     if (isV1) {
-      feedback.toast("Upgrade to MasterProfile v2 in CV Studio to save interview setups.", { tone: "warning" });
+      feedback.toast("Upgrade to MasterProfile v2 in CV Studio to save interview setups.", {
+        tone: "warning",
+      });
       return;
     }
     setSavingConfig(true);
@@ -423,21 +501,24 @@ export function InterviewPrepWorkspace({
   }): Promise<void> => {
     const payload = opts?.configId ? undefined : buildDraftConfigPayload();
     if (payload) {
-      const readiness = validateInterviewConfigReady({
-        id: payload.id ?? "tmp",
-        title: payload.roleTitle ?? "",
-        company: payload.company ?? "",
-        roleTitle: payload.roleTitle ?? "",
-        interviewerName: payload.interviewerName ?? "",
-        durationMinutes: payload.durationMinutes ?? DEFAULT_INTERVIEW_DURATION_MINUTES,
-        jobDescription: payload.jobDescription ?? "",
-        focusAreas: payload.focusAreas ?? [],
-        optionalInstructions: payload.optionalInstructions ?? "",
-        selectedCvVersionId: payload.selectedCvVersionId ?? "",
-        selectedCvName: payload.selectedCvName ?? "",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      }, career);
+      const readiness = validateInterviewConfigReady(
+        {
+          id: payload.id ?? "tmp",
+          title: payload.roleTitle ?? "",
+          company: payload.company ?? "",
+          roleTitle: payload.roleTitle ?? "",
+          interviewerName: payload.interviewerName ?? "",
+          durationMinutes: payload.durationMinutes ?? DEFAULT_INTERVIEW_DURATION_MINUTES,
+          jobDescription: payload.jobDescription ?? "",
+          focusAreas: payload.focusAreas ?? [],
+          optionalInstructions: payload.optionalInstructions ?? "",
+          selectedCvVersionId: payload.selectedCvVersionId ?? "",
+          selectedCvName: payload.selectedCvName ?? "",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        career,
+      );
       if (!readiness.valid) {
         feedback.toast(`Before starting: provide ${readiness.missingFields.join(" & ")}.`, {
           tone: "warning",
@@ -553,955 +634,1160 @@ export function InterviewPrepWorkspace({
     return map;
   }, [savedSessions]);
 
+  const optionalFilledCount =
+    (interviewerName.trim() ? 1 : 0) +
+    (selectedPrepPackId ? 1 : 0) +
+    (optionalInstructions.trim() ? 1 : 0);
+
+  const effectiveView: "home" | "configure" | "report" =
+    reviewingSession && activeView === "report"
+      ? "report"
+      : activeView === "report"
+        ? "home"
+        : activeView;
+
+  const memoryReadiness = summarizeCareerMemoryReadiness(
+    career,
+    "interview",
+    [targetRole, company, ...focusAreas, jdText].filter(Boolean).join(" "),
+  );
+  const memoryActive = memoryReadiness.globalEnabled && memoryReadiness.modeEnabled;
+  const providerSummary =
+    settings?.llm.provider === "ollama"
+      ? "Local (Ollama)"
+      : memoryReadiness.externalAiAllowed
+        ? "Cloud AI approved"
+        : "Asks before cloud AI";
+
+  const openLiveWorkspace = onOpenLiveInterview ?? onGoToLiveSession;
+
+  const scoredSessions = useMemo(
+    () =>
+      [...savedSessions]
+        .filter((s) => Boolean(s.finalReport) && s.evaluations.length > 0)
+        .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt)),
+    [savedSessions],
+  );
+  const averageScore = useMemo(() => {
+    if (scoredSessions.length === 0) return null;
+    const sum = scoredSessions.reduce((acc, s) => acc + (s.finalReport?.overallScore ?? 0), 0);
+    return Math.round((sum / scoredSessions.length) * 10) / 10;
+  }, [scoredSessions]);
+  const bestScore = useMemo(() => {
+    if (scoredSessions.length === 0) return null;
+    return Math.max(...scoredSessions.map((s) => s.finalReport?.overallScore ?? 0));
+  }, [scoredSessions]);
+  const latestCompletedSession = scoredSessions[0] ?? null;
+  const recommendedWeakAreas = useMemo(
+    () => (latestCompletedSession ? extractWeakFocusAreasForRetry(latestCompletedSession) : []),
+    [latestCompletedSession],
+  );
+  const linkedPrepPack = selectedPrepPackId
+    ? savedPreps.find((p) => p.id === selectedPrepPackId) ?? null
+    : null;
+
+  const mergedFocusCount = useMemo(() => {
+    const pending = focusAreaInput.trim() ? parseFocusAreasInput(focusAreaInput) : [];
+    const seen = new Set(focusAreas.map((a) => a.toLowerCase()));
+    let count = focusAreas.length;
+    for (const item of pending) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        count += 1;
+      }
+    }
+    return count;
+  }, [focusAreas, focusAreaInput]);
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line-subtle bg-bg-subtle px-3.5 py-2 font-caption1 text-ink-secondary">
-        <span className="font-medium text-ink-primary">Interview Practice</span>
-        <span>runs simulated mock questions &amp; scoring here.</span>
-        <span className="text-ink-muted">·</span>
-        <span className="font-medium text-ink-primary">Live Interview</span>
-        <span>assists quietly during real calls (start from Conversations).</span>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-        {/* Left Pane: Unified Interview Configuration & Prep Form */}
-        <Card className="p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
-                {editingConfigId ? "Edit Interview Setup" : "Configure Practice Interview"}
-              </h3>
-              <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.secondary}`}>
-                Set the job description, exact focus areas from the invitation, and CV context once, then start your mock interview.
-              </p>
+    <div className="space-y-4">
+      {effectiveView === "report" && reviewingSession ? (
+        <div className="w-full">
+          <InterviewReportView
+            session={reviewingSession}
+            career={career}
+            onBackToList={() => {
+              setReviewingSessionId(null);
+              setActiveView("home");
+            }}
+            onStartAnotherAttempt={() =>
+              void handleStartPracticeInterview({
+                configId: reviewingSession.configId || undefined,
+              })
+            }
+            onRetryWeakAreas={handleRetryWeakAreas}
+            onAdjustSetup={handleAdjustSetupFromSession}
+          />
+        </div>
+      ) : effectiveView === "configure" ? (
+        <div className="w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
+          {/* Left Primary Column: Practice Interview Setup */}
+          <div className="min-w-0 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {hasSavedHistory && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setActiveView("home")}
+                  >
+                    <ArrowLeft size={14} strokeWidth={ICON_STROKE} />
+                    <span>Back to sessions</span>
+                  </Button>
+                )}
+                <h3 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
+                  {editingConfigId ? "Edit practice setup" : "Prepare mock interview"}
+                </h3>
+              </div>
+              {editingConfigId && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setEditingConfigId("");
+                    setInterviewerName("");
+                    setOptionalInstructions("");
+                    setSelectedPrepPackId("");
+                    if (cvSelectionResolution.requiresExplicitChoice) {
+                      setLocalVersionId("");
+                    }
+                  }}
+                >
+                  New setup
+                </Button>
+              )}
             </div>
-            {editingConfigId && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setEditingConfigId("");
-                  setInterviewerName("");
-                  setOptionalInstructions("");
-                  if (cvSelectionResolution.requiresExplicitChoice) {
-                    setLocalVersionId("");
+
+            <Card className="p-5 space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Input
+                  label="Role title"
+                  value={targetRole}
+                  onChange={(e) => setTargetRole(e.target.value)}
+                  placeholder="Staff Backend Engineer"
+                />
+                <Input
+                  label="Company"
+                  value={company}
+                  onChange={(e) => setCompany(e.target.value)}
+                  placeholder="Acme Systems"
+                />
+                <Input
+                  label="Duration (minutes)"
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={String(durationMinutes)}
+                  onChange={(e) =>
+                    setDurationMinutes(
+                      Math.max(5, Math.min(120, Number(e.target.value) || DEFAULT_INTERVIEW_DURATION_MINUTES)),
+                    )
                   }
-                }}
-              >
-                New setup
-              </Button>
-            )}
+                />
+              </div>
+
+              {versionOptions.length === 0 ? (
+                practiceWithoutCv ? (
+                  <Notice
+                    tone="info"
+                    compact
+                    title="Practising without a CV"
+                    message="Questions will be tailored to the job description and focus areas you enter below."
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
+                      >
+                        Add CV instead
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyCvStateCard
+                    compact
+                    title="No CV added yet"
+                    description={
+                      archivedCount > 0
+                        ? `You have ${archivedCount} archived CV${archivedCount === 1 ? "" : "s"} in CV Studio. Restore one, add a new CV, or practice from the job description alone.`
+                        : "Add a CV so mock interviews and prep notes reflect your real experience, or continue without a CV."
+                    }
+                    primaryLabel="Add your CV"
+                    onPrimary={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
+                    secondaryLabel="Continue without a CV"
+                    onSecondary={() => setPracticeWithoutCv(true)}
+                    tertiaryLabel={onOpenCvStudio ? "Open CV Studio" : undefined}
+                    onTertiary={onOpenCvStudio}
+                  />
+                )
+              ) : (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="prep-cv-version-select"
+                    className="block font-caption2 font-medium text-ink-secondary"
+                  >
+                    CV version
+                  </label>
+                  <select
+                    id="prep-cv-version-select"
+                    aria-label="Select CV version for interview preparation"
+                    value={selectedVersion?.id ?? ""}
+                    onChange={(e) => handleVersionSelect(e.target.value)}
+                    className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                  >
+                    {cvSelectionResolution.requiresExplicitChoice && !selectedVersion && (
+                      <option value="">
+                        Multiple CVs available ({cvSelectionResolution.usableCount}) — choose which CV to use…
+                      </option>
+                    )}
+                    {versionOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.kind === "master"
+                          ? `${opt.name} (Master · ${formatShortDate(opt.updatedAt)})`
+                          : `${opt.name} (${opt.kind === "tailored" ? "Tailored" : "Specialized"}${
+                              opt.company ? ` · ${opt.company}` : opt.targetRole ? ` · ${opt.targetRole}` : ""
+                            } · ${formatShortDate(opt.updatedAt)})`}
+                      </option>
+                    ))}
+                  </select>
+                  {requiresExplicitCvChoice && (
+                    <p className="font-caption2 text-state-warning">
+                      Multiple CVs exist in CV Studio. Pick which one to use so Eave never guesses.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block font-caption2 font-medium text-ink-secondary">
+                    Exact assessment focus areas
+                  </label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={jdText.trim().length < 20}
+                    onClick={() => {
+                      const suggested = extractFocusAreasFromJd(jdText);
+                      if (suggested.length === 0) {
+                        feedback.toast("Paste a more detailed job description to suggest focus areas.", {
+                          tone: "info",
+                        });
+                        return;
+                      }
+                      const seen = new Set(focusAreas.map((a) => a.toLowerCase()));
+                      const additions = suggested.filter((a) => !seen.has(a.toLowerCase()));
+                      if (additions.length === 0) {
+                        feedback.toast("Those JD focus areas are already listed.", { tone: "info" });
+                        return;
+                      }
+                      setFocusAreas([...focusAreas, ...additions].slice(0, 16));
+                      feedback.toast(
+                        `Added ${additions.length} focus area${additions.length === 1 ? "" : "s"} from the job description`,
+                        { tone: "success" },
+                      );
+                    }}
+                  >
+                    <Sparkles size={12} strokeWidth={ICON_STROKE} />
+                    <span>Suggest focus areas from JD</span>
+                  </Button>
+                </div>
+                <Combobox
+                  value={focusAreaInput}
+                  onChange={handleFocusAreaAdd}
+                  options={[
+                    { value: "System design & scalability", label: "System design & scalability" },
+                    { value: "Technical deep dive & architecture", label: "Technical deep dive & architecture" },
+                    { value: "Debugging & incident response", label: "Debugging & incident response" },
+                    { value: "Ownership & engineering judgement", label: "Ownership & engineering judgement" },
+                    { value: "Cross-functional collaboration", label: "Cross-functional collaboration" },
+                    { value: "Testing, verification & reliability", label: "Testing, verification & reliability" },
+                  ]}
+                  placeholder="Paste exact invitation focus areas or type and press Enter"
+                  allowCustom
+                  ariaLabel="Assessment focus areas"
+                />
+                {focusAreas.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {focusAreas.map((area) => (
+                      <span
+                        key={area}
+                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary"
+                      >
+                        <span>{area}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${area}`}
+                          className="p-0.5 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors"
+                          onClick={() => handleRemoveFocusArea(area)}
+                        >
+                          <X size={10} strokeWidth={2} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <Textarea
+                label="Full job description"
+                rows={5}
+                value={jdText}
+                onChange={(e) => setJdText(e.target.value)}
+                placeholder="Paste the complete job description so interviewer questions match the real role…"
+              />
+
+              {/* Progressive Disclosure for Optional Interview Settings */}
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={showOptionalSettings}
+                  onClick={() => setShowOptionalSettings((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-bg-hover transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-caption1 font-medium text-ink-primary">
+                      Optional interview settings
+                    </span>
+                    {!showOptionalSettings && optionalFilledCount > 0 && (
+                      <span className="font-caption2 text-ink-muted">
+                        · {optionalFilledCount} set
+                      </span>
+                    )}
+                  </div>
+                  {showOptionalSettings ? (
+                    <ChevronUp size={15} className="text-ink-muted" />
+                  ) : (
+                    <ChevronDown size={15} className="text-ink-muted" />
+                  )}
+                </button>
+
+                {showOptionalSettings && (
+                  <div className="border-t border-line-subtle px-3.5 py-3 space-y-3 bg-bg-surface">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Input
+                        label="Interviewer name (optional)"
+                        value={interviewerName}
+                        onChange={(e) => setInterviewerName(e.target.value)}
+                        placeholder="e.g., Alex or Panel Lead"
+                      />
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="prep-pack-link-select"
+                          className="block font-caption2 font-medium text-ink-secondary"
+                        >
+                          Saved prep pack (optional)
+                        </label>
+                        <select
+                          id="prep-pack-link-select"
+                          aria-label="Link saved preparation pack"
+                          value={selectedPrepPackId}
+                          onChange={(e) => applySavedPrepToForm(e.target.value, false)}
+                          className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
+                        >
+                          <option value="">None linked</option>
+                          {savedPreps.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.title}
+                            </option>
+                          ))}
+                        </select>
+                        {(() => {
+                          if (!selectedPrepPackId) return null;
+                          const linkedPrep = savedPreps.find((p) => p.id === selectedPrepPackId);
+                          if (!linkedPrep) return null;
+                          const prepLineage = resolveSessionCvLineageStatus(career, {
+                            cvVersionId: linkedPrep.sourceCvVersionId,
+                            cvName: linkedPrep.sourceCvName,
+                            cvUpdatedAt: linkedPrep.sourceCvUpdatedAt,
+                          });
+                          if (prepLineage.status === "intact") return null;
+                          return (
+                            <p className="font-caption2 text-state-warning">{prepLineage.detail}</p>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                    <Textarea
+                      label="Optional interview instructions"
+                      rows={2}
+                      value={optionalInstructions}
+                      onChange={(e) => setOptionalInstructions(e.target.value)}
+                      placeholder="Optional: round type, seniority bar, or extra scenario preferences…"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {interviewConsentRequired && (
+                <Notice
+                  tone="warning"
+                  compact
+                  title="Confirm external AI processing"
+                  message={`Sending this interview configuration${selectedVersion?.markdown.trim() ? ` and ${selectedVersion.name}` : ""} uses ${settings.llm.provider}. Approve once to begin or enable in Career Memory.`}
+                  action={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        onClick={() =>
+                          void handleStartPracticeInterview({ userConfirmedExternalSend: true })
+                        }
+                      >
+                        Approve &amp; start interview
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={onOpenAiSettings}>
+                        AI settings
+                      </Button>
+                    </div>
+                  }
+                />
+              )}
+
+              {interviewError && !interviewConsentRequired && (
+                <Notice tone="error" compact message={interviewError} />
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={savingConfig}
+                  disabled={
+                    savingConfig ||
+                    isV1 ||
+                    requiresExplicitCvChoice ||
+                    (!selectedVersion && !practiceWithoutCv)
+                  }
+                  onClick={() => void handleSaveConfig()}
+                >
+                  <Save size={14} strokeWidth={ICON_STROKE} />
+                  <span>{editingConfigId ? "Update config" : "Save config"}</span>
+                </Button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={workflowState.running}
+                    disabled={!selectedVersion?.markdown.trim() || workflowState.running || requiresExplicitCvChoice}
+                    onClick={() => void startNewPrepSessionWithCurrentVersion()}
+                  >
+                    {workflowState.running ? (
+                      <Loader2 size={14} strokeWidth={2} className="animate-spin" />
+                    ) : (
+                      <Zap size={14} strokeWidth={ICON_STROKE} />
+                    )}
+                    <span>Generate prep notes</span>
+                  </Button>
+
+                  <Button
+                    variant="primary"
+                    size="md"
+                    loading={interviewBusy}
+                    disabled={
+                      interviewBusy ||
+                      requiresExplicitCvChoice ||
+                      (!selectedVersion && !practiceWithoutCv)
+                    }
+                    onClick={() => void handleStartPracticeInterview()}
+                  >
+                    <Play size={15} strokeWidth={ICON_STROKE} />
+                    <span>Start Interview</span>
+                  </Button>
+                </div>
+              </div>
+            </Card>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Input
-              label="Role title"
-              value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value)}
-              placeholder="Staff Backend Engineer"
-            />
-            <Input
-              label="Company"
-              value={company}
-              onChange={(e) => setCompany(e.target.value)}
-              placeholder="Acme Systems"
-            />
-          </div>
+          {/* Sticky Right Companion Rail: Live Setup Readiness & Prep Notes */}
+          <aside className="space-y-4 lg:sticky lg:top-0">
+            <Card variant="borderless" className="p-4 space-y-3" aria-label="Interview context readiness">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                  Setup readiness
+                </h4>
+                <span className="font-caption2 text-ink-muted">{providerSummary}</span>
+              </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Input
-              label="Interviewer name (optional)"
-              value={interviewerName}
-              onChange={(e) => setInterviewerName(e.target.value)}
-              placeholder="e.g., Alex or Panel Lead"
-            />
-            <Input
-              label="Duration (minutes)"
-              type="number"
-              min={5}
-              max={120}
-              value={String(durationMinutes)}
-              onChange={(e) =>
-                setDurationMinutes(Math.max(5, Math.min(120, Number(e.target.value) || DEFAULT_INTERVIEW_DURATION_MINUTES)))
-              }
-            />
-          </div>
+              <ul className="space-y-2 font-caption1">
+                <li className="flex items-start justify-between gap-2">
+                  <span className="flex items-center gap-2 text-ink-secondary">
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
+                        targetRole.trim()
+                          ? "bg-state-success-soft text-state-success"
+                          : "border border-line-strong text-transparent"
+                      }`}
+                    >
+                      <Check size={10} strokeWidth={2.5} />
+                    </span>
+                    <span>Target role</span>
+                  </span>
+                  <span className="truncate max-w-[160px] text-ink-primary font-medium text-right">
+                    {targetRole.trim()
+                      ? `${targetRole.trim()}${company.trim() ? ` · ${company.trim()}` : ""}`
+                      : "Missing"}
+                  </span>
+                </li>
 
-          {versionOptions.length === 0 ? (
-            practiceWithoutCv ? (
-              <Notice
-                tone="info"
-                compact
-                title="Practising without a CV"
-                message="Questions will be tailored to the job description and focus areas you enter below."
-                action={
+                <li className="flex items-start justify-between gap-2">
+                  <span className="flex items-center gap-2 text-ink-secondary">
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
+                        selectedVersion || practiceWithoutCv
+                          ? "bg-state-success-soft text-state-success"
+                          : "border border-line-strong text-transparent"
+                      }`}
+                    >
+                      <Check size={10} strokeWidth={2.5} />
+                    </span>
+                    <span>CV</span>
+                  </span>
+                  <span className="truncate max-w-[160px] text-ink-primary text-right">
+                    {selectedVersion
+                      ? selectedVersion.name
+                      : practiceWithoutCv
+                        ? "Without CV"
+                        : "Choose CV"}
+                  </span>
+                </li>
+
+                <li className="flex items-start justify-between gap-2">
+                  <span className="flex items-center gap-2 text-ink-secondary">
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
+                        mergedFocusCount > 0
+                          ? "bg-state-success-soft text-state-success"
+                          : "border border-line-strong text-transparent"
+                      }`}
+                    >
+                      <Check size={10} strokeWidth={2.5} />
+                    </span>
+                    <span>Focus areas</span>
+                  </span>
+                  <span className="text-ink-primary tabular-nums text-right">
+                    {mergedFocusCount > 0 ? `${mergedFocusCount} selected` : "Add at least 1"}
+                  </span>
+                </li>
+
+                <li className="flex items-start justify-between gap-2">
+                  <span className="flex items-center gap-2 text-ink-secondary">
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
+                        jdText.trim().length >= 20
+                          ? "bg-state-success-soft text-state-success"
+                          : "border border-line-strong text-transparent"
+                      }`}
+                    >
+                      <Check size={10} strokeWidth={2.5} />
+                    </span>
+                    <span>Job description</span>
+                  </span>
+                  <span className="text-ink-primary tabular-nums text-right">
+                    {jdText.trim().length >= 20
+                      ? `${jdText.trim().split(/\s+/).length} words`
+                      : "Paste JD"}
+                  </span>
+                </li>
+              </ul>
+
+              <div className="border-t border-line-subtle pt-2.5 flex flex-wrap items-center justify-between gap-2 font-caption1">
+                <div className="text-ink-secondary">
+                  <strong className="font-medium text-ink-primary">Career Memory:</strong>{" "}
+                  {memoryActive ? (
+                    <span className="tabular-nums">
+                      {memoryReadiness.totalVerifiedCount} confirmed
+                      {memoryReadiness.matchedForQueryCount > 0
+                        ? ` (${memoryReadiness.matchedForQueryCount} matched)`
+                        : ""}
+                    </span>
+                  ) : (
+                    <span className="text-state-warning">Off for Interviews</span>
+                  )}
+                </div>
+                {!memoryActive ? (
                   <Button
                     variant="secondary"
                     size="xs"
-                    onClick={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
-                  >
-                    Add CV instead
-                  </Button>
-                }
-              />
-            ) : (
-              <EmptyCvStateCard
-                compact
-                title="No CV added yet"
-                description={
-                  archivedCount > 0
-                    ? `You have ${archivedCount} archived CV${archivedCount === 1 ? "" : "s"} in CV Studio. Restore one, add a new CV, or practice from the job description alone.`
-                    : "Add a CV so mock interviews and prep notes reflect your real experience, or continue without a CV."
-                }
-                primaryLabel="Add your CV"
-                onPrimary={() => (onImportCv ? onImportCv() : onOpenCvStudio?.())}
-                secondaryLabel="Continue without a CV"
-                onSecondary={() => setPracticeWithoutCv(true)}
-                tertiaryLabel={onOpenCvStudio ? "Open CV Studio" : undefined}
-                onTertiary={onOpenCvStudio}
-              />
-            )
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label
-                  htmlFor="prep-cv-version-select"
-                  className="block font-caption2 font-medium text-ink-secondary"
-                >
-                  CV version
-                </label>
-                <select
-                  id="prep-cv-version-select"
-                  aria-label="Select CV version for interview preparation"
-                  value={selectedVersion?.id ?? ""}
-                  onChange={(e) => handleVersionSelect(e.target.value)}
-                  className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-                >
-                  {cvSelectionResolution.requiresExplicitChoice && !selectedVersion && (
-                    <option value="">
-                      Multiple CVs available ({cvSelectionResolution.usableCount}) — choose which CV to use…
-                    </option>
-                  )}
-                  {versionOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.kind === "master"
-                        ? `${opt.name} (Master · ${formatShortDate(opt.updatedAt)})`
-                        : `${opt.name} (${opt.kind === "tailored" ? "Tailored" : "Specialized"}${
-                            opt.company ? ` · ${opt.company}` : opt.targetRole ? ` · ${opt.targetRole}` : ""
-                          } · ${formatShortDate(opt.updatedAt)})`}
-                    </option>
-                  ))}
-                </select>
-                {requiresExplicitCvChoice && (
-                  <p className="font-caption2 text-state-warning">
-                    Multiple CVs exist in CV Studio. Pick which one to use so Eave never guesses.
-                  </p>
-                )}
-                {versionOptions.length === 1 && masterDraft && (
-                  <p className="font-caption2 text-ink-muted">
-                    Using Master CV. Add role-tailored versions anytime in CV Studio.
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label
-                  htmlFor="prep-pack-link-select"
-                  className="block font-caption2 font-medium text-ink-secondary"
-                >
-                  Saved prep pack (optional)
-                </label>
-                <select
-                  id="prep-pack-link-select"
-                  aria-label="Link saved preparation pack"
-                  value={selectedPrepPackId}
-                  onChange={(e) => applySavedPrepToForm(e.target.value)}
-                  className="h-[36px] w-full rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 font-body text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]"
-                >
-                  <option value="">None linked</option>
-                  {savedPreps.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title}
-                    </option>
-                  ))}
-                </select>
-                {(() => {
-                  if (!selectedPrepPackId) return null;
-                  const linkedPrep = savedPreps.find((p) => p.id === selectedPrepPackId);
-                  if (!linkedPrep) return null;
-                  const prepLineage = resolveSessionCvLineageStatus(career, {
-                    cvVersionId: linkedPrep.sourceCvVersionId,
-                    cvName: linkedPrep.sourceCvName,
-                    cvUpdatedAt: linkedPrep.sourceCvUpdatedAt,
-                  });
-                  if (prepLineage.status === "intact") return null;
-                  return (
-                    <p className="font-caption2 text-state-warning">
-                      {prepLineage.detail}
-                    </p>
-                  );
-                })()}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="block font-caption2 font-medium text-ink-secondary">
-                Exact assessment focus areas (copied from invitation)
-              </label>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={jdText.trim().length < 20}
-                onClick={() => {
-                  const suggested = extractFocusAreasFromJd(jdText);
-                  if (suggested.length === 0) {
-                    feedback.toast("Paste a more detailed job description to suggest focus areas.", { tone: "info" });
-                    return;
-                  }
-                  const seen = new Set(focusAreas.map((a) => a.toLowerCase()));
-                  const additions = suggested.filter((a) => !seen.has(a.toLowerCase()));
-                  if (additions.length === 0) {
-                    feedback.toast("Those JD focus areas are already listed.", { tone: "info" });
-                    return;
-                  }
-                  setFocusAreas([...focusAreas, ...additions].slice(0, 16));
-                  feedback.toast(`Added ${additions.length} focus area${additions.length === 1 ? "" : "s"} from the job description`, {
-                    tone: "success",
-                  });
-                }}
-              >
-                <Sparkles size={12} strokeWidth={ICON_STROKE} />
-                <span>Suggest focus areas from JD</span>
-              </Button>
-            </div>
-            <Combobox
-              value={focusAreaInput}
-              onChange={handleFocusAreaAdd}
-              options={[
-                { value: "System design & scalability", label: "System design & scalability" },
-                { value: "Technical deep dive & architecture", label: "Technical deep dive & architecture" },
-                { value: "Debugging & incident response", label: "Debugging & incident response" },
-                { value: "Ownership & engineering judgement", label: "Ownership & engineering judgement" },
-                { value: "Cross-functional collaboration", label: "Cross-functional collaboration" },
-                { value: "Testing, verification & reliability", label: "Testing, verification & reliability" },
-              ]}
-              placeholder="Paste exact invitation focus areas or type and press Enter"
-              allowCustom
-              ariaLabel="Assessment focus areas"
-            />
-            {focusAreas.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {focusAreas.map((area) => (
-                  <span
-                    key={area}
-                    className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary"
-                  >
-                    <span>{area}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${area}`}
-                      className="p-0.5 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
-                      onClick={() => handleRemoveFocusArea(area)}
-                    >
-                      <X size={10} strokeWidth={2} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <Textarea
-            label="Full job description"
-            rows={5}
-            value={jdText}
-            onChange={(e) => setJdText(e.target.value)}
-            placeholder="Paste the complete job description so interviewer questions match the real role…"
-          />
-
-          <Textarea
-            label="Optional interview instructions"
-            rows={2}
-            value={optionalInstructions}
-            onChange={(e) => setOptionalInstructions(e.target.value)}
-            placeholder="Optional: round type, seniority bar, or extra scenario preferences…"
-          />
-
-          {interviewConsentRequired && (
-            <Notice
-              tone="warning"
-              compact
-              title="Confirm external AI processing"
-              message={`Sending this interview configuration${selectedVersion?.markdown.trim() ? ` and ${selectedVersion.name}` : ""} uses ${settings.llm.provider}. Approve once to begin or enable in Career Memory.`}
-              action={
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="primary"
-                    size="xs"
                     onClick={() =>
-                      void handleStartPracticeInterview({ userConfirmedExternalSend: true })
+                      void onSaveCareer(
+                        {
+                          ...career,
+                          contextSettings: {
+                            ...career.contextSettings,
+                            enabled: true,
+                            allowedModes: {
+                              ...career.contextSettings.allowedModes,
+                              interview: true,
+                            },
+                          },
+                        },
+                        "Enabled Career Memory for Interview mode",
+                      )
                     }
                   >
-                    Approve &amp; start interview
+                    Enable
                   </Button>
+                ) : (
                   <Button variant="ghost" size="xs" onClick={onOpenAiSettings}>
                     AI settings
                   </Button>
-                </div>
-              }
-            />
-          )}
-
-          {interviewError && !interviewConsentRequired && (
-            <Notice tone="error" compact message={interviewError} />
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={savingConfig}
-              disabled={savingConfig || isV1 || requiresExplicitCvChoice || (!selectedVersion && !practiceWithoutCv)}
-              onClick={() => void handleSaveConfig()}
-            >
-              <Save size={14} strokeWidth={ICON_STROKE} />
-              <span>{editingConfigId ? "Update config" : "Save config"}</span>
-            </Button>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={workflowState.running}
-                disabled={!selectedVersion?.markdown.trim() || workflowState.running || requiresExplicitCvChoice}
-                onClick={() => void startNewPrepSessionWithCurrentVersion()}
-              >
-                {workflowState.running ? (
-                  <Loader2 size={14} strokeWidth={2} className="animate-spin" />
-                ) : (
-                  <Zap size={14} strokeWidth={ICON_STROKE} />
                 )}
-                <span>Generate prep notes</span>
-              </Button>
+              </div>
+            </Card>
 
+            {activeSnapshot && (
+              <div className="rounded-lg border border-line-subtle bg-bg-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="font-caption1 text-ink-secondary">
+                  Prep notes snapshot:{" "}
+                  <span className="font-medium text-ink-primary">{activeSnapshot.sourceCvName}</span> ·{" "}
+                  {formatShortDate(activeSnapshot.startedAt)}
+                </div>
+                {sourceEditedSinceSnapshot && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => void startNewPrepSessionWithCurrentVersion()}
+                    disabled={workflowState.running}
+                  >
+                    <RefreshCw size={12} />
+                    <span>Regenerate</span>
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {hasOutput || workflowState.running || workflowState.pendingConsent ? (
+              <WorkflowOutputCard
+                result={workflowState.result}
+                running={workflowState.running}
+                pendingConsent={workflowState.pendingConsent}
+                settings={settings}
+                onCancel={workflowState.cancel}
+                onOpenAiSettings={onOpenAiSettings}
+                onApproveOnce={workflowState.approveOnce}
+                onAlwaysAllow={workflowState.alwaysAllow}
+                onDismissConsent={workflowState.dismissConsent}
+                extraActions={(md) => (
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        const snap = activeSnapshot ?? {
+                          sourceCvVersionId: selectedVersion?.id || "master",
+                          sourceCvName: selectedVersion?.name || "Master CV",
+                          targetRole,
+                          company,
+                        };
+                        onLoadIntoSessionContext(
+                          `Interviewing for ${snap.targetRole || "Role"}${snap.company ? ` at ${snap.company}` : ""}`,
+                          md.slice(0, 1_800),
+                          {
+                            sourceCvVersionId: snap.sourceCvVersionId,
+                            sourceCvName: snap.sourceCvName,
+                          },
+                        );
+                        feedback.toast(`Loaded prep notes + "${snap.sourceCvName}" into Live Session Context`, {
+                          tone: "success",
+                        });
+                      }}
+                    >
+                      Load in Live Context
+                    </Button>
+                    <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
+                      Save prep pack
+                    </Button>
+                  </>
+                )}
+              />
+            ) : linkedPrepPack ? (
+              <Card variant="borderless" className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-caption2 font-semibold uppercase tracking-wide text-accent-text">
+                      Linked prep pack
+                    </div>
+                    <div className="font-body-strong text-ink-primary truncate">
+                      {linkedPrepPack.title}
+                    </div>
+                  </div>
+                  <SpeakControls
+                    id={`configure-pack:${linkedPrepPack.id}`}
+                    text={linkedPrepPack.contentMarkdown}
+                    compact
+                  />
+                </div>
+                <p className="font-caption1 text-ink-secondary line-clamp-5 whitespace-pre-wrap leading-relaxed">
+                  {linkedPrepPack.contentMarkdown}
+                </p>
+              </Card>
+            ) : (
+              <Card variant="borderless" className="p-4 space-y-1.5">
+                <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                  Preparation notes
+                </h4>
+                <p className="font-caption1 text-ink-secondary leading-relaxed">
+                  Click <strong className="font-medium text-ink-primary">Generate prep notes</strong> to create tailored talking points alongside your setup before starting your mock interview.
+                </p>
+              </Card>
+            )}
+          </aside>
+        </div>
+      ) : (
+        /* Home View: Clean 2-Column Practice Workspace (Live Interview history stays in Live Interview) */
+        <div className="w-full grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
+          {/* Left Primary Column: Practice Sessions, Saved Setups, Prep Packs */}
+          <div className="min-w-0 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SegmentedControl
+                ariaLabel="Interview prep view"
+                size="sm"
+                value={homeTab}
+                onChange={(v) => setHomeTab(v as "sessions" | "configs" | "packs")}
+                options={[
+                  { value: "sessions", label: `Practice sessions (${savedSessions.length})` },
+                  { value: "configs", label: `Saved setups (${savedConfigs.length})` },
+                  { value: "packs", label: `Prep packs (${savedPreps.length})` },
+                ]}
+              />
               <Button
                 variant="primary"
                 size="md"
-                loading={interviewBusy}
-                disabled={interviewBusy || requiresExplicitCvChoice || (!selectedVersion && !practiceWithoutCv)}
-                onClick={() => void handleStartPracticeInterview()}
+                onClick={() => {
+                  setEditingConfigId("");
+                  setActiveView("configure");
+                }}
               >
-                <Play size={15} strokeWidth={ICON_STROKE} />
-                <span>Start Interview</span>
+                <Plus size={15} strokeWidth={ICON_STROKE} />
+                <span>Prepare interview</span>
               </Button>
             </div>
-          </div>
 
-          {(() => {
-            const memoryReadiness = summarizeCareerMemoryReadiness(
-              career,
-              "interview",
-              [targetRole, company, ...focusAreas, jdText].filter(Boolean).join(" "),
-            );
-            const memoryActive = memoryReadiness.globalEnabled && memoryReadiness.modeEnabled;
-            const providerSummary =
-              settings?.llm.provider === "ollama"
-                ? "Local (Ollama)"
-                : memoryReadiness.externalAiAllowed
-                  ? "Cloud AI approved"
-                  : "Asks before cloud AI";
-
+          {unfinishedPracticeSessions.length > 0 && (() => {
+            const latest = unfinishedPracticeSessions[0];
             return (
               <div
-                className="rounded-lg border border-line-subtle bg-bg-subtle px-3.5 py-2.5 space-y-1.5 font-caption1"
-                aria-label="Interview context readiness"
+                data-testid="practice-unfinished-strip"
+                className="rounded-xl border border-line-subtle bg-bg-subtle px-4 py-3 flex flex-wrap items-center justify-between gap-3"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-secondary">
-                    <span>
-                      <strong className="text-ink-primary font-medium">CV:</strong>{" "}
-                      {selectedVersion ? selectedVersion.name : "Choose CV"}
-                    </span>
-                    <span className="text-ink-muted">·</span>
-                    <span>
-                      <strong className="text-ink-primary font-medium">Memory:</strong>{" "}
-                      {memoryActive ? (
-                        <span className="text-ink-primary tabular-nums">
-                          {memoryReadiness.totalVerifiedCount} confirmed
-                          {memoryReadiness.matchedForQueryCount > 0
-                            ? ` (${memoryReadiness.matchedForQueryCount} matched)`
-                            : ""}
-                          {memoryReadiness.pendingReviewCount > 0
-                            ? `, ${memoryReadiness.pendingReviewCount} awaiting review`
-                            : ""}
-                        </span>
-                      ) : (
-                        <span className="text-state-warning">Off for Interviews</span>
-                      )}
-                    </span>
-                    <span className="text-ink-muted">·</span>
-                    <span>
-                      <strong className="text-ink-primary font-medium">AI:</strong> {providerSummary}
-                    </span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-body-strong text-ink-primary truncate">
+                    Unfinished practice: {latest.roleTitle || "Practice Interview"}
+                    {latest.company ? ` @ ${latest.company}` : ""}
                   </div>
-
-                  {!memoryActive && (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() =>
-                        void onSaveCareer(
-                          {
-                            ...career,
-                            contextSettings: {
-                              ...career.contextSettings,
-                              enabled: true,
-                              allowedModes: {
-                                ...career.contextSettings.allowedModes,
-                                interview: true,
-                              },
-                            },
-                          },
-                          "Enabled Career Memory for Interview mode",
-                        )
-                      }
-                    >
-                      Enable for Interviews
-                    </Button>
-                  )}
+                  <div className="font-caption1 text-ink-secondary">
+                    {latest.questions.length} question{latest.questions.length === 1 ? "" : "s"} saved ·{" "}
+                    {formatShortDate(latest.updatedAt)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    disabled={interviewBusy}
+                    onClick={() => void handleResumeSession(latest.id)}
+                  >
+                    <Play size={12} strokeWidth={ICON_STROKE} />
+                    <span>Continue practice</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      setPendingDeleteSession({
+                        id: latest.id,
+                        label: `${latest.roleTitle}${latest.company ? ` @ ${latest.company}` : ""}`,
+                      })
+                    }
+                  >
+                    Delete
+                  </Button>
                 </div>
               </div>
             );
           })()}
-        </Card>
 
-        {/* Right Pane: Completed Report Review, Configurations & Session History, or Prep Notes */}
-        <div className="flex flex-col h-full min-h-0 space-y-4">
-          {reviewingSession ? (
-            <InterviewReportView
-              session={reviewingSession}
-              career={career}
-              onBackToList={() => setReviewingSessionId(null)}
-              onStartAnotherAttempt={() =>
-                void handleStartPracticeInterview({
-                  configId: reviewingSession.configId || undefined,
-                })
-              }
-            />
-          ) : (
-            <>
-              {/* Unified Session History: Practice & Live Interview Records */}
-              <Card variant="borderless" className="p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className={`${semanticClasses.type.title3} ${semanticClasses.text.primary}`}>
-                    Interview Session History ({savedSessions.length + savedLiveSessions.length})
-                  </h4>
-                  <SegmentedControl
-                    ariaLabel="Filter session history"
-                    size="sm"
-                    value={historyFilter}
-                    onChange={(v) => setHistoryFilter(v as "all" | "practice" | "live")}
-                    options={[
-                      { value: "all", label: `All (${savedSessions.length + savedLiveSessions.length})` },
-                      { value: "practice", label: `Practice (${savedSessions.length})` },
-                      { value: "live", label: `Live (${savedLiveSessions.length})` },
-                    ]}
-                  />
-                </div>
-                {(savedSessions.length + savedLiveSessions.length) > 0 && (
-                  <Input
-                    aria-label="Search interview sessions"
-                    value={historyQuery}
-                    onChange={(e) => setHistoryQuery(e.target.value)}
-                    placeholder="Search by role, company, or CV…"
-                  />
-                )}
-                {(() => {
-                  const needle = historyQuery.trim().toLowerCase();
-                  const matchesNeedle = (fields: Array<string | undefined>): boolean =>
-                    !needle ||
-                    fields.some((f) => typeof f === "string" && f.toLowerCase().includes(needle));
-                  const combined = [
-                    ...(historyFilter !== "live"
-                      ? savedSessions
-                          .filter((s) =>
-                            matchesNeedle([s.roleTitle, s.company, s.selectedCvName, s.status]),
-                          )
-                          .map((s) => ({ kind: "practice" as const, updatedAt: s.updatedAt, practice: s }))
-                      : []),
-                    ...(historyFilter !== "practice"
-                      ? savedLiveSessions
-                          .filter((l) =>
-                            matchesNeedle([l.roleTitle, l.company, l.selectedCvName, l.status]),
-                          )
-                          .map((l) => ({ kind: "live" as const, updatedAt: l.updatedAt, live: l }))
-                      : []),
-                  ].sort((a, b) => b.updatedAt - a.updatedAt);
-
-                  if (combined.length === 0) {
-                    if ((savedSessions.length + savedLiveSessions.length) > 0 && needle) {
-                      return (
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.muted}`}>
-                            No sessions match &ldquo;{historyQuery.trim()}&rdquo;.
-                          </p>
-                          <Button variant="ghost" size="xs" onClick={() => setHistoryQuery("")}>
-                            Clear search
-                          </Button>
-                        </div>
-                      );
-                    }
-                    return (
-                      <p className={`${semanticClasses.type.caption1} ${semanticClasses.text.muted}`}>
-                        No interview sessions recorded yet. Configure and start Interview Practice on the left, or choose your context in Conversations for Live Interview Assistance.
-                      </p>
-                    );
-                  }
-
-                  return (
-                    <div className="space-y-2 max-h-80 overflow-y-auto">
-                      {combined.map((entry) => {
-                        if (entry.kind === "practice") {
-                          const sess = entry.practice;
-                          return (
-                            <CompactAttemptRow
-                              key={`prac-${sess.id}`}
-                              session={sess}
-                              career={career}
-                              onReview={() => setReviewingSessionId(sess.id)}
-                              onResume={() => void handleResumeSession(sess.id)}
-                              onDelete={() =>
-                                setPendingDeleteSession({
-                                  kind: "practice",
-                                  id: sess.id,
-                                  label: `${sess.roleTitle || "Practice Interview"}${sess.company ? ` @ ${sess.company}` : ""}`,
-                                })
-                              }
-                            />
-                          );
-                        }
-
-                        const live = entry.live;
-                        const lineage = resolveSessionCvLineageStatus(career, {
-                          cvSourceKind: live.cvSourceKind,
-                          cvVersionId: live.selectedCvVersionId,
-                          cvName: live.selectedCvName,
-                          cvUpdatedAt: live.selectedCvUpdatedAt,
-                          sourceCvDeletedAt: live.sourceCvDeletedAt,
-                          cvSnapshotPurgedAt: live.cvSnapshotPurgedAt,
-                        });
-                        const resumableLive = live.status === "interrupted" || live.status === "paused";
-                        return (
-                          <div
-                            key={`live-${live.id}`}
-                            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
-                          >
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded bg-accent-tint px-1.5 py-0.5 font-caption2 font-medium text-accent-text">
-                                  Live Interview
-                                </span>
-                                <span className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
-                                  {live.roleTitle}
-                                  {live.company ? ` @ ${live.company}` : ""}
-                                </span>
-                                <span
-                                  className={`rounded-full px-2 py-0.5 font-caption2 ${
-                                    live.status === "completed"
-                                      ? "bg-state-success-soft text-state-success"
-                                      : "border border-state-warning-border bg-state-warning-soft text-state-warning"
-                                  }`}
-                                >
-                                  {live.status === "interrupted"
-                                    ? "Interrupted"
-                                    : live.status === "paused"
-                                      ? "Paused"
-                                      : live.status === "active"
-                                        ? "Active"
-                                        : "Completed"}
-                                </span>
-                                {lineage.status !== "intact" && (
-                                  <span
-                                    title={lineage.detail}
-                                    className={`rounded-full px-2 py-0.5 font-caption2 ${
-                                      lineage.status === "deleted"
-                                        ? "bg-state-error-soft text-state-error"
-                                        : "bg-state-warning-soft text-state-warning"
-                                    }`}
-                                  >
-                                    {lineage.label}
-                                  </span>
-                                )}
-                              </div>
-                              <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
-                                CV: {live.selectedCvName}
-                                {live.cvSnapshotPurgedAt ? " (CV text removed)" : ""} ·{" "}
-                                {live.retentionMode === "metadata-only"
-                                  ? "Metadata only"
-                                  : live.retentionMode === "recap-and-summary"
-                                    ? "Recap saved"
-                                    : "Transcript & recap saved"}{" "}
-                                · {formatShortDate(live.updatedAt)}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              {resumableLive && onContinueLiveSession && (
-                                <Button
-                                  variant="primary"
-                                  size="xs"
-                                  onClick={() => onContinueLiveSession(live)}
-                                >
-                                  <span>Continue segment</span>
-                                </Button>
-                              )}
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => setReviewingLiveId(live.id)}
-                              >
-                                <span>{live.savedRecap ? "View recap" : "Details"}</span>
-                              </Button>
-                              <button
-                                type="button"
-                                aria-label={`Delete live session ${live.roleTitle}`}
-                                title="Delete Live Interview record"
-                                onClick={() =>
-                                  setPendingDeleteSession({
-                                    kind: "live",
-                                    id: live.id,
-                                    label: `${live.roleTitle}${live.company ? ` @ ${live.company}` : ""}`,
-                                  })
-                                }
-                                className="p-1 rounded text-ink-muted hover:text-state-error transition-colors"
-                              >
-                                <Trash2 size={12} strokeWidth={ICON_STROKE} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-              </Card>
-
-              {/* Saved Interview Configurations & Cross-Attempt Comparison */}
-              {savedConfigs.length > 0 && (
-                <Card variant="borderless" className="p-4 space-y-2.5">
-                  <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
-                    Saved Interview Configurations ({savedConfigs.length})
-                  </h4>
-                  <div className="space-y-2 max-h-64 overflow-y-auto">
-                    {savedConfigs.map((cfg) => {
-                      const attempts = sessionsByConfig.get(cfg.id) ?? [];
-                      const completed = attempts.filter((a) => a.finalReport);
-                      const latestScore = completed[0]?.finalReport?.overallScore;
-                      const bestScore =
-                        completed.length > 0
-                          ? Math.max(...completed.map((c) => c.finalReport!.overallScore))
-                          : undefined;
-                      return (
-                        <div
-                          key={cfg.id}
-                          className={`rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2.5 ${semanticClasses.type.caption1} space-y-1.5`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
-                                {cfg.title}
-                              </div>
-                              <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
-                                {cfg.durationMinutes} min · {cfg.focusAreas.length} focus area{cfg.focusAreas.length === 1 ? "" : "s"} · CV: {cfg.selectedCvName}
-                                {attempts.length > 0
-                                  ? ` · ${attempts.length} attempt${attempts.length === 1 ? "" : "s"}${latestScore !== undefined ? ` (latest ${latestScore}/10, best ${bestScore}/10)` : ""}`
-                                  : ""}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                aria-label={`Edit ${cfg.title}`}
-                                onClick={() => loadConfigIntoEditor(cfg)}
-                              >
-                                <Edit size={12} strokeWidth={ICON_STROKE} />
-                                <span>Edit</span>
-                              </Button>
-                              <Button
-                                variant="primary"
-                                size="xs"
-                                disabled={interviewBusy}
-                                onClick={() =>
-                                  void handleStartPracticeInterview({ configId: cfg.id })
-                                }
-                              >
-                                <Play size={11} strokeWidth={ICON_STROKE} />
-                                <span>{attempts.length > 0 ? "Retry" : "Start"}</span>
-                              </Button>
-                              <button
-                                type="button"
-                                aria-label={`Delete ${cfg.title}`}
-                                className="p-1 rounded text-ink-muted hover:text-state-error"
-                                onClick={() => {
-                                  void window.keet.interview
-                                    .deleteConfig(cfg.id)
-                                    .then((updated) => onCareerUpdated?.(updated));
-                                }}
-                              >
-                                <Trash2 size={13} strokeWidth={ICON_STROKE} />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Card>
-              )}
-
-              {/* Optional Prep Notes & Snapshot Status */}
-              {activeSnapshot && (
-                <div className="rounded-lg border border-line-subtle bg-bg-subtle px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-caption1 text-ink-secondary">
-                    Prep notes snapshot:{" "}
-                    <span className="font-medium text-ink-primary">{activeSnapshot.sourceCvName}</span>{" "}
-                    · captured {formatShortDate(activeSnapshot.startedAt)}
-                  </div>
-                  {sourceEditedSinceSnapshot && (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => void startNewPrepSessionWithCurrentVersion()}
-                      disabled={workflowState.running}
-                    >
-                      <RefreshCw size={12} />
-                      <span>Regenerate</span>
-                    </Button>
-                  )}
-                </div>
-              )}
-
-              {(hasOutput || workflowState.running || workflowState.pendingConsent) && (
-                <WorkflowOutputCard
-                  result={workflowState.result}
-                  running={workflowState.running}
-                  pendingConsent={workflowState.pendingConsent}
-                  settings={settings}
-                  onCancel={workflowState.cancel}
-                  onOpenAiSettings={onOpenAiSettings}
-                  onApproveOnce={workflowState.approveOnce}
-                  onAlwaysAllow={workflowState.alwaysAllow}
-                  onDismissConsent={workflowState.dismissConsent}
-                  extraActions={(md) => (
-                    <>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          const snap = activeSnapshot ?? {
-                            sourceCvVersionId: selectedVersion?.id || "master",
-                            sourceCvName: selectedVersion?.name || "Master CV",
-                            targetRole,
-                            company,
-                          };
-                          onLoadIntoSessionContext(
-                            `Interviewing for ${snap.targetRole || "Role"}${snap.company ? ` at ${snap.company}` : ""}`,
-                            md.slice(0, 1_800),
-                            {
-                              sourceCvVersionId: snap.sourceCvVersionId,
-                              sourceCvName: snap.sourceCvName,
-                            },
-                          );
-                          feedback.toast(`Loaded prep notes + "${snap.sourceCvName}" into Live Session Context`, {
-                            tone: "success",
-                          });
-                        }}
-                      >
-                        Load in Live Context
-                      </Button>
-                      <Button variant="primary" size="sm" onClick={() => void handleSavePrep(md)}>
-                        Save prep pack
-                      </Button>
-                    </>
-                  )}
+          {homeTab === "sessions" && (
+            <Card variant="borderless" className="p-4 space-y-3">
+              {savedSessions.length > 0 && (
+                <Input
+                  aria-label="Search practice sessions"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="Search by role, company, or CV…"
                 />
               )}
+              {(() => {
+                const needle = historyQuery.trim().toLowerCase();
+                const filtered = savedSessions
+                  .filter(
+                    (s) =>
+                      !needle ||
+                      [s.roleTitle, s.company, s.selectedCvName, s.status].some(
+                        (f) => typeof f === "string" && f.toLowerCase().includes(needle),
+                      ),
+                  )
+                  .sort((a, b) => b.updatedAt - a.updatedAt);
 
-              {savedPreps.length > 0 && (
-                <Card variant="borderless" className="p-4 space-y-2.5 flex-shrink-0">
-                  <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
-                    Saved Preparation Packs ({savedPreps.length})
-                  </h4>
-                  <div className="space-y-2 max-h-56 overflow-y-auto">
-                    {savedPreps.map((prep) => (
-                      <div
-                        key={prep.id}
-                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
-                            {prep.title}
-                          </div>
-                          <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
-                            {prep.sourceCvName ? `From ${prep.sourceCvName} · ` : ""}
-                            Saved {formatShortDate(prep.createdAt)}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <SpeakControls
-                            id={`prep-pack:${prep.id}`}
-                            text={prep.contentMarkdown}
-                            compact
-                          />
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => applySavedPrepToForm(prep.id)}
-                          >
-                            <Sparkles size={11} strokeWidth={ICON_STROKE} />
-                            <span>Use in setup</span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => {
-                              onLoadIntoSessionContext(
-                                `Interview: ${prep.targetRole || "Role"}${prep.company ? ` @ ${prep.company}` : ""}`,
-                                prep.contentMarkdown.slice(0, 1_800),
-                                {
-                                  sourceCvVersionId: prep.sourceCvVersionId,
-                                  sourceCvName: prep.sourceCvName,
-                                  sourcePrepId: prep.id,
-                                },
-                              );
-                              feedback.toast(`Activated "${prep.title}" for Live session`, {
-                                tone: "success",
-                              });
-                            }}
-                          >
-                            Activate
-                          </Button>
-                        </div>
-                      </div>
+                if (filtered.length === 0) {
+                  return (
+                    <div className="py-4 text-center space-y-2">
+                      <p className={`${semanticClasses.type.body} ${semanticClasses.text.secondary}`}>
+                        {needle
+                          ? `No practice sessions match “${historyQuery.trim()}”.`
+                          : "No practice interviews completed yet."}
+                      </p>
+                      {needle ? (
+                        <Button variant="ghost" size="xs" onClick={() => setHistoryQuery("")}>
+                          Clear search
+                        </Button>
+                      ) : (
+                        <Button variant="secondary" size="sm" onClick={() => setActiveView("configure")}>
+                          Start your first practice interview
+                        </Button>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-2">
+                    {filtered.map((sess) => (
+                      <CompactAttemptRow
+                        key={sess.id}
+                        session={sess}
+                        career={career}
+                        onReview={() => {
+                          setReviewingSessionId(sess.id);
+                          setActiveView("report");
+                        }}
+                        onResume={() => void handleResumeSession(sess.id)}
+                        onDelete={() =>
+                          setPendingDeleteSession({
+                            id: sess.id,
+                            label: `${sess.roleTitle}${sess.company ? ` @ ${sess.company}` : ""}`,
+                          })
+                        }
+                      />
                     ))}
                   </div>
-                </Card>
-              )}
-            </>
+                );
+              })()}
+            </Card>
           )}
-        </div>
-      </div>
 
-      {/* Live Interview Recap & Details Dialog */}
-      {(() => {
-        const live = reviewingLiveId
-          ? savedLiveSessions.find((s) => s.id === reviewingLiveId) ?? null
-          : null;
-        if (!live) return null;
-        const lineage = resolveSessionCvLineageStatus(career, {
-          cvSourceKind: live.cvSourceKind,
-          cvVersionId: live.selectedCvVersionId,
-          cvName: live.selectedCvName,
-          cvUpdatedAt: live.selectedCvUpdatedAt,
-          sourceCvDeletedAt: live.sourceCvDeletedAt,
-          cvSnapshotPurgedAt: live.cvSnapshotPurgedAt,
-        });
-        return (
-          <Dialog
-            open
-            onClose={() => setReviewingLiveId(null)}
-            title={`Live Interview — ${live.roleTitle}${live.company ? ` @ ${live.company}` : ""}`}
-            description={`Status: ${live.status} · CV: ${live.selectedCvName} (${lineage.label}) · ${formatShortDate(live.updatedAt)}`}
-            footer={
-              <>
-                <Button
-                  data-dialog-safe="true"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setReviewingLiveId(null)}
-                >
-                  Close
-                </Button>
-                {onContinueLiveSession && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setReviewingLiveId(null);
-                      onContinueLiveSession(live);
-                    }}
-                  >
-                    <span>Start new live segment with this setup</span>
+          {homeTab === "configs" && (
+            <Card variant="borderless" className="p-4 space-y-2.5">
+              {savedConfigs.length === 0 ? (
+                <div className="py-4 text-center space-y-2">
+                  <p className={`${semanticClasses.type.body} ${semanticClasses.text.secondary}`}>
+                    No saved interview setups yet.
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={() => setActiveView("configure")}>
+                    Create a setup
                   </Button>
-                )}
-              </>
-            }
-          >
-            <div className="space-y-3 py-1 font-caption1 text-ink-secondary max-h-80 overflow-y-auto">
-              <div>
-                <span className="font-medium text-ink-primary">CV Lineage:</span> {lineage.detail}
-              </div>
-              <div>
-                <span className="font-medium text-ink-primary">Privacy Mode:</span>{" "}
-                {live.retentionMode === "metadata-only"
-                  ? "Metadata only (audio and transcripts never persisted)"
-                  : live.retentionMode === "recap-and-summary"
-                    ? "Recap & summary saved locally (audio never saved)"
-                    : "Text transcript & recap saved locally (audio never saved)"}
-              </div>
-              {live.savedRecap ? (
-                <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-2">
-                  <div className="font-caption1 font-semibold text-ink-primary">Saved Recap</div>
-                  {live.savedRecap.rollingSummary && (
-                    <p>
-                      <strong className="text-ink-primary">Summary:</strong> {live.savedRecap.rollingSummary}
-                    </p>
-                  )}
-                  {live.savedRecap.followUpNotes && (
-                    <p>
-                      <strong className="text-ink-primary">Notes:</strong> {live.savedRecap.followUpNotes}
-                    </p>
-                  )}
-                  {live.savedRecap.keyQuestions.length > 0 && (
-                    <div>
-                      <strong className="text-ink-primary">Key Questions:</strong>
-                      <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                        {live.savedRecap.keyQuestions.map((q, idx) => (
-                          <li key={idx}>{q}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
                 </div>
               ) : (
-                <p className="text-ink-muted">No recap or transcript was saved for this session.</p>
+                <div className="space-y-2">
+                  {savedConfigs.map((cfg) => {
+                    const attempts = sessionsByConfig.get(cfg.id) ?? [];
+                    const completed = attempts.filter((a) => a.finalReport && a.evaluations.length > 0);
+                    const latestScore = completed[0]?.finalReport?.overallScore;
+                    const bestScore =
+                      completed.length > 0
+                        ? Math.max(...completed.map((c) => c.finalReport!.overallScore))
+                        : undefined;
+                    return (
+                      <div
+                        key={cfg.id}
+                        className={`rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2.5 ${semanticClasses.type.caption1}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
+                              {cfg.title}
+                            </div>
+                            <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                              {cfg.durationMinutes} min · {cfg.focusAreas.length} focus area
+                              {cfg.focusAreas.length === 1 ? "" : "s"} · CV: {cfg.selectedCvName}
+                              {attempts.length > 0
+                                ? ` · ${attempts.length} attempt${attempts.length === 1 ? "" : "s"}${
+                                    latestScore !== undefined
+                                      ? ` (latest ${latestScore}/10, best ${bestScore}/10)`
+                                      : ""
+                                  }`
+                                : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              aria-label={`Edit ${cfg.title}`}
+                              onClick={() => loadConfigIntoEditor(cfg)}
+                            >
+                              <Edit size={12} strokeWidth={ICON_STROKE} />
+                              <span>Edit</span>
+                            </Button>
+                            <Button
+                              variant="primary"
+                              size="xs"
+                              disabled={interviewBusy}
+                              onClick={() => void handleStartPracticeInterview({ configId: cfg.id })}
+                            >
+                              <Play size={11} strokeWidth={ICON_STROKE} />
+                              <span>{attempts.length > 0 ? "Retry" : "Start"}</span>
+                            </Button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${cfg.title}`}
+                              className="p-1 rounded text-ink-muted hover:text-state-error"
+                              onClick={() => {
+                                void window.keet.interview
+                                  .deleteConfig(cfg.id)
+                                  .then((updated) => onCareerUpdated?.(updated));
+                              }}
+                            >
+                              <Trash2 size={13} strokeWidth={ICON_STROKE} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
-              {live.savedTranscript && live.savedTranscript.length > 0 && (
-                <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-1">
-                  <div className="font-caption1 font-semibold text-ink-primary">Saved Text Transcript</div>
-                  {live.savedTranscript.map((item) => (
-                    <div key={item.id}>
-                      <strong className="text-ink-primary">
-                        {item.speaker === "me" ? "You:" : "Interviewer:"}
-                      </strong>{" "}
-                      {item.text}
+            </Card>
+          )}
+
+          {homeTab === "packs" && (
+            <Card variant="borderless" className="p-4 space-y-2.5">
+              {savedPreps.length === 0 ? (
+                <div className="py-4 text-center space-y-2">
+                  <p className={`${semanticClasses.type.body} ${semanticClasses.text.secondary}`}>
+                    No preparation packs saved yet. Generate prep notes during setup when you want custom talking points.
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={() => setActiveView("configure")}>
+                    Prepare interview
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {savedPreps.map((prep) => (
+                    <div
+                      key={prep.id}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border ${semanticClasses.border.subtle} ${semanticClasses.bg.subtle} px-3 py-2 ${semanticClasses.type.caption1}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary} truncate`}>
+                          {prep.title}
+                        </div>
+                        <div className={`${semanticClasses.type.caption2} ${semanticClasses.text.muted}`}>
+                          {prep.sourceCvName ? `From ${prep.sourceCvName} · ` : ""}
+                          Saved {formatShortDate(prep.createdAt)}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <SpeakControls id={`prep-pack:${prep.id}`} text={prep.contentMarkdown} compact />
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => applySavedPrepToForm(prep.id, true)}
+                        >
+                          <Sparkles size={11} strokeWidth={ICON_STROKE} />
+                          <span>Use in setup</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            onLoadIntoSessionContext(
+                              `Interview: ${prep.targetRole || "Role"}${prep.company ? ` @ ${prep.company}` : ""}`,
+                              prep.contentMarkdown.slice(0, 1_800),
+                              {
+                                sourceCvVersionId: prep.sourceCvVersionId,
+                                sourceCvName: prep.sourceCvName,
+                                sourcePrepId: prep.id,
+                              },
+                            );
+                            feedback.toast(`Activated "${prep.title}" for Live session`, {
+                              tone: "success",
+                            });
+                          }}
+                        >
+                          Activate
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
-          </Dialog>
-        );
-      })()}
+            </Card>
+          )}
+          </div>
 
-      {/* Delete Session Confirmation Dialog */}
+          {/* Sticky Right Companion Rail: Practice Overview, Recommended Drill & Preparation Context */}
+          <aside className="space-y-4 lg:sticky lg:top-0">
+            <Card variant="borderless" className="p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                  Practice overview
+                </h4>
+                <span className="font-caption2 text-ink-muted tabular-nums">
+                  {savedConfigs.length} setup{savedConfigs.length === 1 ? "" : "s"}
+                </span>
+              </div>
+
+              {scoredSessions.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg bg-bg-subtle px-2.5 py-2">
+                    <div className="font-caption2 text-ink-muted">Scored</div>
+                    <div className="font-title3 font-semibold text-ink-primary tabular-nums">
+                      {scoredSessions.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-bg-subtle px-2.5 py-2">
+                    <div className="font-caption2 text-ink-muted">Average</div>
+                    <div className="font-title3 font-semibold text-ink-primary tabular-nums">
+                      {averageScore}/10
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-bg-subtle px-2.5 py-2">
+                    <div className="font-caption2 text-ink-muted">Best</div>
+                    <div className="font-title3 font-semibold text-accent-text tabular-nums">
+                      {bestScore}/10
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="font-caption1 text-ink-secondary">
+                  No scored sessions yet. Complete a practice round to see your score trend and focus gaps.
+                </p>
+              )}
+
+              {latestCompletedSession && recommendedWeakAreas.length > 0 && (
+                <div className="border-t border-line-subtle pt-3 space-y-2">
+                  <div className="font-caption2 font-semibold uppercase tracking-wide text-accent-text">
+                    Recommended next drill
+                  </div>
+                  <p className="font-caption1 text-ink-secondary">
+                    From {latestCompletedSession.roleTitle || "your latest session"}:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recommendedWeakAreas.slice(0, 4).map((area) => (
+                      <span
+                        key={area}
+                        className="rounded-full border border-line-subtle bg-bg-subtle px-2 py-0.5 font-caption2 text-ink-secondary"
+                      >
+                        {area}
+                      </span>
+                    ))}
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="w-full justify-center"
+                    onClick={() => handleRetryWeakAreas(recommendedWeakAreas, latestCompletedSession)}
+                  >
+                    <Sparkles size={13} strokeWidth={ICON_STROKE} />
+                    <span>Drill weak areas</span>
+                  </Button>
+                </div>
+              )}
+            </Card>
+
+            <Card variant="borderless" className="p-4 space-y-2.5">
+              <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                Preparation context
+              </h4>
+              <div className="space-y-2 font-caption1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-caption2 text-ink-muted">Active CV</div>
+                    <div className="truncate text-ink-primary font-medium">
+                      {selectedVersion
+                        ? selectedVersion.name
+                        : requiresExplicitCvChoice
+                          ? `${versionOptions.length} CVs — choose in setup`
+                          : "No CV added yet"}
+                    </div>
+                  </div>
+                  {onOpenCvStudio && (
+                    <Button variant="ghost" size="xs" onClick={onOpenCvStudio}>
+                      CV Studio
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                  <div className="min-w-0">
+                    <div className="font-caption2 text-ink-muted">Career Memory</div>
+                    <div className="text-ink-primary">
+                      {memoryActive ? (
+                        <span className="tabular-nums">{memoryReadiness.totalVerifiedCount} confirmed</span>
+                      ) : (
+                        <span className="text-state-warning">Off for Interviews</span>
+                      )}
+                    </div>
+                  </div>
+                  {onOpenCareerMemory && (
+                    <Button variant="ghost" size="xs" onClick={onOpenCareerMemory}>
+                      Review
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                  <div className="min-w-0">
+                    <div className="font-caption2 text-ink-muted">AI provider</div>
+                    <div className="text-ink-secondary">{providerSummary}</div>
+                  </div>
+                  <Button variant="ghost" size="xs" onClick={onOpenAiSettings}>
+                    Settings
+                  </Button>
+                </div>
+              </div>
+            </Card>
+
+            {openLiveWorkspace && (
+              <Card variant="borderless" className="p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className={`${semanticClasses.type.bodyStrong} ${semanticClasses.text.primary}`}>
+                    Live Interview
+                  </h4>
+                  {liveSessionCount > 0 && (
+                    <span className="font-caption2 text-ink-muted tabular-nums">
+                      {liveSessionCount} saved
+                    </span>
+                  )}
+                </div>
+                <p className="font-caption1 text-ink-secondary leading-relaxed">
+                  Real-time call transcription and quiet answer suggestions stay in the Live Interview workspace.
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-center"
+                  onClick={openLiveWorkspace}
+                >
+                  {liveSessionCount > 0
+                    ? `View ${liveSessionCount} Live Interview session${liveSessionCount === 1 ? "" : "s"} →`
+                    : "Open Live Interview →"}
+                </Button>
+              </Card>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {/* Delete Practice Session Confirmation Dialog */}
       <Dialog
         open={pendingDeleteSession !== null}
         onClose={() => setPendingDeleteSession(null)}
-        title={`Delete ${pendingDeleteSession?.kind === "live" ? "Live Interview" : "Practice Session"}?`}
+        title="Delete Practice Session?"
         description={`This permanently removes "${pendingDeleteSession?.label || "this session"}" from your local history. Your Master CV, tailored CVs, and Career Memory are untouched.`}
         footer={
           <>
@@ -1518,13 +1804,9 @@ export function InterviewPrepWorkspace({
               size="sm"
               onClick={() => {
                 if (!pendingDeleteSession) return;
-                const { kind, id } = pendingDeleteSession;
+                const { id } = pendingDeleteSession;
                 setPendingDeleteSession(null);
-                const call =
-                  kind === "live"
-                    ? window.keet.liveInterview.deleteSession(id)
-                    : window.keet.interview.deleteSession(id);
-                void call.then((updated) => {
+                void window.keet.interview.deleteSession(id).then((updated) => {
                   onCareerUpdated?.(updated);
                   feedback.info("Deleted session from history", "session:deleted");
                 });

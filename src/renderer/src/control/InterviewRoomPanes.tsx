@@ -77,7 +77,7 @@ export function InterviewHeaderBar({
           : "Waiting for answer";
 
   return (
-    <div className="shrink-0 border-b border-line-subtle bg-bg-surface/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="shrink-0 border-b border-line-subtle bg-bg-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div className="min-w-0 flex flex-wrap items-center gap-2">
         <span className="rounded-full border border-accent-border bg-accent-tint px-2.5 py-0.5 font-caption2 font-semibold text-accent-text">
           Interview Practice
@@ -232,7 +232,7 @@ export function InterviewProgressRail({
                         onClick={() => onSelectQuestion(isCurrent ? null : q.id)}
                         className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
                           isInspected || (isCurrent && !inspectedQuestionId)
-                            ? "border-accent-border bg-accent-tint/60 text-ink-primary"
+                            ? "border-accent-border bg-accent-tint text-ink-primary"
                             : "border-line-subtle bg-bg-surface hover:bg-bg-hover text-ink-secondary"
                         }`}
                       >
@@ -266,8 +266,8 @@ export function InterviewProgressRail({
                             onClick={() => onSelectQuestion(fuCurrent ? null : fu.id)}
                             className={`ml-4 w-[calc(100%-1rem)] flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
                               fuInspected || (fuCurrent && !inspectedQuestionId)
-                                ? "border-accent-border bg-accent-tint/50 text-ink-primary"
-                                : "border-line-subtle bg-bg-subtle/70 hover:bg-bg-hover text-ink-secondary"
+                                ? "border-accent-border bg-accent-tint text-ink-primary"
+                                : "border-line-subtle bg-bg-subtle hover:bg-bg-hover text-ink-secondary"
                             }`}
                           >
                             <span className="min-w-0 flex-1 truncate font-caption2">
@@ -305,8 +305,8 @@ export function InterviewProgressRail({
                         onClick={() => onSelectQuestion(fuCurrent ? null : fu.id)}
                         className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
                           fuInspected || (fuCurrent && !inspectedQuestionId)
-                            ? "border-accent-border bg-accent-tint/50 text-ink-primary"
-                            : "border-line-subtle bg-bg-subtle/70 hover:bg-bg-hover text-ink-secondary"
+                            ? "border-accent-border bg-accent-tint text-ink-primary"
+                            : "border-line-subtle bg-bg-subtle hover:bg-bg-hover text-ink-secondary"
                         }`}
                       >
                         <span className="min-w-0 flex-1 truncate font-caption2">
@@ -343,6 +343,7 @@ export function InterviewEvaluatorPane({
   onClearInspect,
   onOpenInterviewPrep,
   onOpenSettings,
+  onOpenTtsSettings,
 }: {
   session: InterviewSession;
   busy: boolean;
@@ -352,6 +353,7 @@ export function InterviewEvaluatorPane({
   onClearInspect?: () => void;
   onOpenInterviewPrep: () => void;
   onOpenSettings: () => void;
+  onOpenTtsSettings?: () => void;
 }): JSX.Element {
   const [expandedEvalId, setExpandedEvalId] = useState<string | null>(null);
 
@@ -517,29 +519,53 @@ export function InterviewEvaluatorPane({
 
             {inspectedEval && (
               <>
+                {inspectedEval.earnedMarks && (
+                  <div className="space-y-1 border-t border-line-subtle pt-2.5">
+                    <div className="font-caption2 font-semibold text-state-success">What worked</div>
+                    <p className="font-body text-ink-secondary leading-relaxed">
+                      {inspectedEval.earnedMarks}
+                    </p>
+                  </div>
+                )}
                 <div className="space-y-1 border-t border-line-subtle pt-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                    <div className="font-caption2 font-semibold text-ink-primary">What to improve</div>
                     <SpeakControls
                       id={`interview:inspect-feedback:${inspectedEval.id}`}
-                      text={inspectedEval.feedback}
+                      text={
+                        inspectedEval.deductionReason
+                          ? `${inspectedEval.deductionReason} ${inspectedEval.feedback}`
+                          : inspectedEval.feedback
+                      }
                       compact
+                      onOpenTtsSettings={onOpenTtsSettings}
                     />
                   </div>
+                  {inspectedEval.deductionReason && (
+                    <p className="font-caption1 text-state-warning leading-relaxed">
+                      {inspectedEval.deductionReason}
+                    </p>
+                  )}
                   <p className="font-body text-ink-secondary leading-relaxed">
                     {inspectedEval.feedback}
                   </p>
+                  {inspectedEval.optionalWordingSuggestion && (
+                    <p className="font-caption1 text-ink-muted">
+                      Optional wording note: {inspectedEval.optionalWordingSuggestion}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-caption2 font-semibold text-ink-primary">
-                      10/10 Example Answer (AI suggestion)
+                      Suggested stronger answer
                     </span>
                     <div className="flex items-center gap-1">
                       <SpeakControls
                         id={`interview:inspect-example:${inspectedEval.id}`}
                         text={inspectedEval.exampleAnswer}
                         compact
+                        onOpenTtsSettings={onOpenTtsSettings}
                       />
                       <Button
                         variant="ghost"
@@ -570,10 +596,10 @@ export function InterviewEvaluatorPane({
                 (c) => c.questionId === currentQ.id,
               );
               return (
-                <div className="rounded-xl border border-accent-border bg-accent-tint/35 p-4 space-y-2">
+                <div className="rounded-xl border border-accent-border bg-accent-tint p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 font-caption2">
-                      <span className="rounded bg-accent-tint px-2 py-0.5 font-semibold text-accent-text">
+                      <span className="rounded bg-bg-surface px-2 py-0.5 font-semibold text-accent-text border border-accent-border">
                         {currentQ.kind === "followup" ? "Follow-up Question" : `Main Question #${currentQ.index}`}
                       </span>
                       <span className="rounded bg-bg-surface px-2 py-0.5 text-ink-secondary border border-line-subtle">
@@ -587,6 +613,7 @@ export function InterviewEvaluatorPane({
                         text={currentQ.promptText}
                         compact
                         label="Read question"
+                        onOpenTtsSettings={onOpenTtsSettings}
                       />
                       {busy && (
                         <span className="inline-flex items-center gap-1.5 font-caption2 text-accent-text">
@@ -603,7 +630,7 @@ export function InterviewEvaluatorPane({
                   {currentClarifications.map((c) => (
                     <div
                       key={c.id}
-                      className="border-t border-accent-border/40 pt-2 space-y-0.5"
+                      className="border-t border-accent-border pt-2 space-y-0.5"
                     >
                       <div className="font-caption2 font-semibold text-accent-text">
                         Interviewer clarification
@@ -645,15 +672,34 @@ export function InterviewEvaluatorPane({
                   </div>
                 )}
 
+                {latestEval.earnedMarks && (
+                  <div className="space-y-1 border-t border-line-subtle pt-2.5">
+                    <div className="font-caption2 font-semibold text-state-success">What worked</div>
+                    <p className="font-body text-ink-secondary leading-relaxed">
+                      {latestEval.earnedMarks}
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-1.5 border-t border-line-subtle pt-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-caption2 font-semibold text-ink-primary">Specific feedback</div>
+                    <div className="font-caption2 font-semibold text-ink-primary">What to improve</div>
                     <SpeakControls
                       id={`interview:feedback:${latestEval.id}`}
-                      text={latestEval.feedback}
+                      text={
+                        latestEval.deductionReason
+                          ? `${latestEval.deductionReason} ${latestEval.feedback}`
+                          : latestEval.feedback
+                      }
                       compact
+                      onOpenTtsSettings={onOpenTtsSettings}
                     />
                   </div>
+                  {latestEval.deductionReason && (
+                    <p className="font-caption1 text-state-warning leading-relaxed">
+                      {latestEval.deductionReason}
+                    </p>
+                  )}
                   <p className="font-body text-ink-secondary leading-relaxed">{latestEval.feedback}</p>
                   {latestEval.optionalWordingSuggestion && (
                     <p className="font-caption1 text-ink-muted">
@@ -665,13 +711,14 @@ export function InterviewEvaluatorPane({
                 <div className="border-t border-line-subtle pt-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-caption2 font-semibold text-ink-primary">
-                      10/10 Example Answer (AI suggestion)
+                      Suggested stronger answer
                     </span>
                     <div className="flex items-center gap-1">
                       <SpeakControls
                         id={`interview:example:${latestEval.id}`}
                         text={latestEval.exampleAnswer}
                         compact
+                        onOpenTtsSettings={onOpenTtsSettings}
                       />
                       <Button
                         variant="ghost"
@@ -708,7 +755,7 @@ export function InterviewEvaluatorPane({
               return (
                 <div
                   key={ev.id}
-                  className="rounded-lg border border-line-subtle bg-bg-surface/65 overflow-hidden"
+                  className="rounded-lg border border-line-subtle bg-bg-surface overflow-hidden"
                 >
                   <button
                     type="button"
@@ -742,6 +789,7 @@ export function InterviewEvaluatorPane({
                           id={`interview:earlier:${ev.id}`}
                           text={`${ev.feedback}\n\n${ev.exampleAnswer}`}
                           compact
+                          onOpenTtsSettings={onOpenTtsSettings}
                         />
                       </div>
                     </div>
@@ -829,7 +877,7 @@ export function QuickInterviewPickerDialog({
             {sessions.map((sess) => (
               <div
                 key={sess.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-state-warning-border bg-state-warning-soft/30 px-3 py-2"
+                className="flex items-center justify-between gap-2 rounded-lg border border-state-warning-border bg-state-warning-soft px-3 py-2"
               >
                 <div className="min-w-0">
                   <div className="font-body-strong text-ink-primary truncate">

@@ -116,7 +116,7 @@ export function SyncFromMasterModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-bg-app/95 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex flex-col bg-bg-app"
       role="dialog"
       aria-modal="true"
       aria-labelledby="sync-master-title"

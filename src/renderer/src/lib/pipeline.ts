@@ -1,5 +1,6 @@
 import type {
   AnswerDraft,
+  ConversationThread,
   RendererSettings,
   Speaker,
   TranscriptEntry,
@@ -19,7 +20,8 @@ import type {
   SessionLifecycleState,
   SessionSnapshot,
   SessionTransitionReason,
-} from "@shared/types";
+} from "../../../shared/types";
+import { buildMessagesFromLegacySnapshot } from "../../../shared/types";
 import {
   DEFAULT_MAX_HISTORY_TURNS,
   isSubstantiveOpeningTurn,
@@ -1460,12 +1462,66 @@ export class Pipeline {
     );
   }
 
-  /** Restores an ordinary non-interview conversation snapshot cleanly without opening audio hardware. */
-  hydrateSavedConversation(snapshot: PersistedConversationSnapshot): boolean {
+  /**
+   * Starts a manual text-only session using an optional stable session ID.
+   */
+  startManualSessionWithId(stableSessionId?: string): boolean {
+    if (this.sessionState === "starting") return false;
+    if (this.sessionState === "active" && this.activeSessionId) {
+      if (stableSessionId) this.activeSessionId = stableSessionId;
+      return true;
+    }
+    this.teardownAudioResources();
+    this.cancelAnswer?.();
+    this.cancelAnswer = null;
+    this.clearSessionConversationBuffers(true);
+    this.sessionGeneration += 1;
+    this.activeSessionId = stableSessionId || this.createId();
+    this.audioActive = false;
+    this.diagnostics = {
+      ...this.diagnostics,
+      startedAt: Date.now(),
+      endedAt: null,
+    };
+    this.transitionState("starting", "start-manual");
+    this.transitionState("active", "start-manual");
+    return true;
+  }
+
+  /** Rewinds pipeline conversation history cleanly to match an edited earlier user turn. */
+  truncateHistoryForEdit(keepMessageCount: number): void {
+    const keepTurns: ConversationTurn[] = [];
+    let count = 0;
+    for (const turn of this.history) {
+      if (turn.role === "user" || turn.role === "other" || turn.role === "assistant") {
+        if (count >= keepMessageCount) break;
+        count += 1;
+      }
+      keepTurns.push(turn);
+    }
+    this.history = keepTurns;
+    const lastAssistant = [...keepTurns].reverse().find((t) => t.role === "assistant");
+    const lastUser = [...keepTurns].reverse().find((t) => t.role !== "assistant");
+    this.lastCompletedAnswer =
+      lastAssistant && this.activeSessionId
+        ? { question: lastUser?.text ?? "", text: lastAssistant.text, sessionId: this.activeSessionId }
+        : null;
+  }
+
+  /** Restores an ordinary non-interview conversation thread or v1 snapshot cleanly without opening audio hardware. */
+  hydrateSavedConversation(
+    snapshot: PersistedConversationSnapshot | ConversationThread,
+  ): boolean {
     if (this.sessionState !== "idle" && this.sessionState !== "ended") {
       return false;
     }
+    const threadMessages =
+      "messages" in snapshot && Array.isArray(snapshot.messages) && snapshot.messages.length > 0
+        ? snapshot.messages
+        : buildMessagesFromLegacySnapshot(snapshot);
+
     if (
+      threadMessages.length === 0 &&
       snapshot.transcript.length === 0 &&
       snapshot.previousAnswers.length === 0 &&
       !snapshot.answer.trim()
@@ -1479,41 +1535,42 @@ export class Pipeline {
     this.clearSessionConversationBuffers(true);
 
     this.sessionGeneration += 1;
-    this.activeSessionId = this.createId();
+    this.activeSessionId = "id" in snapshot && snapshot.id ? snapshot.id : this.createId();
     this.audioActive = false;
 
     const restoredTurns: ConversationTurn[] = [];
     let seq = 0;
-    for (const entry of snapshot.transcript.slice(-50)) {
+    for (const msg of threadMessages) {
       seq += 1;
-      const turn: ConversationTurn = {
-        seq,
-        role: entry.speaker === "you" ? "user" : "other",
-        speaker: entry.speaker,
-        source: entry.source ?? "live",
-        text: entry.text,
-      };
+      const turn: ConversationTurn =
+        msg.role === "assistant"
+          ? { seq, role: "assistant", text: msg.text }
+          : {
+              seq,
+              role: "user",
+              speaker: "you",
+              source: msg.source ?? "manual",
+              text: msg.text,
+            };
       if (!this.openingGoalTurn && isSubstantiveOpeningTurn(turn)) {
         this.openingGoalTurn = { ...turn };
       }
       restoredTurns.push(turn);
     }
 
+    const lastAssistant = [...threadMessages].reverse().find((m) => m.role === "assistant");
+    const lastUser = [...threadMessages].reverse().find((m) => m.role === "user");
     const latestAnswer =
+      lastAssistant?.text.trim() ||
       snapshot.answer.trim() ||
       snapshot.previousAnswers[snapshot.previousAnswers.length - 1]?.text.trim() ||
       "";
     const latestQuestion =
+      lastUser?.text.trim() ||
       snapshot.lastQuestion.trim() ||
       snapshot.previousAnswers[snapshot.previousAnswers.length - 1]?.question.trim() ||
       "";
     if (latestAnswer) {
-      seq += 1;
-      restoredTurns.push({
-        seq,
-        role: "assistant",
-        text: latestAnswer,
-      });
       this.lastCompletedAnswer = {
         question: latestQuestion,
         text: latestAnswer,
@@ -1525,12 +1582,17 @@ export class Pipeline {
     this.history = restoredTurns.slice(-MAX_PIPELINE_HISTORY);
     this.diagnostics = {
       ...this.diagnostics,
-      startedAt: snapshot.updatedAt || Date.now(),
+      startedAt: ("createdAt" in snapshot ? snapshot.createdAt : snapshot.updatedAt) || Date.now(),
       endedAt: null,
     };
     this.transitionState("starting", "start-manual");
     this.transitionState("active", "start-manual");
     return true;
+  }
+
+  /** Returns the active conversation/thread session identifier. */
+  getSessionId(): string | null {
+    return this.activeSessionId;
   }
 
   /** Ends and isolates any active/pending session while preserving persistent app settings. */

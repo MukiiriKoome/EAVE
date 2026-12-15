@@ -4,6 +4,8 @@ import type {
   LiveInterviewRetentionMode,
   LiveInterviewSessionRecord,
 } from "@shared/career";
+import { isMasterProfile } from "@shared/career";
+import { resolveSessionCvLineageStatus } from "@shared/careerLifecycle";
 import {
   buildContinueDraftFromLiveSession,
   buildLiveInterviewPrefillOptions,
@@ -15,7 +17,12 @@ import {
   type LiveInterviewSetupDraft,
 } from "@shared/liveInterviewContext";
 import { isExternalProviderDestination, PROVIDER_CATALOG } from "@shared/providers";
-import type { LiveInterviewContextSnapshot, RendererSettings } from "@shared/types";
+import {
+  getSttProviderLabel,
+  STT_PROVIDER_CATALOG,
+  type LiveInterviewContextSnapshot,
+  type RendererSettings,
+} from "@shared/types";
 import type { LocalWhisperStatus } from "@shared/whisperModels";
 import { formatShortDate } from "../career/careerUiHelpers";
 import { CvImportModal, type CvImportCompletionResult } from "../career/CvImportModal";
@@ -25,14 +32,19 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Clock,
   ICON_STROKE,
   Mic,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   Upload,
+  X,
 } from "../components/icons";
 import {
   Button,
+  Dialog,
   FOCUS_RING,
   Input,
   Notice,
@@ -40,7 +52,9 @@ import {
   Textarea,
 } from "../components/ui";
 import { feedback } from "../lib/feedbackService";
+import { dismissRecoveryItem, isRecoveryItemDismissed } from "../lib/recoveryDismissal";
 import { formatProviderLabel } from "../lib/readiness";
+import { LiveInterviewReviewView } from "./LiveInterviewReviewView";
 import { useStore } from "../store";
 import type { SettingsSection } from "./SettingsPanel";
 
@@ -150,6 +164,11 @@ export function LiveInterviewSetupPanel({
   const [savingCareer, setSavingCareer] = useState(false);
   const [sessionExternalConsent, setSessionExternalConsent] = useState(false);
   const [whisperStatus, setWhisperStatus] = useState<LocalWhisperStatus | null>(null);
+  const [panelTab, setPanelTab] = useState<"setup" | "history">("setup");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [reviewingRecordId, setReviewingRecordId] = useState<string | null>(null);
+  const [pendingDeleteLive, setPendingDeleteLive] = useState<LiveInterviewSessionRecord | null>(null);
+  const [dismissTick, setDismissTick] = useState(0);
 
   useEffect(() => {
     if (settings.stt.provider !== "local-whisper") {
@@ -434,7 +453,7 @@ export function LiveInterviewSetupPanel({
         className={`flex w-full items-start gap-3.5 rounded-xl border px-4 py-3 text-left transition-colors duration-150 ${FOCUS_RING} ${
           checked
             ? "border-accent bg-accent-tint"
-            : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-elevated/60"
+            : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-hover"
         }`}
       >
         <span
@@ -498,10 +517,256 @@ export function LiveInterviewSetupPanel({
     );
   };
 
+  useEffect(() => {
+    if (continueSession) {
+      setPanelTab("setup");
+      setReviewingRecordId(null);
+    }
+  }, [continueSession]);
+
+  const savedLiveSessions = useMemo<LiveInterviewSessionRecord[]>(
+    () =>
+      career && isMasterProfile(career)
+        ? [...(career.liveInterviewSessions ?? [])].sort((a, b) => b.updatedAt - a.updatedAt)
+        : [],
+    [career],
+  );
+
+  const visibleInterruptedLive = useMemo(() => {
+    void dismissTick;
+    return savedLiveSessions.find(
+      (rec) =>
+        (rec.status === "interrupted" || rec.status === "paused") &&
+        !isRecoveryItemDismissed(`live-${rec.id}`, rec.updatedAt),
+    ) ?? null;
+  }, [savedLiveSessions, dismissTick]);
+
+  const applyContinueFromRecord = (record: LiveInterviewSessionRecord): void => {
+    const built = buildContinueDraftFromLiveSession(record, career);
+    setDraft(built.draft);
+    setAreasText(built.draft.assessmentAreas.join(", "));
+    setRetentionMode(record.retentionMode);
+    setContinueNotice(built.notice ?? null);
+    setAppliedContinueId(record.id);
+    setInitializedFromCareer(true);
+    setReviewingRecordId(null);
+    setPanelTab("setup");
+    const check = validateLiveInterviewSetup(built.draft, career);
+    setStep(built.cvStillAvailable && check.ready ? 4 : 1);
+  };
+
   if (loading) {
     return (
       <div className="flex h-full w-full items-center justify-center px-6 py-8">
         <p className="font-body text-ink-muted">Loading your CV &amp; Career context…</p>
+      </div>
+    );
+  }
+
+  const reviewingRecord = reviewingRecordId
+    ? savedLiveSessions.find((s) => s.id === reviewingRecordId) ?? null
+    : null;
+
+  if (panelTab === "history") {
+    const q = historyQuery.trim().toLowerCase();
+    const filteredLive = !q
+      ? savedLiveSessions
+      : savedLiveSessions.filter((s) =>
+          [s.roleTitle, s.company, s.selectedCvName, s.status].some((v) =>
+            v?.toLowerCase().includes(q),
+          ),
+        );
+
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-bg-app">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-5 py-3">
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => {
+              setReviewingRecordId(null);
+              setPanelTab("setup");
+            }}>
+              <ArrowLeft size={14} />
+              <span>Back to setup</span>
+            </Button>
+            <span className="font-body-strong text-ink-primary">
+              Previous Live Interview sessions ({savedLiveSessions.length})
+            </span>
+          </div>
+          <div className="flex items-center gap-1 rounded-lg border border-line-subtle bg-bg-surface p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setReviewingRecordId(null);
+                setPanelTab("setup");
+              }}
+              className="rounded-md px-2.5 py-1 font-caption1 text-ink-secondary hover:text-ink-primary"
+            >
+              New setup
+            </button>
+            <button
+              type="button"
+              aria-current="page"
+              className="rounded-md bg-accent-tint px-2.5 py-1 font-caption1 font-medium text-accent-text"
+            >
+              Previous sessions ({savedLiveSessions.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="scroll-panel min-h-0 flex-1 overflow-y-auto">
+          {reviewingRecord ? (
+            <LiveInterviewReviewView
+              record={reviewingRecord}
+              career={career}
+              onBack={() => setReviewingRecordId(null)}
+              onContinueSegment={applyContinueFromRecord}
+              onDeleteRecord={(rec) => setPendingDeleteLive(rec)}
+            />
+          ) : (
+            <div className="mx-auto max-w-[780px] space-y-4 px-4 py-6 sm:px-8">
+              {savedLiveSessions.length > 0 && (
+                <div className="relative">
+                  <Search
+                    size={14}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Search live interview sessions"
+                    value={historyQuery}
+                    onChange={(e) => setHistoryQuery(e.target.value)}
+                    placeholder="Search by role, company, or CV…"
+                    className={`h-9 w-full rounded-lg border border-line-subtle bg-bg-surface pl-9 pr-3 font-body text-ink-primary placeholder:text-ink-muted focus:border-accent-border focus:outline-none ${FOCUS_RING}`}
+                  />
+                </div>
+              )}
+
+              {filteredLive.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-line-strong p-6 text-center font-body text-ink-muted">
+                  {savedLiveSessions.length === 0
+                    ? "No Live Interview sessions saved yet."
+                    : `No Live Interview sessions match "${historyQuery.trim()}".`}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredLive.map((rec) => {
+                    const lineage = resolveSessionCvLineageStatus(career, {
+                      cvSourceKind: rec.cvSourceKind,
+                      cvVersionId: rec.selectedCvVersionId,
+                      cvName: rec.selectedCvName,
+                      cvUpdatedAt: rec.selectedCvUpdatedAt,
+                      sourceCvDeletedAt: rec.sourceCvDeletedAt,
+                      cvSnapshotPurgedAt: rec.cvSnapshotPurgedAt,
+                    });
+                    const resumable = rec.status === "interrupted" || rec.status === "paused";
+                    return (
+                      <div
+                        key={rec.id}
+                        data-testid={`live-history-row-${rec.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line-subtle bg-bg-surface px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-body-strong text-ink-primary">
+                              {rec.roleTitle}
+                              {rec.company ? ` @ ${rec.company}` : ""}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 font-caption2 ${
+                                rec.status === "completed"
+                                  ? "bg-state-success-soft text-state-success"
+                                  : "border border-state-warning-border bg-state-warning-soft text-state-warning"
+                              }`}
+                            >
+                              {rec.status === "interrupted"
+                                ? "Interrupted"
+                                : rec.status === "paused"
+                                  ? "Paused"
+                                  : rec.status === "active"
+                                    ? "Active"
+                                    : "Completed"}
+                            </span>
+                          </div>
+                          <div className="font-caption2 text-ink-muted">
+                            CV: {rec.selectedCvName} ({lineage.label}) ·{" "}
+                            {rec.retentionMode === "metadata-only"
+                              ? "Metadata only"
+                              : rec.retentionMode === "recap-and-summary"
+                                ? "Recap saved"
+                                : "Transcript & recap"}{" "}
+                            · {formatShortDate(rec.updatedAt)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {resumable && (
+                            <Button
+                              variant="primary"
+                              size="xs"
+                              onClick={() => applyContinueFromRecord(rec)}
+                            >
+                              <Mic size={11} />
+                              <span>Continue segment</span>
+                            </Button>
+                          )}
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => setReviewingRecordId(rec.id)}
+                          >
+                            <span>Review</span>
+                          </Button>
+                          <button
+                            type="button"
+                            aria-label={`Delete live session ${rec.roleTitle}`}
+                            onClick={() => setPendingDeleteLive(rec)}
+                            className="rounded p-1.5 text-ink-muted transition-colors hover:bg-bg-hover hover:text-state-error"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <Dialog
+          open={pendingDeleteLive !== null}
+          onClose={() => setPendingDeleteLive(null)}
+          title="Delete Live Interview record?"
+          description={`"${pendingDeleteLive?.roleTitle || "This session"}" will be permanently removed from your local Live Interview history. Your CVs and Career Memory remain untouched.`}
+          footer={
+            <>
+              <Button
+                data-dialog-safe="true"
+                variant="ghost"
+                size="sm"
+                onClick={() => setPendingDeleteLive(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  if (!pendingDeleteLive) return;
+                  const id = pendingDeleteLive.id;
+                  setPendingDeleteLive(null);
+                  void window.keet.liveInterview.deleteSession(id).then((updated) => {
+                    setCareer(updated);
+                    if (reviewingRecordId === id) setReviewingRecordId(null);
+                    feedback.info("Deleted Live Interview record", "live-interview:deleted");
+                  });
+                }}
+              >
+                Delete record
+              </Button>
+            </>
+          }
+        />
       </div>
     );
   }
@@ -513,8 +778,18 @@ export function LiveInterviewSetupPanel({
         aria-label="Live interview setup steps"
         className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line-subtle bg-bg-app px-3 py-2.5 lg:block lg:space-y-1 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:px-4 lg:py-7"
       >
-        <div className="hidden px-2.5 pb-3 font-caption1 font-medium text-ink-muted lg:block">
-          Interview setup
+        <div className="hidden px-2.5 pb-3 font-caption1 font-medium text-ink-muted lg:flex lg:items-center lg:justify-between">
+          <span>Interview setup</span>
+          {savedLiveSessions.length > 0 && (
+            <button
+              type="button"
+              data-testid="live-previous-sessions-btn"
+              onClick={() => setPanelTab("history")}
+              className="rounded px-1.5 py-0.5 font-caption2 text-accent-text hover:bg-accent-tint"
+            >
+              History ({savedLiveSessions.length})
+            </button>
+          )}
         </div>
         {STEP_META.map((item) => {
           const active = step === item.step;
@@ -538,7 +813,7 @@ export function LiveInterviewSetupPanel({
                   ? "bg-bg-elevated text-ink-primary"
                   : reachable
                     ? "text-ink-secondary hover:bg-bg-subtle hover:text-ink-primary"
-                    : "cursor-not-allowed text-ink-muted/55"
+                    : "cursor-not-allowed text-ink-muted opacity-55"
               }`}
             >
               <span
@@ -579,7 +854,68 @@ export function LiveInterviewSetupPanel({
                 {currentMeta.lead}
               </p>
             </div>
+            {savedLiveSessions.length > 0 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="live-open-history-button"
+                onClick={() => setPanelTab("history")}
+              >
+                <Clock size={13} />
+                <span>Previous sessions ({savedLiveSessions.length})</span>
+              </Button>
+            )}
           </div>
+
+          {!continueSession && visibleInterruptedLive && (
+            <div
+              data-testid="live-interrupted-inline-notice"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-bg-surface px-3.5 py-2.5"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-caption1 font-medium text-ink-primary">
+                  Previous interrupted live session: {visibleInterruptedLive.roleTitle}
+                  {visibleInterruptedLive.company ? ` @ ${visibleInterruptedLive.company}` : ""}
+                </div>
+                <div className="font-caption2 text-ink-muted">
+                  Audio stopped safely on exit · Saved {formatShortDate(visibleInterruptedLive.updatedAt)}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => applyContinueFromRecord(visibleInterruptedLive)}
+                >
+                  <span>Continue segment</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setReviewingRecordId(visibleInterruptedLive.id);
+                    setPanelTab("history");
+                  }}
+                >
+                  <span>Review</span>
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Dismiss interrupted session reminder"
+                  onClick={() => {
+                    dismissRecoveryItem(
+                      `live-${visibleInterruptedLive.id}`,
+                      visibleInterruptedLive.updatedAt,
+                    );
+                    setDismissTick((n) => n + 1);
+                  }}
+                  className="rounded p-1 text-ink-muted hover:text-ink-primary"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {continueSession && (
             <div className="mt-5">
@@ -714,7 +1050,7 @@ export function LiveInterviewSetupPanel({
                     className={`flex w-full items-start gap-3.5 rounded-xl border px-4 py-3 text-left transition-colors ${FOCUS_RING} ${
                       draft.cvSourceKind === "career-memory-only"
                         ? "border-accent bg-accent-tint"
-                        : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-elevated/60"
+                        : "border-line bg-bg-surface hover:border-accent-border hover:bg-bg-hover"
                     }`}
                   >
                     <span
@@ -1050,21 +1386,26 @@ export function LiveInterviewSetupPanel({
                           aria-hidden="true"
                         />
                       )
-                    ) : settings.apiKeyStatus[settings.stt.provider]?.configured ? (
-                      <CheckCircle2
-                        size={17}
-                        strokeWidth={ICON_STROKE}
-                        className="shrink-0 text-state-success"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <AlertTriangle
-                        size={17}
-                        strokeWidth={ICON_STROKE}
-                        className="shrink-0 text-state-warning"
-                        aria-hidden="true"
-                      />
-                    )}
+                    ) : (() => {
+                      const sttKeyProvider = STT_PROVIDER_CATALOG[settings.stt.provider]?.apiKeyProvider;
+                      const keyConfigured =
+                        !sttKeyProvider || Boolean(settings.apiKeyStatus[sttKeyProvider]?.configured);
+                      return keyConfigured ? (
+                        <CheckCircle2
+                          size={17}
+                          strokeWidth={ICON_STROKE}
+                          className="shrink-0 text-state-success"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          size={17}
+                          strokeWidth={ICON_STROKE}
+                          className="shrink-0 text-state-warning"
+                          aria-hidden="true"
+                        />
+                      );
+                    })()}
                     <div className="min-w-0 flex-1">
                       <div className="font-body-strong text-ink-primary">Speech transcription</div>
                       <div className="break-words font-caption2 leading-snug text-ink-muted">
@@ -1074,9 +1415,15 @@ export function LiveInterviewSetupPanel({
                             : whisperStatus
                               ? whisperStatus.message
                               : "Checking Local Whisper status…"
-                          : settings.apiKeyStatus[settings.stt.provider]?.configured
-                            ? `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} Cloud Whisper ready`
-                            : `${settings.stt.provider === "groq" ? "Groq" : "OpenAI"} API key needed`}
+                          : (() => {
+                              const sttLabel = getSttProviderLabel(settings.stt.provider);
+                              const sttKeyProvider = STT_PROVIDER_CATALOG[settings.stt.provider]?.apiKeyProvider;
+                              const keyConfigured =
+                                !sttKeyProvider || Boolean(settings.apiKeyStatus[sttKeyProvider]?.configured);
+                              return keyConfigured
+                                ? `${sttLabel} fast online transcription ready`
+                                : `${sttLabel} API key needed`;
+                            })()}
                       </div>
                     </div>
                     <Button variant="secondary" size="xs" onClick={() => onOpenSettings("speech")}>
@@ -1115,7 +1462,7 @@ export function LiveInterviewSetupPanel({
                     <p className="font-caption2 text-ink-muted">
                       Microphone &amp; call audio are never saved to disk.{" "}
                       {retentionMode === "metadata-only"
-                        ? "Only role, company, CV lineage, and Q&A counts are kept in Interview Prep history."
+                        ? "Only role, company, CV lineage, and Q&A counts are kept in Live Interview history."
                         : retentionMode === "recap-and-summary"
                           ? "Saves session summary and post-interview recap notes locally."
                           : "Saves summary, recap notes, and text Q&A transcript locally."}

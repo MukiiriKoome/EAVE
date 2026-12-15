@@ -695,8 +695,13 @@ export function EditCVPanel({
     const lines: string[] = [];
     if (identity.fullName) lines.push(`# ${identity.fullName}`);
     if (identity.headline) lines.push(`**${identity.headline}**`);
-    const metaParts = [identity.location || identity.targetCountry, ...identity.links.map(l => `${l.label}: ${l.url}`)].filter(Boolean);
-    if (metaParts.length > 0) lines.push(metaParts.join(" | "));
+    if (identity.location || identity.targetCountry) {
+      lines.push(identity.location || identity.targetCountry);
+    }
+    const formattedLinks = identity.links
+      .filter(l => l.url.trim())
+      .map(l => `[${l.label.trim() || "Portfolio"}](${l.url.trim()})`);
+    if (formattedLinks.length > 0) lines.push(formattedLinks.join(" | "));
 
     if (summaries.length > 0) {
       lines.push("", "## Summary");
@@ -826,7 +831,7 @@ export function EditCVPanel({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-bg-app/95 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="edit-cv-title">
+    <div className="fixed inset-0 z-50 flex flex-col bg-bg-app" role="dialog" aria-modal="true" aria-labelledby="edit-cv-title">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-line-subtle bg-bg-elevated p-4">
         <div className="flex items-center gap-3">

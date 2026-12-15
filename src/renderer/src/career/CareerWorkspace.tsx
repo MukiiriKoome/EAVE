@@ -21,7 +21,11 @@ import {
   selectFallbackCvAfterRemoval,
   type CvDeletionImpactReport,
 } from "@shared/careerLifecycle";
-import { mergeParsedCvIntoMasterProfile, parseCvMarkdown } from "@shared/cvMarkdown";
+import {
+  mergeParsedCvIntoMasterProfile,
+  parseCvMarkdown,
+  relocateSelectedLinksToHeader,
+} from "@shared/cvMarkdown";
 import { exportResumeToAtsHtml, exportResumeToMarkdown } from "@shared/careerLocalAnalysis";
 import type { CareerWorkflowApiRequest, CareerWorkflowApiResult } from "@shared/api";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
@@ -113,6 +117,7 @@ interface Props {
   initialNavigation?: CareerNavigationTarget;
   onOpenAiSettings: () => void;
   onBackToSession: () => void;
+  onOpenLiveInterview?: () => void;
   onContinueLiveSession?: (record: LiveInterviewSessionRecord) => void;
   onLoadIntoSessionContext: (
     focus: string,
@@ -126,6 +131,7 @@ export function CareerWorkspace({
   initialNavigation,
   onOpenAiSettings,
   onBackToSession,
+  onOpenLiveInterview,
   onContinueLiveSession,
   onLoadIntoSessionContext,
   onResetCareer,
@@ -817,14 +823,15 @@ export function CareerWorkspace({
     if (!career || !isMasterProfile(career)) return false;
     const now = Date.now();
     if (isViewingMaster) {
-      const parsed = parseCvMarkdown(markdownDraft);
+      const normalizedMarkdown = relocateSelectedLinksToHeader(markdownDraft);
+      const parsed = parseCvMarkdown(normalizedMarkdown);
       const merged = mergeParsedCvIntoMasterProfile(career, parsed, { now });
       const existingMaster = merged.profile.cvDrafts.find(
         (v) => v.kind === "master" && v.status !== "archived",
       );
       const nextMasterDraft: MasterCVDraft = existingMaster
         ? {
-            ...updateResumeVersionWithHistory(existingMaster, markdownDraft, "Edited Master CV Markdown"),
+            ...updateResumeVersionWithHistory(existingMaster, normalizedMarkdown, "Edited Master CV Markdown"),
             reviewStatus: "reviewed",
           }
         : createResumeVersion(
@@ -834,7 +841,7 @@ export function CareerWorkspace({
               targetRole: merged.profile.identity.headline || merged.profile.targetRoles[0] || "General",
               status: "ready",
               reviewStatus: "reviewed",
-              contentMarkdown: markdownDraft,
+              contentMarkdown: normalizedMarkdown,
               note: "Created Master CV Markdown",
             },
             now,
@@ -850,7 +857,10 @@ export function CareerWorkspace({
           : "Saved Master CV & updated structured records",
       );
       if (!ok) return false;
-      setParseWarnings(merged.warnings);
+      if (normalizedMarkdown !== markdownDraft) {
+        setMarkdownDraft(normalizedMarkdown);
+      }
+      setParseWarnings(Array.from(new Set(merged.warnings)));
       dirtyDraftRef.current = null;
       clearUnsavedCvDraft();
       setRecoverableLocalDraft(null);
@@ -1460,8 +1470,23 @@ export function CareerWorkspace({
       sourceCvVersionId: versionId,
       sourceCvName: versionName,
     });
-    feedback.toast(`Activated "${versionName}" for Live Interview`, { tone: "success" });
-  }, [activeCvMarkdown, currentTailoredDraft, isViewingMaster, masterDraft, career, onLoadIntoSessionContext]);
+    feedback.toast(`Activated "${versionName}" as your live interview CV.`, {
+      tone: "success",
+      title: "CV ready for Live Interview",
+      dedupeKey: "career:use-in-live",
+      action: onOpenLiveInterview
+        ? { label: "Open Live Interview", onClick: onOpenLiveInterview }
+        : undefined,
+    });
+  }, [
+    activeCvMarkdown,
+    currentTailoredDraft,
+    isViewingMaster,
+    masterDraft,
+    career,
+    onLoadIntoSessionContext,
+    onOpenLiveInterview,
+  ]);
 
   if (!settings || !career) {
     return (
@@ -1550,7 +1575,7 @@ export function CareerWorkspace({
             <span className="font-caption2 text-[var(--color-text-secondary)]">
               Live CV: <strong className="text-[var(--color-text-primary)] font-medium">{sessionContext.sourceCvName}</strong>
             </span>
-            <Button variant="ghost" size="xs" onClick={onBackToSession}>
+            <Button variant="ghost" size="xs" onClick={onOpenLiveInterview ?? onBackToSession}>
               Open Live
             </Button>
           </div>
@@ -2016,7 +2041,7 @@ export function CareerWorkspace({
 
             {parseWarnings.length > 0 && (
               <div className="mb-3 shrink-0">
-                <Notice tone="warning" compact message={parseWarnings.join(" ")} />
+                <Notice tone="warning" compact message={Array.from(new Set(parseWarnings)).join(" ")} />
               </div>
             )}
 
@@ -2706,7 +2731,7 @@ export function CareerWorkspace({
               <div className="flex-1 min-w-0">
                 <h2 className="font-title1 font-medium tracking-[-0.015em] text-[var(--color-text-primary)]">Interview prep</h2>
                 <p className="font-body text-[var(--color-text-secondary)] mt-1 max-w-[68ch]">
-                  Choose a Master or tailored CV to prepare talking points, run simulated mock interviews with feedback, or review your Practice and Live Interview history.
+                  Choose a Master or tailored CV to prepare talking points, run simulated mock interviews with scored feedback, and review past practice sessions.
                 </p>
               </div>
             </div>
@@ -2721,6 +2746,7 @@ export function CareerWorkspace({
                   if (id) handleSelectVersion(id);
                 }}
                 onOpenCvStudio={() => setSection("cv")}
+                onOpenCareerMemory={() => setSection("career-memory")}
                 onImportCv={() => {
                   openImportModal();
                 }}
@@ -2729,6 +2755,7 @@ export function CareerWorkspace({
                 onLoadIntoSessionContext={onLoadIntoSessionContext}
                 onOpenAiSettings={onOpenAiSettings}
                 onGoToLiveSession={onBackToSession}
+                onOpenLiveInterview={onOpenLiveInterview}
                 onContinueLiveSession={onContinueLiveSession}
                 workflowState={sharedWorkflowState}
               />

@@ -506,7 +506,7 @@ export function CvImportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-bg-app/95 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex flex-col bg-bg-app"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cv-import-modal-title"
@@ -663,8 +663,8 @@ export function CvImportModal({
                   <div
                     className={`rounded-lg border p-3 space-y-2 ${
                       qualityReport.status === "poor"
-                        ? "border-state-error-border bg-state-error-soft/40"
-                        : "border-state-warning-border bg-state-warning-soft/40"
+                        ? "border-state-error-border bg-state-error-soft"
+                        : "border-state-warning-border bg-state-warning-soft"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">

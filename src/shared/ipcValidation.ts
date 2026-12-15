@@ -1,9 +1,17 @@
 import type { OverlaySyncPayload } from "./ipc";
 import { isLoopbackHostname, validateProviderBaseUrl } from "./providers";
-import type {
-  BenchmarkRequest,
+import {
+  buildMessagesFromLegacySnapshot,
+  deriveConversationTitle,
+  isCloudSttProvider,
+  isValidSttProvider,
+  migrateV1SnapshotToThread,
+  type AnswerDraft,
+  type BenchmarkRequest,
   CommunicationStylePreference,
+  type ConversationMessage,
   ConversationRole,
+  type ConversationThread,
   InputSource,
   LlmConversation,
   LlmMessage,
@@ -11,8 +19,9 @@ import type {
   LlmRequest,
   LlmRequestAction,
   PersonaId,
-  PersistedConversationAnswer,
-  PersistedConversationSnapshot,
+  type PersistedConversationAnswer,
+  type PersistedConversationSnapshot,
+  type PersistedConversationStore,
   RollingConversationSummary,
   RollingSummaryRequest,
   SessionContext,
@@ -196,7 +205,7 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       delete out.stt;
     } else {
       const next: Record<string, unknown> = {};
-      if (out.stt.provider === "local-whisper" || out.stt.provider === "openai" || out.stt.provider === "groq") {
+      if (isValidSttProvider(out.stt.provider)) {
         next.provider = out.stt.provider;
       }
       const model = asBoundedString(out.stt.model, 256);
@@ -933,7 +942,7 @@ export function validateLlmConversation(input: unknown): LlmConversation | null 
 
 export function validateSttRequest(input: unknown): SttTranscribeRequest | null {
   if (!isPlainObject(input)) return null;
-  if (input.provider !== "openai" && input.provider !== "groq") return null;
+  if (!isCloudSttProvider(input.provider)) return null;
   if (typeof input.model !== "string" || input.model.length > 128) return null;
   if (typeof input.language !== "string" || input.language.length > 32) return null;
 
@@ -1875,6 +1884,168 @@ export function validatePersistedConversationPayload(
     previousAnswers,
     lastQuestion,
     answer,
+  };
+}
+
+export const CONVERSATION_MAX_THREADS = 100;
+export const CONVERSATION_MAX_MESSAGES_PER_THREAD = 200;
+
+export function validateConversationThreadPayload(input: unknown): ConversationThread {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid conversation thread payload.");
+  }
+  const clean = stripDangerousKeys(input);
+  const legacyBase = validatePersistedConversationPayload({
+    ...clean,
+    version: 1,
+  });
+
+  const idRaw = asBoundedString(clean.id, 120)?.trim();
+  const id = idRaw && /^[a-zA-Z0-9_-]{1,120}$/.test(idRaw) ? idRaw : `thread-${Date.now()}`;
+
+  const rawMessages = Array.isArray(clean.messages) ? clean.messages : [];
+  const messages: ConversationMessage[] = [];
+  for (const item of rawMessages.slice(-CONVERSATION_MAX_MESSAGES_PER_THREAD)) {
+    if (!isPlainObject(item)) continue;
+    const msgId = asBoundedString(item.id, 120)?.trim();
+    const role = item.role;
+    const rawText = typeof item.text === "string" ? item.text : "";
+    const text = scrubSecretText(rawText, CONVERSATION_MAX_ANSWER_CHARS).trim();
+    if (!msgId || (role !== "user" && role !== "assistant") || !text) continue;
+    const createdAt =
+      typeof item.createdAt === "number" && Number.isFinite(item.createdAt) && item.createdAt > 0
+        ? item.createdAt
+        : Date.now();
+    const providerLabel = asBoundedString(item.providerLabel, 120)?.trim();
+    const durationMs =
+      typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
+        ? item.durationMs
+        : undefined;
+    const source = item.source === "live" || item.source === "manual" ? item.source : undefined;
+    const rawDrafts = Array.isArray(item.drafts) ? item.drafts : [];
+    const drafts: AnswerDraft[] = [];
+    for (const d of rawDrafts.slice(-8)) {
+      if (!isPlainObject(d)) continue;
+      const dId = asBoundedString(d.id, 120)?.trim();
+      const dText =
+        typeof d.text === "string" ? scrubSecretText(d.text, CONVERSATION_MAX_ANSWER_CHARS).trim() : "";
+      if (!dId || !dText) continue;
+      const action =
+        d.action === "shorter" || d.action === "regenerate" || d.action === "answer"
+          ? d.action
+          : "answer";
+      const dCreatedAt =
+        typeof d.createdAt === "number" && Number.isFinite(d.createdAt) && d.createdAt > 0
+          ? d.createdAt
+          : createdAt;
+      const dDur =
+        typeof d.durationMs === "number" && Number.isFinite(d.durationMs) && d.durationMs >= 0
+          ? d.durationMs
+          : null;
+      const dProv = asBoundedString(d.providerLabel, 120)?.trim();
+      drafts.push({
+        id: dId,
+        action,
+        text: dText,
+        ...(dProv ? { providerLabel: dProv } : {}),
+        durationMs: dDur,
+        createdAt: dCreatedAt,
+      });
+    }
+    messages.push({
+      id: msgId,
+      role,
+      text,
+      createdAt,
+      ...(providerLabel ? { providerLabel } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(item.shorter === true ? { shorter: true } : {}),
+      ...(source ? { source } : {}),
+      ...(drafts.length > 0 ? { drafts } : {}),
+    });
+  }
+
+  const normalizedMessages =
+    messages.length > 0 ? messages : buildMessagesFromLegacySnapshot(legacyBase);
+
+  const firstUserText =
+    normalizedMessages.find((m) => m.role === "user")?.text ||
+    legacyBase.lastQuestion ||
+    legacyBase.transcript[0]?.text ||
+    "";
+  const rawTitle = asBoundedString(clean.title, 120)?.trim() ?? "";
+  const safeTitle = scrubSecretText(rawTitle, 120).trim();
+  const titleAutoGenerated =
+    typeof clean.titleAutoGenerated === "boolean" ? clean.titleAutoGenerated : !safeTitle;
+  const title = safeTitle || deriveConversationTitle(firstUserText);
+
+  const createdAt =
+    typeof clean.createdAt === "number" && Number.isFinite(clean.createdAt) && clean.createdAt > 0
+      ? clean.createdAt
+      : normalizedMessages[0]?.createdAt ?? legacyBase.updatedAt;
+
+  return {
+    version: 2,
+    id,
+    title,
+    titleAutoGenerated,
+    pinned: clean.pinned === true,
+    persona: legacyBase.persona,
+    createdAt,
+    updatedAt: legacyBase.updatedAt,
+    messages: normalizedMessages,
+    transcript: legacyBase.transcript,
+    previousAnswers: legacyBase.previousAnswers,
+    lastQuestion: legacyBase.lastQuestion,
+    answer: legacyBase.answer,
+  };
+}
+
+export function validatePersistedConversationStore(
+  input: unknown,
+): PersistedConversationStore {
+  if (!isPlainObject(input)) {
+    throw new Error("Invalid persisted conversation store.");
+  }
+  const clean = stripDangerousKeys(input);
+  if (clean.version === 1 || (!Array.isArray(clean.threads) && clean.persona !== undefined)) {
+    const legacy = validatePersistedConversationPayload(clean);
+    const hasData =
+      legacy.transcript.length > 0 ||
+      legacy.previousAnswers.length > 0 ||
+      legacy.answer.trim().length > 0 ||
+      legacy.lastQuestion.trim().length > 0;
+    if (!hasData) {
+      return { version: 2, activeThreadId: null, threads: [] };
+    }
+    const migrated = migrateV1SnapshotToThread(legacy);
+    return {
+      version: 2,
+      activeThreadId: migrated.id,
+      threads: [migrated],
+    };
+  }
+
+  const rawThreads = Array.isArray(clean.threads) ? clean.threads : [];
+  const threads: ConversationThread[] = [];
+  const seenIds = new Set<string>();
+  for (const item of rawThreads.slice(0, CONVERSATION_MAX_THREADS)) {
+    try {
+      const validated = validateConversationThreadPayload(item);
+      if (!seenIds.has(validated.id)) {
+        seenIds.add(validated.id);
+        threads.push(validated);
+      }
+    } catch {
+      // Skip malformed individual thread instead of failing whole store recovery
+    }
+  }
+  const rawActive = asBoundedString(clean.activeThreadId, 120)?.trim() || null;
+  const activeThreadId = rawActive && seenIds.has(rawActive) ? rawActive : threads[0]?.id ?? null;
+  return {
+    version: 2,
+    activeThreadId,
+    threads,
   };
 }
 

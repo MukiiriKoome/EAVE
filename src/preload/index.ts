@@ -30,6 +30,7 @@ import type {
   RollingSummaryRequest,
   RollingSummaryResult,
   PersistedConversationSnapshot,
+  ConversationThread,
 } from "@shared/types";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -167,6 +168,16 @@ const api: KeetApi = {
     save: (snapshot: PersistedConversationSnapshot) =>
       ipcRenderer.invoke(IPC.conversationSave, snapshot),
     clear: () => ipcRenderer.invoke(IPC.conversationClear),
+    list: () => ipcRenderer.invoke(IPC.conversationList),
+    getThread: (threadId: string) => ipcRenderer.invoke(IPC.conversationGetThread, threadId),
+    saveThread: (thread: ConversationThread, opts?: { setActive?: boolean }) =>
+      ipcRenderer.invoke(IPC.conversationSaveThread, thread, opts),
+    renameThread: (threadId: string, title: string) =>
+      ipcRenderer.invoke(IPC.conversationRenameThread, threadId, title),
+    pinThread: (threadId: string, pinned: boolean) =>
+      ipcRenderer.invoke(IPC.conversationPinThread, threadId, pinned),
+    deleteThread: (threadId: string) => ipcRenderer.invoke(IPC.conversationDeleteThread, threadId),
+    setActive: (threadId: string | null) => ipcRenderer.invoke(IPC.conversationSetActive, threadId),
   },
   app: {
     getPlatform: () => ipcRenderer.invoke(IPC.appGetPlatform),

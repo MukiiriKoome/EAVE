@@ -638,7 +638,7 @@ export function CareerProfileEditor({
                   {doc.fileName}
                   <button
                     type="button"
-                    className="p-0.5 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
+                    className="p-0.5 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors"
                     onClick={() => setSourceCvToRemove(doc.fileName)}
                     aria-label={`Remove ${doc.fileName}`}
                   >
@@ -935,7 +935,7 @@ export function CareerProfileEditor({
                 <button
                   type="button"
                   aria-label={`Remove ${s.name}`}
-                  className="p-1 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors"
+                  className="p-1 rounded-full text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors"
                   onClick={() =>
                     void onSaveCareer({
                       ...career,
@@ -1001,7 +1001,7 @@ export function CareerProfileEditor({
                 <button
                   type="button"
                   aria-label={`Delete ${m.label}`}
-                  className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors shrink-0"
+                  className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors shrink-0"
                   onClick={() =>
                     void onSaveCareer({
                       ...career,
@@ -1062,7 +1062,7 @@ export function CareerProfileEditor({
               <button
                 type="button"
                 aria-label="Remove education"
-                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors shrink-0"
+                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors shrink-0"
                 onClick={() =>
                   void onSaveCareer({
                     ...career,
@@ -1120,7 +1120,7 @@ export function CareerProfileEditor({
               <button
                 type="button"
                 aria-label={`Remove ${p.name}`}
-                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error/10 transition-colors shrink-0"
+                className="p-1.5 rounded text-ink-muted hover:text-state-error hover:bg-state-error-soft transition-colors shrink-0"
                 onClick={() =>
                   void onSaveCareer({
                     ...career,
@@ -1139,7 +1139,7 @@ export function CareerProfileEditor({
       {hasUnsavedChanges && (
         <div
           ref={saveBarRef}
-          className="fixed bottom-0 left-0 right-0 z-[var(--z-sticky)] animate-popover border-t border-line bg-bg-elevated/95 backdrop-blur-sm shadow-lg p-4 md:p-5"
+          className="fixed bottom-0 left-0 right-0 z-[var(--z-sticky)] animate-popover border-t border-line bg-bg-elevated shadow-lg p-4 md:p-5"
           role="status"
           aria-live="polite"
         >

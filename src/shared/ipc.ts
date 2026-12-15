@@ -110,10 +110,17 @@ export const IPC = {
   liveInterviewUpsertSession: "live-interview:upsert-session",
   liveInterviewDeleteSession: "live-interview:delete-session",
 
-  // local general conversation history
+  // local general conversation history (multi-thread v2 + v1 compat)
   conversationGet: "conversation:get",
   conversationSave: "conversation:save",
   conversationClear: "conversation:clear",
+  conversationList: "conversation:list",
+  conversationGetThread: "conversation:get-thread",
+  conversationSaveThread: "conversation:save-thread",
+  conversationRenameThread: "conversation:rename-thread",
+  conversationPinThread: "conversation:pin-thread",
+  conversationDeleteThread: "conversation:delete-thread",
+  conversationSetActive: "conversation:set-active",
 
   // app
   appGetPlatform: "app:get-platform",

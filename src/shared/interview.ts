@@ -1242,3 +1242,49 @@ export function parseInterviewerFinalNarrativeJson(
     biggestSingleImprovement,
   };
 }
+
+/**
+ * Selects weak (< 7/10) or uncovered focus areas from a practice interview session,
+ * sorted lowest average score first for targeted retry sessions.
+ */
+export function extractWeakFocusAreasForRetry(session: InterviewSession): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const assessments = session.finalReport?.focusAreaAssessments ?? [];
+
+  if (assessments.length > 0) {
+    const scoredWeak = assessments
+      .filter((fa) => fa.averageScore !== null && fa.averageScore < 7)
+      .sort((a, b) => (a.averageScore ?? 0) - (b.averageScore ?? 0));
+    const uncovered = assessments.filter((fa) => !fa.covered || fa.averageScore === null);
+    for (const item of [...scoredWeak, ...uncovered]) {
+      const clean = item.focusArea.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+
+  if (out.length === 0 && session.evaluations.length > 0) {
+    const evalByQuestionId = new Map(session.evaluations.map((ev) => [ev.questionId, ev]));
+    const weakQuestions = session.questions
+      .map((q) => ({ q, ev: evalByQuestionId.get(q.id) }))
+      .filter((pair): pair is { q: InterviewQuestionRecord; ev: InterviewEvaluationRecord } =>
+        Boolean(pair.ev && pair.ev.score < 7),
+      )
+      .sort((a, b) => a.ev.score - b.ev.score);
+
+    for (const { q } of weakQuestions) {
+      const clean = q.focusArea.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+
+  return out;
+}

@@ -25,6 +25,8 @@ import { useVoiceDictation } from "../lib/useVoiceDictation";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
 import { SpeakControls } from "../components/SpeakControls";
+import { ConversationChatView } from "./ConversationChatView";
+import { ConversationSidebar } from "./ConversationSidebar";
 import { LiveInterviewSetupPanel } from "./LiveInterviewSetupPanel";
 import { StartupRecoveryBanner } from "./StartupRecoveryBanner";
 import type { PendingCvImportState } from "../career/unsavedCvDraft";
@@ -103,6 +105,13 @@ interface Props {
   onAnswerText: (text: string, opts?: AnswerOptions) => void;
   onShorterAnswer: (text: string, opts?: AnswerOptions) => void;
   onAskManual: (question: string) => void;
+  onNewChat?: () => void;
+  onSelectThread?: (threadId: string) => void;
+  onRenameThread?: (threadId: string, newTitle: string) => Promise<void> | void;
+  onTogglePinThread?: (threadId: string, pinned: boolean) => Promise<void> | void;
+  onDeleteThread?: (threadId: string) => Promise<void> | void;
+  onToggleTemporaryChat?: () => void;
+  onEditAndResend?: (userMsgIndex: number, editedText: string) => void;
   onClear: () => void;
   onStartLiveInterview?: () => void | Promise<void>;
 }
@@ -348,7 +357,7 @@ const TranscriptRow = memo(function TranscriptRow({
                 })
               }
               disabled={answering}
-              className={`ml-auto rounded px-1.5 py-0.5 font-caption2 font-medium text-accent-text/75 transition-colors hover:bg-accent-tint/50 hover:text-accent-text disabled:opacity-30 ${FOCUS_RING}`}
+              className={`ml-auto rounded px-1.5 py-0.5 font-caption2 font-medium text-accent-text transition-colors hover:bg-accent-tint hover:text-accent-text disabled:opacity-30 ${FOCUS_RING}`}
             >
               Answer
             </button>
@@ -397,10 +406,21 @@ export function LivePanel({
   onAnswerText,
   onShorterAnswer,
   onAskManual,
+  onNewChat,
+  onSelectThread,
+  onRenameThread,
+  onTogglePinThread,
+  onDeleteThread,
+  onToggleTemporaryChat,
+  onEditAndResend,
   onClear,
   onStartLiveInterview,
 }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
+  const conversationThreads = useStore((s) => s.conversationThreads);
+  const activeThreadId = useStore((s) => s.activeThreadId);
+  const temporaryChat = useStore((s) => s.temporaryChat);
+  const clearSessionContext = useStore((s) => s.clearSessionContext);
   const sessionId = useStore((s) => s.sessionId);
   const sessionState = useStore((s) => s.sessionState);
   const sessionContext = useStore((s) => s.sessionContext);
@@ -451,6 +471,20 @@ export function LivePanel({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [narrowPane, setNarrowPane] = useState<"answer" | "conversation">("answer");
   const [quickInterviewPickerOpen, setQuickInterviewPickerOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 900 : true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 900px)");
+    const onChange = (e: MediaQueryListEvent): void => {
+      if (!e.matches) {
+        setSidebarOpen(false);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [interviewLeftTab, setInterviewLeftTab] = useState<"progress" | "dialogue">("progress");
   const [inspectedQuestionId, setInspectedQuestionId] = useState<string | null>(null);
 
@@ -561,6 +595,22 @@ export function LivePanel({
         keywords: ["audio", "capture", "microphone", "system"],
         section: "Settings",
         action: () => onOpenSettings("audio"),
+      },
+      {
+        id: "open-speech-settings",
+        label: "Speech recognition (Whisper)",
+        description: "Install Local Whisper or choose cloud transcription",
+        keywords: ["whisper", "speech", "stt", "transcription", "voice", "dictation"],
+        section: "Settings",
+        action: () => onOpenSettings("speech"),
+      },
+      {
+        id: "open-tts-settings",
+        label: "Speech playback (Read aloud)",
+        description: "Configure OS or OpenAI read-aloud voice settings",
+        keywords: ["tts", "read aloud", "voice", "speech playback", "speaker"],
+        section: "Settings",
+        action: () => onOpenSettings("tts"),
       },
       {
         id: "propose-career-insight",
@@ -705,6 +755,15 @@ export function LivePanel({
         }
       }
 
+      // Cmd/Ctrl+B: Toggle conversation sidebar
+      if (modKey && (e.key === "b" || e.key === "B")) {
+        if (workspace === "conversation" && !activeInterviewSession) {
+          e.preventDefault();
+          setSidebarOpen((v) => !v);
+          return;
+        }
+      }
+
       // Cmd/Ctrl+K: Command palette
       if (modKey && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
@@ -714,7 +773,7 @@ export function LivePanel({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [answering, hasOtherSpeakerTurn, onAnswerNow, activeInterviewSession]);
+  }, [answering, hasOtherSpeakerTurn, onAnswerNow, activeInterviewSession, workspace]);
 
   useEffect(() => {
     const onCommandPalette = (): void => setCommandPaletteOpen(true);
@@ -1234,6 +1293,7 @@ export function LivePanel({
       <BannerStack onAction={onBannerAction} />
 
       <StartupRecoveryBanner
+        workspace={workspace}
         career={careerProfile}
         onContinueLiveSession={handleContinueLiveFromRecovery}
         onResumePracticeSession={handleResumeInterruptedPractice}
@@ -1260,7 +1320,73 @@ export function LivePanel({
         />
       )}
 
-      {liveSetupRequired && settings ? (
+      {workspace === "conversation" && !isInterviewMode ? (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <ConversationSidebar
+            open={sidebarOpen}
+            onCloseMobile={() => {
+              if (typeof window !== "undefined" && window.innerWidth < 900) {
+                setSidebarOpen(false);
+              }
+            }}
+            onToggleCollapse={() => setSidebarOpen((v) => !v)}
+            threads={conversationThreads}
+            activeThreadId={activeThreadId}
+            temporaryChat={temporaryChat}
+            busy={answering}
+            onNewChat={() => (onNewChat ? onNewChat() : onClear())}
+            onSelectThread={(threadId) => onSelectThread?.(threadId)}
+            onRenameThread={(threadId, newTitle) =>
+              onRenameThread?.(threadId, newTitle)
+            }
+            onTogglePinThread={(threadId, pinned) =>
+              onTogglePinThread?.(threadId, pinned)
+            }
+            onDeleteThread={(threadId) => onDeleteThread?.(threadId)}
+          />
+          <ConversationChatView
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            onNewChat={() => (onNewChat ? onNewChat() : onClear())}
+            onToggleTemporaryChat={() => onToggleTemporaryChat?.()}
+            onRenameActiveThread={(newTitle) => {
+              if (activeThreadId && onRenameThread) {
+                return onRenameThread(activeThreadId, newTitle);
+              }
+            }}
+            aiConfigured={aiConfigured}
+            aiConnectionFailed={aiConnectionFailed}
+            aiReason={aiReason}
+            modKey={modKey}
+            manualInput={manualInput}
+            onManualInputChange={(val) => {
+              setManualInput(val);
+              if (!val.trim()) setManualInputSource("manual");
+            }}
+            dictationPhase={dictation.phase}
+            dictationErrorNode={renderDictationError()}
+            inlineDictationStatusNode={renderInlineDictationStatus(false)}
+            micButtonNode={renderMicButton("conversation-mic-button")}
+            composerBorderClass={composerBorderClass}
+            onSubmitPrompt={submitManual}
+            onStopGenerating={onStopGenerating}
+            onAskManual={onAskManual}
+            onAnswerText={onAnswerText}
+            onShorterAnswer={onShorterAnswer}
+            onEditAndResend={(userMsgIndex, editedText) =>
+              onEditAndResend?.(userMsgIndex, editedText)
+            }
+            onConsentRetry={handleConsentRetry}
+            onOpenSettings={(sec) => onOpenSettings(sec)}
+            onSwitchToLiveInterview={() => onSwitchWorkspace("live-interview")}
+            onStartQuickPractice={() => setQuickInterviewPickerOpen(true)}
+            sessionContext={sessionContext}
+            onClearSessionContext={clearSessionContext}
+            lastContextStatus={lastContextStatus}
+            onCareerProfileUpdated={onCareerProfileUpdated}
+          />
+        </div>
+      ) : liveSetupRequired && settings ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <LiveInterviewSetupPanel
             settings={settings}
@@ -1397,7 +1523,7 @@ export function LivePanel({
           </div>
 
           {!isInterviewMode && isLiveInterviewMode && lockedLiveContext && (
-            <div className="mx-4 mb-2 rounded-md border border-accent-border/40 bg-bg-subtle px-2.5 py-2 font-caption2 text-ink-secondary">
+            <div className="mx-4 mb-2 rounded-md border border-accent-border bg-bg-subtle px-2.5 py-2 font-caption2 text-ink-secondary">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1913,6 +2039,7 @@ export function LivePanel({
                 else onOpenCareer();
               }}
               onOpenSettings={() => onOpenSettings("ai")}
+              onOpenTtsSettings={() => onOpenSettings("tts")}
             />
           ) : (
             <>
@@ -2412,7 +2539,7 @@ export function LivePanel({
               </IconButton>
             </div>
             {liveSetupRequired && (
-              <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-state-warning-border bg-state-warning-soft/50 px-2.5 py-1.5 font-caption2 text-ink-secondary">
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-state-warning-border bg-state-warning-soft px-2.5 py-1.5 font-caption2 text-ink-secondary">
                 <span>Choose a CV &amp; role before asking questions.</span>
                 <Button variant="secondary" size="xs" onClick={() => setNarrowPane("answer")}>
                   Complete setup
@@ -2547,7 +2674,7 @@ const PreviousAnswerItem = memo(function PreviousAnswerItem({
 
   return (
     <div
-      className="rounded-lg border border-line-subtle bg-bg-surface/65 transition-colors hover:border-line"
+      className="rounded-lg border border-line-subtle bg-bg-surface transition-colors hover:border-line"
       style={{ contentVisibility: "auto", containIntrinsicSize: "120px" }}
     >
       <button

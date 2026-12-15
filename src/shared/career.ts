@@ -3515,11 +3515,13 @@ export function composeMasterResumeMarkdown(career: CareerProfileUnion): string 
   const lines: string[] = [];
   if (career.identity.fullName) lines.push(`# ${career.identity.fullName}`);
   if (career.identity.headline) lines.push(`**${career.identity.headline}**`);
-  const metaParts = [
-    career.identity.location || career.identity.targetCountry,
-    ...career.identity.links.map((l) => `${l.label}: ${l.url}`),
-  ].filter(Boolean);
-  if (metaParts.length > 0) lines.push(metaParts.join(" | "));
+  if (career.identity.location || career.identity.targetCountry) {
+    lines.push(career.identity.location || career.identity.targetCountry);
+  }
+  const formattedLinks = career.identity.links
+    .filter((l) => l.url.trim())
+    .map((l) => `[${l.label.trim() || "Portfolio"}](${l.url.trim()})`);
+  if (formattedLinks.length > 0) lines.push(formattedLinks.join(" | "));
 
   const summary = career.summaries.find((s) => s.provenance.verification !== "ai-suggested");
   if (summary) {

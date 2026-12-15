@@ -15,6 +15,8 @@ import type {
   DiagnosticsSnapshot,
   BenchmarkRequest,
   BenchmarkRunRecord,
+  ConversationThread,
+  ConversationThreadSummary,
   RollingSummaryRequest,
   RollingSummaryResult,
   PersistedConversationSnapshot,
@@ -349,6 +351,18 @@ export interface KeetApi {
     get: () => Promise<PersistedConversationSnapshot | null>;
     save: (snapshot: PersistedConversationSnapshot) => Promise<PersistedConversationSnapshot>;
     clear: () => Promise<void>;
+    list: () => Promise<{ activeThreadId: string | null; threads: ConversationThreadSummary[] }>;
+    getThread: (threadId: string) => Promise<ConversationThread | null>;
+    saveThread: (
+      thread: ConversationThread,
+      opts?: { setActive?: boolean },
+    ) => Promise<ConversationThread>;
+    renameThread: (threadId: string, title: string) => Promise<ConversationThread | null>;
+    pinThread: (threadId: string, pinned: boolean) => Promise<ConversationThread | null>;
+    deleteThread: (
+      threadId: string,
+    ) => Promise<{ activeThreadId: string | null; threads: ConversationThreadSummary[] }>;
+    setActive: (threadId: string | null) => Promise<{ activeThreadId: string | null }>;
   };
   app: {
     getPlatform: () => Promise<PlatformInfo>;

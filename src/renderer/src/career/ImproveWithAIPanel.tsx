@@ -455,7 +455,7 @@ export function ImproveWithAIPanel({
   const kitWorkflows = IMPROVEMENT_WORKFLOWS.filter(w => w.group === "kit");
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-bg-app/95 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="improve-ai-title">
+    <div className="fixed inset-0 z-50 flex flex-col bg-bg-app" role="dialog" aria-modal="true" aria-labelledby="improve-ai-title">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-line-subtle bg-bg-elevated p-4">
         <div className="flex items-center gap-3">

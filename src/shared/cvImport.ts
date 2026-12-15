@@ -291,6 +291,14 @@ const SECTION_HEADING_MAP: Array<{ section: string; patterns: RegExp[] }> = [
     section: "languages",
     patterns: [/^languages?$/i],
   },
+  {
+    section: "links",
+    patterns: [
+      /^(?:selected\s+)?links$/i,
+      /^(?:profile|social|online|contact|portfolio)\s+(?:links|profiles)$/i,
+      /^online\s+profiles?$/i,
+    ],
+  },
 ];
 
 function cleanHeadingLine(line: string): string {
@@ -332,7 +340,6 @@ const KNOWN_SINGLE_WORD_CUSTOM_HEADINGS = new Set([
   "AFFILIATIONS",
   "ACTIVITIES",
   "COURSEWORK",
-  "LINKS",
 ]);
 
 function isCustomSectionHeading(
@@ -1154,7 +1161,20 @@ export function parseResumeText(rawText: string): ParsedCvStructure {
   const phone =
     allText.match(/(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?\d{3,4}[\s.-]?\d{3,4}/)?.[0]?.trim() ??
     "";
-  const links = extractUrls(allText);
+  const linkSectionUrls = extractUrls((sectionBuckets.get("links") ?? []).join("\n"));
+  const headerAndSummaryUrls = extractUrls([...headerLines, ...(sectionBuckets.get("links") ?? [])].join("\n"));
+  const fallbackUrls = extractUrls(allText);
+  const mergedLinks: string[] = [];
+  const seenUrlKeys = new Set<string>();
+  for (const u of [...headerAndSummaryUrls, ...linkSectionUrls, ...fallbackUrls]) {
+    const clean = /^https?:\/\//i.test(u) ? u : `https://${u}`;
+    const k = clean.toLowerCase();
+    if (!seenUrlKeys.has(k)) {
+      seenUrlKeys.add(k);
+      mergedLinks.push(clean);
+    }
+  }
+  const links = mergedLinks.slice(0, 8);
 
   let fullName = "";
   let headline = "";
@@ -1329,11 +1349,31 @@ export function composeParsedCvMarkdown(parsed: ParsedCvStructure): string {
   if (parsed.headline) {
     lines.push(`**${parsed.headline}**`);
   }
-  const contactItems = [parsed.location, parsed.email, parsed.phone, ...parsed.links]
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (contactItems.length > 0) {
-    lines.push(contactItems.join(" | "));
+  if (parsed.location) {
+    lines.push(parsed.location);
+  }
+  const emailPhoneParts = [
+    parsed.email ? `Email: ${parsed.email}` : "",
+    parsed.phone ? `Phone: ${parsed.phone}` : "",
+  ].filter(Boolean);
+  if (emailPhoneParts.length > 0) {
+    lines.push(emailPhoneParts.join(" | "));
+  }
+  const formattedHeaderLinks = parsed.links
+    .map((rawUrl) => rawUrl.trim())
+    .filter(Boolean)
+    .map((url) => {
+      const normalizedUrl = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+      const lower = normalizedUrl.toLowerCase();
+      const label = lower.includes("github.com")
+        ? "GitHub"
+        : lower.includes("linkedin.com")
+          ? "LinkedIn"
+          : "Portfolio";
+      return `[${label}](${normalizedUrl})`;
+    });
+  if (formattedHeaderLinks.length > 0) {
+    lines.push(formattedHeaderLinks.join(" | "));
   }
 
   if (parsed.summary) {

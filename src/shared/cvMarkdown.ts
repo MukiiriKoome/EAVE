@@ -38,6 +38,8 @@ export interface ParsedCvMarkdownResult {
     fullName: string;
     headline: string;
     location: string;
+    email?: string;
+    phone?: string;
     links: Array<{ label: string; url: string }>;
   };
   summaries: Array<{ label: string; text: string }>;
@@ -94,6 +96,224 @@ function splitDateRangeFromHeader(rawDates: string): {
   return { startDate: clean, endDate: "", current };
 }
 
+function canonicalizeProfileLinkLabel(rawLabel: string, url: string): string {
+  const cleanLabel = stripMdBold(rawLabel).replace(/:+$/, "").trim();
+  const lowerUrl = url.toLowerCase();
+  if (/github\.com\b/.test(lowerUrl)) return "GitHub";
+  if (/linkedin\.com\b/.test(lowerUrl)) return "LinkedIn";
+  if (
+    /^portfolio$/i.test(cleanLabel) ||
+    /^website$/i.test(cleanLabel) ||
+    /^personal\s+(?:site|website|portfolio)$/i.test(cleanLabel) ||
+    /^link$/i.test(cleanLabel) ||
+    (!cleanLabel && /\.(?:netlify\.app|vercel\.app|github\.io|me|dev)\b/i.test(lowerUrl))
+  ) {
+    return cleanLabel && !/^link$/i.test(cleanLabel) && !/^website$/i.test(cleanLabel)
+      ? cleanLabel.slice(0, 60)
+      : "Portfolio";
+  }
+  return (cleanLabel || "Portfolio").slice(0, 60);
+}
+
+function isProfileLinkUrlOrLabel(label: string, url: string): boolean {
+  const lowerUrl = url.toLowerCase();
+  const lowerLabel = label.toLowerCase();
+  if (/(?:github\.com|linkedin\.com)\b/.test(lowerUrl)) return true;
+  if (/^(?:github|linkedin|portfolio|website|personal\s+website|personal\s+site)$/i.test(lowerLabel)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractStructuredLinksFromText(
+  text: string,
+): { links: Array<{ label: string; url: string }>; leftoverText: string } {
+  let working = text.trim();
+  const extracted: Array<{ label: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+
+  const pushLink = (rawLabel: string, rawUrl: string): void => {
+    const url = rawUrl.trim().replace(/[),.;:]+$/, "").slice(0, 300);
+    if (!/^https?:\/\/\S+$/i.test(url)) return;
+    const norm = url.toLowerCase();
+    if (seenUrls.has(norm)) return;
+    seenUrls.add(norm);
+    extracted.push({
+      label: canonicalizeProfileLinkLabel(rawLabel, url),
+      url,
+    });
+  };
+
+  // 1. Markdown links [Label](https://...)
+  working = working.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, (_m, lbl: string, url: string) => {
+    pushLink(lbl, url);
+    return "";
+  });
+
+  // 2. Remaining segments separated by pipes or bullets or newlines
+  const remainingSegments: string[] = [];
+  for (const seg of working.split(/\s*\|\s*|\n+/).map((s) => s.trim()).filter(Boolean)) {
+    const cleanSeg = seg.replace(/^[-*•]\s+/, "").trim();
+    const labeled = /^([^:]{2,48}):\s*(https?:\/\/\S+)$/i.exec(cleanSeg);
+    if (labeled) {
+      pushLink(labeled[1], labeled[2]);
+      continue;
+    }
+    const bare = /^(https?:\/\/\S+)$/i.exec(cleanSeg);
+    if (bare) {
+      pushLink("", bare[1]);
+      continue;
+    }
+    const inlineUrls = cleanSeg.match(/https?:\/\/\S+/gi);
+    if (inlineUrls && inlineUrls.length > 0 && cleanSeg.replace(/https?:\/\/\S+/gi, "").replace(/[^a-z0-9]/gi, "").length <= 16) {
+      for (const u of inlineUrls) {
+        const hintLabel = cleanSeg.replace(u, "").replace(/[-*:|()]+/g, " ").trim();
+        pushLink(hintLabel, u);
+      }
+      continue;
+    }
+    remainingSegments.push(seg);
+  }
+
+  return {
+    links: extracted,
+    leftoverText: remainingSegments.join(" | ").trim(),
+  };
+}
+
+/**
+ * Removes standalone `## Selected Links` / `## Links` sections from CV Markdown and places
+ * canonical `[GitHub](url) | [LinkedIn](url) | [Portfolio](url)` links in the contact header
+ * immediately below Name / Title / Location / Email|Phone without touching unrelated sections.
+ */
+export function relocateSelectedLinksToHeader(markdown: string): string {
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  if (!normalized.trim()) return markdown;
+  const lines = normalized.split("\n");
+
+  const sectionRanges: Array<{ start: number; end: number; lines: string[]; leftover: string[] }> = [];
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("## ")) {
+      const heading = trimmed.slice(3).trim();
+      const withoutParens = heading.replace(/\s*\([^)]{2,48}\)\s*$/g, "");
+      const key = normKey(withoutParens);
+      if (
+        key === "selected links" ||
+        key === "links" ||
+        key === "profile links" ||
+        key === "online profiles" ||
+        key === "social links" ||
+        key === "portfolio links"
+      ) {
+        let end = i + 1;
+        while (end < lines.length && !lines[end].trim().startsWith("## ")) {
+          end += 1;
+        }
+        sectionRanges.push({
+          start: i,
+          end,
+          lines: lines.slice(i + 1, end),
+          leftover: [],
+        });
+        i = end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  if (sectionRanges.length === 0) return markdown;
+
+  const collectedLinks: Array<{ label: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+
+  // Scan existing header links first to prevent duplicates
+  const firstH2 = lines.findIndex((l) => l.trim().startsWith("## "));
+  const headerSliceEnd = firstH2 >= 0 ? firstH2 : lines.length;
+  for (let h = 0; h < headerSliceEnd; h++) {
+    const parsedHeader = extractStructuredLinksFromText(lines[h]);
+    for (const l of parsedHeader.links) {
+      seenUrls.add(l.url.toLowerCase());
+    }
+  }
+
+  for (const range of sectionRanges) {
+    for (const rawBodyLine of range.lines) {
+      const t = rawBodyLine.trim();
+      if (!t) continue;
+      const { links, leftoverText } = extractStructuredLinksFromText(t);
+      let keptAnyUnmapped = false;
+      for (const l of links) {
+        if (!seenUrls.has(l.url.toLowerCase())) {
+          seenUrls.add(l.url.toLowerCase());
+          collectedLinks.push(l);
+        }
+      }
+      if (leftoverText) {
+        keptAnyUnmapped = true;
+      }
+      if (keptAnyUnmapped) {
+        range.leftover.push(leftoverText);
+      } else if (links.length === 0) {
+        range.leftover.push(rawBodyLine);
+      }
+    }
+  }
+
+  if (collectedLinks.length === 0) return markdown;
+
+  // Rebuild lines omitting emptied Selected Links sections
+  const rebuilt: string[] = [];
+  let cursor = 0;
+  for (const range of sectionRanges) {
+    rebuilt.push(...lines.slice(cursor, range.start));
+    if (range.leftover.length > 0) {
+      rebuilt.push(lines[range.start], ...range.leftover);
+    }
+    cursor = range.end;
+  }
+  rebuilt.push(...lines.slice(cursor));
+
+  // Insert extracted links into header block immediately after name/title/location/email/phone
+  const nextFirstH2 = rebuilt.findIndex((l) => l.trim().startsWith("## "));
+  let insertAt = nextFirstH2 >= 0 ? nextFirstH2 : rebuilt.length;
+  while (insertAt > 0 && !rebuilt[insertAt - 1].trim()) {
+    insertAt -= 1;
+  }
+
+  const formattedLinksLine = collectedLinks.map((l) => `[${l.label}](${l.url})`).join(" | ");
+  // Check if the last non-empty header line already contains profile links — merge cleanly
+  if (insertAt > 0) {
+    const lastHeaderLine = rebuilt[insertAt - 1];
+    const existingLineLinks = extractStructuredLinksFromText(lastHeaderLine);
+    const nonLinkMeta = existingLineLinks.leftoverText;
+    if (existingLineLinks.links.length > 0 && !nonLinkMeta) {
+      const mergedMap = new Map<string, { label: string; url: string }>();
+      for (const l of [...existingLineLinks.links, ...collectedLinks]) {
+        const k = l.url.toLowerCase();
+        if (!mergedMap.has(k)) mergedMap.set(k, l);
+      }
+      rebuilt[insertAt - 1] = Array.from(mergedMap.values())
+        .map((l) => `[${l.label}](${l.url})`)
+        .join(" | ");
+      return rebuilt.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    }
+  }
+
+  const out = [...rebuilt];
+  out.splice(insertAt, 0, formattedLinksLine);
+  if (nextFirstH2 >= 0) {
+    // Ensure a clean blank line before the first `## ` heading
+    const afterInsertIdx = insertAt + 1;
+    if (out[afterInsertIdx] && out[afterInsertIdx].trim().startsWith("## ")) {
+      out.splice(afterInsertIdx, 0, "");
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function classifyHeading(
   rawHeading: string,
 ):
@@ -105,9 +325,23 @@ function classifyHeading(
   | "certifications"
   | "languages"
   | "metrics"
+  | "links"
   | "unknown" {
   const withoutParens = rawHeading.replace(/\s*\([^)]{2,48}\)\s*$/g, "");
   const h = normKey(withoutParens);
+  if (
+    h === "selected links" ||
+    h === "links" ||
+    h === "profile links" ||
+    h === "online profiles" ||
+    h === "profiles" ||
+    h === "contact links" ||
+    h === "contact and links" ||
+    h === "social links" ||
+    h === "portfolio links"
+  ) {
+    return "links";
+  }
   if (
     h === "summary" ||
     h === "professional summary" ||
@@ -213,15 +447,31 @@ export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
   let currentSection: ReturnType<typeof classifyHeading> | null = null;
   let currentRawHeading = "";
   let sectionBuffer: string[] = [];
+  const seenUnknownHeadings = new Set<string>();
+  const seenLinkUrls = new Set<string>();
+
+  const pushUniqueLink = (label: string, url: string): void => {
+    const norm = url.trim().toLowerCase();
+    if (!norm || seenLinkUrls.has(norm)) return;
+    seenLinkUrls.add(norm);
+    result.identity.links.push({
+      label: canonicalizeProfileLinkLabel(label, url),
+      url: url.trim().slice(0, 300),
+    });
+  };
 
   const flushUnknownSection = (): void => {
     if (currentSection === "unknown" && currentRawHeading) {
       const content = sectionBuffer.join("\n").trim();
       if (content) {
         result.unparsedSections.push({ heading: currentRawHeading, content });
-        result.warnings.push(
-          `Section "## ${currentRawHeading}" does not map to a standard field and will stay in Markdown only.`,
-        );
+        const headingKey = normKey(currentRawHeading);
+        if (!seenUnknownHeadings.has(headingKey)) {
+          seenUnknownHeadings.add(headingKey);
+          result.warnings.push(
+            `Section "## ${currentRawHeading}" does not map to a standard field and will stay in Markdown only.`,
+          );
+        }
       }
     }
     sectionBuffer = [];
@@ -280,27 +530,28 @@ export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
         result.identity.headline = stripMdBold(line).slice(0, 200);
         continue;
       }
-      if (line.includes("|") || /https?:\/\//i.test(line)) {
-        const parts = line.split("|").map((p) => p.trim()).filter(Boolean);
-        for (const part of parts) {
-          const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/i.exec(part);
-          if (mdLinkMatch) {
-            result.identity.links.push({
-              label: mdLinkMatch[1].trim().slice(0, 60),
-              url: mdLinkMatch[2].trim().slice(0, 300),
-            });
+      if (
+        line.includes("|") ||
+        /https?:\/\//i.test(line) ||
+        /\b(?:email|phone|tel|mobile)\s*:/i.test(line)
+      ) {
+        const extractedLinks = extractStructuredLinksFromText(line);
+        for (const l of extractedLinks.links) {
+          pushUniqueLink(l.label, l.url);
+        }
+        const remainingParts = extractedLinks.leftoverText
+          .split(/\s*\|\s*/)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        for (const part of remainingParts) {
+          const emailMatch = /^(?:email\s*:\s*)?([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})$/i.exec(part);
+          if (emailMatch) {
+            if (!result.identity.email) result.identity.email = emailMatch[1].trim();
             continue;
           }
-          const labeledUrl = /^([^:]{2,40}):\s*(https?:\/\/\S+)$/i.exec(part);
-          if (labeledUrl) {
-            result.identity.links.push({
-              label: labeledUrl[1].trim().slice(0, 60),
-              url: labeledUrl[2].trim().slice(0, 300),
-            });
-            continue;
-          }
-          if (/^https?:\/\/\S+$/i.test(part)) {
-            result.identity.links.push({ label: "Link", url: part.slice(0, 300) });
+          const phoneMatch = /^(?:phone|tel|mobile)\s*:\s*(.+)$/i.exec(part);
+          if (phoneMatch) {
+            if (!result.identity.phone) result.identity.phone = phoneMatch[1].trim();
             continue;
           }
           if (!result.identity.location) {
@@ -311,6 +562,30 @@ export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
       }
       if (!result.identity.headline && result.identity.fullName) {
         result.identity.headline = stripMdBold(line).slice(0, 200);
+        continue;
+      }
+      if (
+        result.identity.fullName &&
+        result.identity.headline &&
+        !result.identity.location &&
+        line.length <= 80 &&
+        !/[.!?]$/.test(line)
+      ) {
+        result.identity.location = line.slice(0, 120);
+      }
+      continue;
+    }
+
+    if (currentSection === "links") {
+      const extracted = extractStructuredLinksFromText(line);
+      for (const l of extracted.links) {
+        if (isProfileLinkUrlOrLabel(l.label, l.url) || extracted.links.length > 0) {
+          pushUniqueLink(l.label, l.url);
+        }
+      }
+      if (extracted.leftoverText && extracted.links.length === 0) {
+        // Preserve non-link text in an unparsed note if needed without emitting Selected Links warning
+        result.unparsedSections.push({ heading: currentRawHeading || "Links", content: extracted.leftoverText });
       }
       continue;
     }

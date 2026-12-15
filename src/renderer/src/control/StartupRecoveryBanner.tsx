@@ -10,12 +10,18 @@ import {
   type PendingCvImportState,
 } from "../career/unsavedCvDraft";
 import { formatShortDate } from "../career/careerUiHelpers";
+import type { ExperienceWorkspace } from "@shared/types";
 import { AlertTriangle, FileText, Mic, Play, RotateCcw, Trash2, Upload, X } from "../components/icons";
+import {
+  dismissRecoveryItem,
+  isRecoveryItemDismissed,
+} from "../lib/recoveryDismissal";
 import { Button } from "../components/ui";
 import { feedback } from "../lib/feedbackService";
 import { useStore } from "../store";
 
 interface Props {
+  workspace?: ExperienceWorkspace;
   career: CareerProfileUnion | null;
   onContinueLiveSession: (record: LiveInterviewSessionRecord) => void;
   onResumePracticeSession: (sessionId: string) => Promise<void>;
@@ -26,10 +32,13 @@ interface Props {
 }
 
 /**
- * Calm single startup recovery surface shown ONLY when persisted interrupted sessions,
- * newer unsaved local CV Studio edits, or interrupted CV imports exist. Never auto-restarts audio or cloud AI.
+ * Restrained recovery surface:
+ * - In Conversation: never displays Live Interview / Practice interrupted banners (those live in their own workspaces).
+ *   Only displays automatic backup recovery if a primary JSON file was damaged on startup.
+ * - In Live Interview: deferred to LiveInterviewSetupPanel's restrained inline indicator & Previous sessions list.
  */
 export function StartupRecoveryBanner({
+  workspace = "conversation",
   career,
   onContinueLiveSession,
   onResumePracticeSession,
@@ -74,18 +83,33 @@ export function StartupRecoveryBanner({
     if (isLockedOrActive) {
       return [];
     }
-    return buildStartupRecoveryItems(career, unsavedDraft).filter(
-      (item) => !dismissedIds.includes(item.id),
-    );
+    return buildStartupRecoveryItems(career, unsavedDraft).filter((item) => {
+      if (dismissedIds.includes(item.id)) return false;
+      if (isRecoveryItemDismissed(item.id, item.timestamp)) return false;
+      // Conversation workspace stays distraction-free: interview sessions live in Live Interview & Interview Prep.
+      if (workspace === "conversation" && (item.kind === "interrupted-live" || item.kind === "interrupted-practice")) {
+        return false;
+      }
+      // Live Interview workspace shows its own restrained indicator inside Previous sessions / Setup.
+      if (workspace === "live-interview" && item.kind === "interrupted-live") {
+        return false;
+      }
+      return true;
+    });
   }, [
     career,
     unsavedDraft,
     dismissedIds,
     isLockedOrActive,
+    workspace,
   ]);
 
   const showPendingImport = Boolean(
-    !isLockedOrActive && pendingImport && !dismissedIds.includes("pending-cv-import"),
+    !isLockedOrActive &&
+      workspace !== "conversation" &&
+      pendingImport &&
+      !dismissedIds.includes("pending-cv-import") &&
+      !isRecoveryItemDismissed("pending-cv-import", pendingImport.savedAt),
   );
   const settingsRecovered = Boolean(settings?.recoveredFromBackup);
   const showBackupNotice = Boolean(
@@ -109,6 +133,12 @@ export function StartupRecoveryBanner({
   };
 
   const dismissAll = (): void => {
+    for (const item of items) {
+      dismissRecoveryItem(item.id, item.timestamp);
+    }
+    if (showPendingImport && pendingImport) {
+      dismissRecoveryItem("pending-cv-import", pendingImport.savedAt);
+    }
     setDismissedIds((prev) => [
       ...prev,
       ...items.map((i) => i.id),
@@ -155,7 +185,7 @@ export function StartupRecoveryBanner({
   return (
     <div
       data-testid="startup-recovery-banner"
-      className="mx-4 mt-2.5 shrink-0 rounded-lg border border-state-warning-border bg-state-warning-soft/75 px-3.5 py-2.5"
+      className="mx-4 mt-2.5 shrink-0 rounded-lg border border-state-warning-border bg-state-warning-soft px-3.5 py-2.5"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 font-caption1 font-semibold text-ink-primary">
