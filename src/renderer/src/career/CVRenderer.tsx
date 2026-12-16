@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import {
   CAREER_SCHEMA_VERSION_LEGACY,
+  createDefaultCareerContextSettings,
   type CareerProfileUnion,
   type MasterExperience,
   type MasterSkill,
@@ -304,12 +305,7 @@ export function CVRenderer({
         jobAnalyses: [],
         materials: [],
         pendingSuggestions: [],
-        contextSettings: {
-          enabled: true,
-          allowedModes: { interview: true, coding: true, meeting: true, sales: true, custom: true, lecture: false },
-          maxContextTokens: 600,
-          allowExternalAiProcessing: false,
-        },
+        contextSettings: createDefaultCareerContextSettings(),
       };
       return composeMasterResumeMarkdown(careerProfile);
     }

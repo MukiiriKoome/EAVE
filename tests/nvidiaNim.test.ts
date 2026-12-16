@@ -18,12 +18,15 @@ import {
 import {
   filterNvidiaNimTextModels,
   formatModelDisplayName,
+  getDocumentedModelContextSpec,
   isExternalProviderDestination,
+  isLikelyReasoningModel,
   isLlmProviderConfigured,
   LLM_PROVIDER_ORDER,
   NVIDIA_NIM_DEFAULT_BASE_URL,
   NVIDIA_NIM_HOSTED_MODEL_EXCLUSIONS,
   PROVIDER_CATALOG,
+  resolveLiveOutputTokenBudget,
   validateProviderBaseUrl,
 } from "../src/shared/providers";
 import {
@@ -34,11 +37,13 @@ import {
 import { runCareerWorkflowWithTransport } from "../src/main/llm/careerLlm";
 import { executeLiveAnswerStream } from "../src/main/llm/liveStreamCore";
 import {
+  computeReasoningRetryMaxTokens,
   SlidingWindowRateLimiter,
   isTransientNvidiaError,
   parseRetryAfterMs,
   withNvidiaTransientRetry,
 } from "../src/main/llm/nvidiaReliability";
+import { selectCareerContextBlocks } from "../src/shared/careerContext";
 import { formatProviderRequestPayload } from "../src/main/llm/prompt";
 import {
   createInMemoryHealthTracker,
@@ -950,4 +955,198 @@ test("NVIDIA NIM: live 34-model catalog snapshot filtering, Live Interview cance
     /Abort/i,
   );
   assert.equal(captured.length, 0);
+});
+
+test("NVIDIA NIM reasoning token budgets, empty-answer recovery, and career fullName context", async () => {
+  // 1. Reasoning model detection & documented NVIDIA context windows
+  assert.equal(isLikelyReasoningModel("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"), true);
+  assert.equal(isLikelyReasoningModel("nvidia", "qwen/qwen4-35b-a3b"), true);
+  assert.equal(isLikelyReasoningModel("nvidia", "moonshotai/kimi-k3.1-pro"), true);
+  assert.equal(isLikelyReasoningModel("nvidia", "google/gemma-3-12b-it"), false);
+  assert.equal(isLikelyReasoningModel("groq", "llama-3.3-70b-versatile"), false);
+
+  assert.equal(getDocumentedModelContextSpec("nvidia", "qwen/qwen4-35b-a3b")?.contextWindow, 1_048_576);
+  assert.equal(getDocumentedModelContextSpec("nvidia", "moonshotai/kimi-k3.1-pro")?.contextWindow, 1_048_576);
+
+  assert.equal(resolveLiveOutputTokenBudget("nvidia", "qwen/qwen4-35b-a3b", null, 1024), 4096);
+  assert.equal(
+    resolveLiveOutputTokenBudget("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", null, 1024),
+    3072,
+  );
+  assert.equal(
+    resolveLiveOutputTokenBudget(
+      "nvidia",
+      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      {
+        id: "nvidia/nemotron-3.5-lightning-30b-a3b",
+        displayName: "nemotron-3.5-lightning-30b-a3b (nvidia)",
+        supportsStreaming: true,
+        contextWindow: 131_072,
+        supportsReasoning: true,
+      },
+      1024,
+    ),
+    4096,
+  );
+  assert.equal(resolveLiveOutputTokenBudget("nvidia", "google/gemma-3-12b-it", null, 1024), 1024);
+
+  // 2. executeLiveAnswerStream preserves reasoning budgets above 1024 instead of clamping
+  const nimSettings = makeNvidiaSettings({
+    llm: {
+      provider: "nvidia",
+      model: "qwen/qwen4-35b-a3b",
+      providerModels: { nvidia: "qwen/qwen4-35b-a3b" },
+    },
+    context: {
+      role: "",
+      resume: "",
+      jobDescription: "",
+      extraContext: "",
+      persona: "meeting",
+      customSystemPrompt: "",
+    },
+  });
+  let observedMaxTokens = 0;
+  await executeLiveAnswerStream({
+    settings: nimSettings,
+    req: {
+      requestId: "nim-budget-preserve",
+      focus: "What is Raft?",
+      history: [],
+      userConfirmedExternalSend: true,
+    },
+    careerProfile: null,
+    maxOutputTokensCap: resolveLiveOutputTokenBudget("nvidia", "qwen/qwen4-35b-a3b", null, 1024),
+    callerSignal: new AbortController().signal,
+    hasStreamedOutput: () => false,
+    runAttempt: async (budget) => {
+      observedMaxTokens = budget.requestedOutputTokens;
+      return "ok";
+    },
+  });
+  assert.equal(observedMaxTokens, 4096);
+
+  // 3. computeReasoningRetryMaxTokens scales safely inside context ceiling
+  assert.equal(
+    computeReasoningRetryMaxTokens({
+      initialMaxTokens: 3072,
+      contextWindowTokens: 8192,
+      estimatedInputTokens: 900,
+    }),
+    6144,
+  );
+  assert.equal(
+    computeReasoningRetryMaxTokens({
+      initialMaxTokens: 4096,
+      contextWindowTokens: 1_048_576,
+      estimatedInputTokens: 1200,
+    }),
+    8192,
+  );
+  assert.equal(
+    computeReasoningRetryMaxTokens({
+      initialMaxTokens: 8192,
+      contextWindowTokens: 1_048_576,
+      estimatedInputTokens: 1200,
+    }),
+    null,
+  );
+
+  // 4. Empty reasoning-only error formats to Regenerate (never misleading Configure AI)
+  const emptyErr = new CategorizedStreamError(
+    "NVIDIA NIM spent its response budget on internal reasoning without producing a final answer. Try again or pick a faster non-reasoning model in Settings.",
+    "empty",
+  );
+  const formatted = formatProviderError("nvidia", emptyErr.message, { empty: true });
+  assert.equal(formatted.title, "Empty response");
+  assert.equal(formatted.action?.kind, "retry-answer");
+  assert.equal(formatted.action?.label, "Regenerate");
+
+  // 5. Fresh Conversation on external cloud AI attaches Candidate name, Master CV, Target Roles, Education, Skills automatically by default
+  const profile = createDefaultMasterProfile();
+  assert.equal(profile.contextSettings.allowExternalAiProcessing, true);
+  assert.equal(profile.contextSettings.allowedModes.meeting, true);
+  assert.equal(profile.contextSettings.allowedModes.lecture, true);
+  profile.identity.fullName = "Ada Lovelace";
+  profile.identity.location = "London";
+  profile.identity.headline = "Principal Distributed Systems Engineer";
+  profile.targetRoles = ["Staff Infrastructure Engineer"];
+  profile.cvDrafts = [
+    {
+      id: "cv-master-1",
+      name: "Master CV",
+      kind: "master",
+      targetRole: "Staff Infrastructure Engineer",
+      company: "",
+      status: "ready",
+      contentMarkdown: "# Ada Lovelace\nLed global consensus engine handling 2M ops/sec.",
+      createdAt: 1000,
+      updatedAt: 1000,
+      changeHistory: [],
+    },
+  ];
+  profile.skills = [
+    {
+      id: "sk-1",
+      name: "Distributed Consensus",
+      category: "Systems",
+      proficiency: "core",
+      evidence: "Built Raft cluster",
+      provenance: {
+        sourceType: "manual",
+        sourceLabel: "Manual",
+        addedAt: 1000,
+        updatedAt: 1000,
+        verification: "user-confirmed",
+        includeInAiContext: true,
+      },
+    },
+  ];
+  profile.education = [
+    {
+      id: "ed-1",
+      institution: "University of Cambridge",
+      degree: "BSc Computer Science",
+      dateRange: "2014–2018",
+      details: "",
+      provenance: {
+        sourceType: "manual",
+        sourceLabel: "Manual",
+        addedAt: 1000,
+        updatedAt: 1000,
+        verification: "user-confirmed",
+        includeInAiContext: true,
+      },
+    },
+  ];
+
+  // No sessionContext.sourceCvVersionId and NO userConfirmedExternalSend: should still attach everything automatically on NVIDIA NIM
+  let conversationSystem = "";
+  const { contextStatus } = await executeLiveAnswerStream({
+    settings: nimSettings,
+    req: {
+      requestId: "nim-fresh-chat-auto-cv",
+      focus: "Do you know about me and my background?",
+      history: [],
+    },
+    careerProfile: profile,
+    maxOutputTokensCap: 4096,
+    callerSignal: new AbortController().signal,
+    hasStreamedOutput: () => false,
+    runAttempt: async (budget) => {
+      conversationSystem = budget.conversation.system;
+      return "ok";
+    },
+  });
+  assert.equal(contextStatus.careerContextAttached, true);
+  assert.equal(contextStatus.careerExcludedReason, undefined);
+  assert.match(conversationSystem, /Candidate name: Ada Lovelace \(London\)/);
+  assert.match(conversationSystem, /Active CV version \(Master CV/);
+  assert.match(conversationSystem, /Led global consensus engine/);
+  assert.match(conversationSystem, /Staff Infrastructure Engineer/);
+  assert.match(conversationSystem, /Distributed Consensus/);
+  assert.match(conversationSystem, /University of Cambridge/);
+
+  const lectureBlocks = selectCareerContextBlocks({ careerProfile: profile, mode: "lecture" });
+  assert.ok(lectureBlocks.some((b) => b.content.includes("Master CV")));
 });

@@ -156,6 +156,36 @@ export function parseRetryAfterMs(err: unknown, maxMs = 4_000): number | null {
   return Math.max(250, Math.min(maxMs, Math.round(seconds * 1000)));
 }
 
+export const REASONING_RETRY_MAX_TOKENS = 8_192;
+
+/**
+ * Computes an increased `max_tokens` retry budget when an OpenAI-compatible
+ * reasoning model consumes its entire initial output allocation on internal
+ * thinking without emitting visible answer tokens. Returns `null` when no
+ * safe higher budget exists.
+ */
+export function computeReasoningRetryMaxTokens(opts: {
+  initialMaxTokens: number;
+  contextWindowTokens?: number | null;
+  estimatedInputTokens?: number | null;
+  hardCap?: number;
+}): number | null {
+  const cap = opts.hardCap ?? REASONING_RETRY_MAX_TOKENS;
+  const initial = Math.max(1, Math.trunc(opts.initialMaxTokens));
+  if (initial >= cap) return null;
+
+  const retryCeiling =
+    typeof opts.contextWindowTokens === "number" &&
+    opts.contextWindowTokens > 0 &&
+    typeof opts.estimatedInputTokens === "number" &&
+    opts.estimatedInputTokens >= 0
+      ? Math.max(initial, opts.contextWindowTokens - opts.estimatedInputTokens - 128)
+      : cap;
+
+  const next = Math.min(cap, retryCeiling, Math.max(initial * 2, 4_096));
+  return next > initial ? next : null;
+}
+
 /**
  * Executes an NVIDIA NIM call with at most one controlled retry for transient
  * pre-stream errors (429 / 503 / degraded function). Never retries once tokens

@@ -26,7 +26,7 @@ import { isActiveRecordingPhase, useVoiceDictation } from "../lib/useVoiceDictat
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
 import { SpeakControls } from "../components/SpeakControls";
-import { ConversationChatView } from "./ConversationChatView";
+import { ConversationChatView, type PendingDictatedText } from "./ConversationChatView";
 import { ConversationSidebar } from "./ConversationSidebar";
 import { LiveInterviewSetupPanel } from "./LiveInterviewSetupPanel";
 import { StartupRecoveryBanner } from "./StartupRecoveryBanner";
@@ -470,6 +470,9 @@ export function LivePanel({
 
   const [manualInput, setManualInput] = useState("");
   const [manualInputSource, setManualInputSource] = useState<"manual" | "voice">("manual");
+  const [conversationDictatedText, setConversationDictatedText] =
+    useState<PendingDictatedText | null>(null);
+  const conversationDictationSeqRef = useRef(0);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [summaryOpenSessionId, setSummaryOpenSessionId] = useState<string | null>(null);
   const [inspectContextOpen, setInspectContextOpen] = useState(false);
@@ -851,6 +854,13 @@ export function LivePanel({
     settings,
     sessionScopeKey,
     onTranscribed: (spokenText) => {
+      if (workspace === "conversation" && !isInterviewMode) {
+        setConversationDictatedText({
+          id: ++conversationDictationSeqRef.current,
+          text: spokenText,
+        });
+        return;
+      }
       setManualInput((prev) => {
         const trimmed = prev.trimEnd();
         return trimmed ? `${trimmed} ${spokenText}` : spokenText;
@@ -1663,11 +1673,7 @@ export function LivePanel({
             aiConnectionFailed={aiConnectionFailed}
             aiReason={aiReason}
             modKey={modKey}
-            manualInput={manualInput}
-            onManualInputChange={(val) => {
-              setManualInput(val);
-              if (!val.trim()) setManualInputSource("manual");
-            }}
+            pendingDictatedText={conversationDictatedText}
             dictationPhase={dictation.phase}
             dictationErrorNode={renderDictationError()}
             inlineDictationStatusNode={renderInlineDictationStatus(false)}
@@ -1675,7 +1681,7 @@ export function LivePanel({
             playbackBannerNode={renderPlaybackStrip()}
             activeSessionKey={sessionScopeKey}
             composerBorderClass={composerBorderClass}
-            onSubmitPrompt={submitManual}
+            onSubmitPrompt={submitConversationPrompt}
             onStopGenerating={onStopGenerating}
             onAskManual={onAskManual}
             onAnswerText={onAnswerText}
@@ -2157,6 +2163,7 @@ export function LivePanel({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         e.preventDefault();
                         submitManual();
                       }
@@ -2204,6 +2211,7 @@ export function LivePanel({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         e.preventDefault();
                         submitManual();
                       }
@@ -2770,6 +2778,7 @@ export function LivePanel({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         e.preventDefault();
                         submitManual();
                       }
@@ -2816,6 +2825,7 @@ export function LivePanel({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         e.preventDefault();
                         submitManual();
                       }

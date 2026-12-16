@@ -350,6 +350,10 @@ const DOCUMENTED_MODEL_CONTEXT_WINDOWS: Partial<
     "gemini-2.5-flash-lite": { contextWindow: 1_048_576, maxOutputTokens: 65_536 },
     "gemini-2.5-pro": { contextWindow: 1_048_576, maxOutputTokens: 65_536 },
   },
+  nvidia: {
+    "moonshotai/kimi-k3.1-pro": { contextWindow: 1_048_576 },
+    "qwen/qwen4-35b-a3b": { contextWindow: 1_048_576 },
+  },
 };
 
 /** Returns the declarative capability specification for a provider. */
@@ -383,6 +387,52 @@ export function resolveProviderOutputLimitParam(
   return provider === "openai" && /^o[134](-|$)/i.test(model.trim())
     ? "max_completion_tokens"
     : "max_tokens";
+}
+
+const REASONING_MODEL_ID_RE =
+  /(reasoning|reasoner|thinking|\bdeepseek-r\d|\bo[134](-|$)|nemotron-3|qwen4|kimi-k\d|glm-5|step-5|minimax-m3|inkling)/i;
+
+/**
+ * Returns true when a model emits internal reasoning tokens (`reasoning_content` /
+ * `thinking`) that share `max_tokens` with the visible final answer.
+ */
+export function isLikelyReasoningModel(
+  _provider: LlmProviderId,
+  modelId: string,
+  modelInfo?: ModelInfo | null,
+): boolean {
+  if (modelInfo?.supportsReasoning === true) return true;
+  if (modelInfo?.supportsReasoning === false) return false;
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) return false;
+  return REASONING_MODEL_ID_RE.test(clean);
+}
+
+/**
+ * Resolves a safe live-response output token budget.
+ * Reasoning models share `max_tokens` between internal thinking and final answer tokens,
+ * so a 1024 cap causes zero visible answer tokens on moderately complex prompts.
+ */
+export function resolveLiveOutputTokenBudget(
+  provider: LlmProviderId,
+  modelId: string,
+  modelInfo?: ModelInfo | null,
+  defaultTokens = 1_024,
+): number {
+  if (!isLikelyReasoningModel(provider, modelId, modelInfo)) {
+    return defaultTokens;
+  }
+  const knownContextWindow =
+    (typeof modelInfo?.contextWindow === "number" && modelInfo.contextWindow > 0
+      ? modelInfo.contextWindow
+      : null) ??
+    getDocumentedModelContextSpec(provider, modelId)?.contextWindow ??
+    getProviderCapabilities(provider).defaultFallbackContextWindow;
+
+  if (knownContextWindow >= 16_384) {
+    return Math.max(defaultTokens, 4_096);
+  }
+  return Math.max(defaultTokens, 3_072);
 }
 
 export function formatModelDisplayName(provider: LlmProviderId, modelId: string): string {

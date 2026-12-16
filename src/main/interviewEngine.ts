@@ -1,5 +1,9 @@
 import { classifyProviderError, formatProviderError, redactSecrets } from "../shared/feedback";
-import { getProviderSelectedModel, isExternalProviderDestination } from "../shared/providers";
+import {
+  getProviderSelectedModel,
+  isExternalProviderDestination,
+  isLikelyReasoningModel,
+} from "../shared/providers";
 import type { LlmConversation, LlmProviderId, ModelInfo, Settings } from "../shared/types";
 import { isMasterProfile, normalizeMasterProfile, type CareerProfileUnion, type MasterProfile } from "../shared/career";
 import {
@@ -83,6 +87,9 @@ function resolveInterviewOutputLimit(
   const model = getProviderSelectedModel(settings.llm, provider);
   const info = getModelInfo?.(provider, model) ?? null;
   const spec = resolveModelContextWindow(provider, info, undefined, model);
+  if (isLikelyReasoningModel(provider, model, info)) {
+    return spec.tokens >= 16_384 ? 4_096 : 2_560;
+  }
   if (spec.tokens >= 32_768) return 2_048;
   if (spec.tokens >= 12_000) return 1_200;
   return 700;

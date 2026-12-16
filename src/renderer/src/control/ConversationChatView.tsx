@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CareerProfileUnion } from "@shared/career";
 import type { ConversationMessage, LiveContextDeliveryStatus, SessionContext } from "@shared/types";
 import { proposeCareerMemorySuggestion } from "@shared/career";
@@ -37,6 +37,11 @@ const STARTER_PROMPTS = [
 
 const LONG_RESPONSE_COLLAPSE_CHARS = 2600;
 
+export interface PendingDictatedText {
+  id: number;
+  text: string;
+}
+
 interface Props {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -47,8 +52,7 @@ interface Props {
   aiConnectionFailed?: boolean;
   aiReason: string;
   modKey: string;
-  manualInput: string;
-  onManualInputChange: (val: string) => void;
+  pendingDictatedText: PendingDictatedText | null;
   dictationPhase: DictationPhase;
   dictationErrorNode: ReactNode;
   inlineDictationStatusNode: ReactNode;
@@ -56,7 +60,7 @@ interface Props {
   playbackBannerNode?: ReactNode;
   activeSessionKey?: string;
   composerBorderClass: string;
-  onSubmitPrompt: () => void;
+  onSubmitPrompt: (text: string, source: "manual" | "voice") => void;
   onStopGenerating: () => void;
   onAskManual: (question: string) => void;
   onAnswerText: (text: string, opts?: AnswerOptions) => void;
@@ -82,8 +86,7 @@ export function ConversationChatView({
   aiConnectionFailed,
   aiReason,
   modKey,
-  manualInput,
-  onManualInputChange,
+  pendingDictatedText,
   dictationPhase,
   dictationErrorNode,
   inlineDictationStatusNode,
@@ -131,7 +134,6 @@ export function ConversationChatView({
   const [expandedLongIds, setExpandedLongIds] = useState<Record<string, boolean>>({});
   const proposingRef = useRef(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setEditingTitle(false);
@@ -141,14 +143,6 @@ export function ConversationChatView({
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, answering, answer.length]);
-
-  // Auto-grow composer textarea height smoothly
-  useEffect(() => {
-    const el = composerRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(40, el.scrollHeight))}px`;
-  }, [manualInput]);
 
   const copyText = async (txt: string, toastMsg: string): Promise<void> => {
     const ok = await copyTextToClipboard(txt);
@@ -256,6 +250,7 @@ export function ConversationChatView({
                       onChange={(e) => setEditingMsgText(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           e.preventDefault();
                           const clean = editingMsgText.trim();
                           if (clean) {
@@ -826,99 +821,207 @@ export function ConversationChatView({
         )}
       </div>
 
-      {/* Centered bottom multiline composer */}
-      <div className="shrink-0 px-4 pb-4 pt-2 sm:px-6">
-        <div className="mx-auto max-w-[760px] space-y-1.5">
-          {dictationErrorNode}
-          {playbackBannerNode}
-          <div
-            className={`flex flex-col gap-1.5 rounded-2xl border px-3.5 py-2.5 shadow-surface transition-[border-color,box-shadow,background-color] duration-200 ${
-              temporaryChat && dictationPhase === "idle"
-                ? "border-dashed border-state-warning-border bg-bg-subtle"
-                : `bg-bg-surface ${composerBorderClass}`
-            }`}
-          >
-            <label htmlFor="prompt-input" className="visually-hidden">
-              Ask Eave a question
-            </label>
-            {dictationPhase !== "idle" && !manualInput ? (
-              <div className="flex min-h-[40px] items-center">{inlineDictationStatusNode}</div>
-            ) : (
-              <textarea
-                ref={composerRef}
-                id="prompt-input"
-                name="prompt"
-                rows={1}
-                autoComplete="off"
-                value={manualInput}
-                onChange={(e) => onManualInputChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    onSubmitPrompt();
-                  }
-                }}
-                disabled={
-                  answering ||
-                  dictationPhase === "transcribing" ||
-                  dictationPhase === "submitting"
-                }
-                placeholder={
-                  temporaryChat
-                    ? "Ask in temporary chat (not saved)…"
-                    : "Ask a question… (Shift+Enter for new line)"
-                }
-                className="min-h-[40px] max-h-[168px] w-full resize-none bg-transparent py-1 font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
-              />
-            )}
+      {/* Centered bottom multiline composer (state-isolated to keep typing lag-free) */}
+      <ConversationComposer
+        activeThreadId={activeThreadId}
+        temporaryChat={temporaryChat}
+        answering={answering}
+        pendingDictatedText={pendingDictatedText}
+        dictationPhase={dictationPhase}
+        dictationErrorNode={dictationErrorNode}
+        inlineDictationStatusNode={inlineDictationStatusNode}
+        micButtonNode={micButtonNode}
+        playbackBannerNode={playbackBannerNode}
+        composerBorderClass={composerBorderClass}
+        onSubmitPrompt={onSubmitPrompt}
+        onStopGenerating={onStopGenerating}
+      />
+    </div>
+  );
+}
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                {dictationPhase !== "idle" && manualInput ? inlineDictationStatusNode : temporaryChat ? (
-                  <span className="inline-flex items-center gap-1.5 font-caption2 font-medium text-state-warning">
-                    <EyeOff size={11} aria-hidden="true" />
-                    <span>Temporary · Not saved to history</span>
+interface ConversationComposerProps {
+  activeThreadId: string | null;
+  temporaryChat: boolean;
+  answering: boolean;
+  pendingDictatedText: PendingDictatedText | null;
+  dictationPhase: DictationPhase;
+  dictationErrorNode: ReactNode;
+  inlineDictationStatusNode: ReactNode;
+  micButtonNode: ReactNode;
+  playbackBannerNode?: ReactNode;
+  composerBorderClass: string;
+  onSubmitPrompt: (text: string, source: "manual" | "voice") => void;
+  onStopGenerating: () => void;
+}
+
+const ConversationComposer = memo(function ConversationComposer({
+  activeThreadId,
+  temporaryChat,
+  answering,
+  pendingDictatedText,
+  dictationPhase,
+  dictationErrorNode,
+  inlineDictationStatusNode,
+  micButtonNode,
+  playbackBannerNode,
+  composerBorderClass,
+  onSubmitPrompt,
+  onStopGenerating,
+}: ConversationComposerProps): JSX.Element {
+  const [draft, setDraft] = useState("");
+  const [inputSource, setInputSource] = useState<"manual" | "voice">("manual");
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastHeightRef = useRef<number>(40);
+  const lastAppliedDictationIdRef = useRef<number>(0);
+
+  // Clear local draft only when switching threads or toggling temporary mode.
+  useEffect(() => {
+    setDraft("");
+    setInputSource("manual");
+  }, [activeThreadId, temporaryChat]);
+
+  // Append newly finished voice dictation once without coupling LivePanel to keystrokes.
+  useEffect(() => {
+    if (!pendingDictatedText || pendingDictatedText.id === lastAppliedDictationIdRef.current) {
+      return;
+    }
+    lastAppliedDictationIdRef.current = pendingDictatedText.id;
+    const spoken = pendingDictatedText.text.trim();
+    if (!spoken) return;
+    setDraft((prev) => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed} ${spoken}` : spoken;
+    });
+    setInputSource("voice");
+    requestAnimationFrame(() => {
+      composerRef.current?.focus();
+    });
+  }, [pendingDictatedText]);
+
+  // Auto-grow textarea height smoothly while avoiding unnecessary DOM reflows on short single-line keystrokes.
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    if (!draft.includes("\n") && draft.length < 48 && lastHeightRef.current === 40) {
+      return;
+    }
+    el.style.height = "auto";
+    const nextHeight = Math.min(168, Math.max(40, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+    lastHeightRef.current = nextHeight;
+  }, [draft]);
+
+  const submitCurrentDraft = (): void => {
+    const clean = draft.trim();
+    if (!clean || answering || dictationPhase !== "idle") return;
+    const source = inputSource;
+    setDraft("");
+    setInputSource("manual");
+    onSubmitPrompt(clean, source);
+  };
+
+  return (
+    <div className="shrink-0 px-4 pb-4 pt-2 sm:px-6">
+      <div className="mx-auto max-w-[760px] space-y-1.5">
+        {dictationErrorNode}
+        {playbackBannerNode}
+        <div
+          className={`flex flex-col gap-1.5 rounded-2xl border px-3.5 py-2.5 shadow-surface transition-[border-color,box-shadow,background-color] duration-200 ${
+            temporaryChat && dictationPhase === "idle"
+              ? "border-dashed border-state-warning-border bg-bg-subtle"
+              : `bg-bg-surface ${composerBorderClass}`
+          }`}
+        >
+          <label htmlFor="prompt-input" className="visually-hidden">
+            Ask Eave a question
+          </label>
+          {dictationPhase !== "idle" && !draft ? (
+            <div className="flex min-h-[40px] items-center">{inlineDictationStatusNode}</div>
+          ) : (
+            <textarea
+              ref={composerRef}
+              id="prompt-input"
+              name="prompt"
+              rows={1}
+              autoComplete="off"
+              value={draft}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDraft(next);
+                if (!next.trim()) setInputSource("manual");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  submitCurrentDraft();
+                }
+              }}
+              disabled={
+                answering ||
+                dictationPhase === "transcribing" ||
+                dictationPhase === "submitting"
+              }
+              placeholder={
+                temporaryChat
+                  ? "Ask in temporary chat (not saved)…"
+                  : "Ask a question… (Shift+Enter for new line)"
+              }
+              className="min-h-[40px] max-h-[168px] w-full resize-none bg-transparent py-1 font-body leading-relaxed text-ink-primary placeholder:text-ink-muted outline-none disabled:opacity-50"
+            />
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              {dictationPhase !== "idle" && draft ? (
+                inlineDictationStatusNode
+              ) : temporaryChat ? (
+                <span className="inline-flex items-center gap-1.5 font-caption2 font-medium text-state-warning">
+                  <EyeOff size={11} aria-hidden="true" />
+                  <span>Temporary · Not saved to history</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 font-caption2 text-ink-muted">
+                  <Check size={11} aria-hidden="true" />
+                  <span>
+                    {activeThreadId ? "Saved locally to history" : "Saves automatically to history"}
                   </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 font-caption2 text-ink-muted">
-                    <Check size={11} aria-hidden="true" />
-                    <span>{activeThreadId ? "Saved locally to history" : "Saves automatically to history"}</span>
-                  </span>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {micButtonNode}
-                {answering ? (
-                  <IconButton
-                    size="xs"
-                    variant="bordered"
-                    rounded="full"
-                    onClick={onStopGenerating}
-                    aria-label="Stop generating"
-                    title="Stop generating"
-                    className="h-7 w-7 shrink-0"
-                  >
-                    <Square size={13} strokeWidth={1.8} className="fill-current" />
-                  </IconButton>
-                ) : !isActiveRecordingPhase(dictationPhase) ? (
-                  <IconButton
-                    size="xs"
-                    variant="primary"
-                    rounded="full"
-                    disabled={!manualInput.trim() || dictationPhase !== "idle"}
-                    onClick={onSubmitPrompt}
-                    aria-label="Send question"
-                    title="Send question (Enter)"
-                    className="h-7 w-7 shrink-0"
-                  >
-                    <ArrowUp size={15} strokeWidth={1.9} />
-                  </IconButton>
-                ) : null}
-              </div>
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {micButtonNode}
+              {answering ? (
+                <IconButton
+                  size="xs"
+                  variant="bordered"
+                  rounded="full"
+                  onClick={onStopGenerating}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="h-7 w-7 shrink-0"
+                >
+                  <Square size={13} strokeWidth={1.8} className="fill-current" />
+                </IconButton>
+              ) : !isActiveRecordingPhase(dictationPhase) ? (
+                <IconButton
+                  size="xs"
+                  variant="primary"
+                  rounded="full"
+                  disabled={!draft.trim() || dictationPhase !== "idle"}
+                  onClick={submitCurrentDraft}
+                  aria-label="Send question"
+                  title="Send question (Enter)"
+                  className="h-7 w-7 shrink-0"
+                >
+                  <ArrowUp size={15} strokeWidth={1.9} />
+                </IconButton>
+              ) : null}
             </div>
           </div>
         </div>
       </div>
     </div>
   );
-}
+});

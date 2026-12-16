@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { isMasterProfile, type CareerProfileUnion, type LiveInterviewSessionRecord } from "@shared/career";
 import { buildStartupRecoveryItems, type StartupRecoveryItem } from "@shared/careerLifecycle";
 import {
@@ -37,7 +37,7 @@ interface Props {
  *   Only displays automatic backup recovery if a primary JSON file was damaged on startup.
  * - In Live Interview: deferred to LiveInterviewSetupPanel's restrained inline indicator & Previous sessions list.
  */
-export function StartupRecoveryBanner({
+export const StartupRecoveryBanner = memo(function StartupRecoveryBanner({
   workspace = "conversation",
   career,
   onContinueLiveSession,
@@ -368,4 +368,4 @@ export function StartupRecoveryBanner({
       </div>
     </div>
   );
-}
+});

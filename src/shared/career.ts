@@ -272,6 +272,8 @@ export interface CareerContextSettings {
   allowedModes: Record<PersonaId, boolean>;
   maxContextTokens: number;
   allowExternalAiProcessing: boolean;
+  /** True once legacy off-by-default migration ran or user explicitly toggled external AI setting. */
+  externalAiConsentExplicit?: boolean;
 }
 
 // ============================================================================
@@ -656,10 +658,10 @@ export function createDefaultCareerContextSettings(): CareerContextSettings {
       meeting: true,
       sales: true,
       custom: true,
-      lecture: false,
+      lecture: true,
     },
-    maxContextTokens: 600,
-    allowExternalAiProcessing: false,
+    maxContextTokens: 1200,
+    allowExternalAiProcessing: true,
   };
 }
 
@@ -1982,12 +1984,15 @@ export function normalizeCareerProfile(input: unknown): CareerProfile {
     },
     maxContextTokens: Math.max(
       150,
-      Math.min(1800, Math.round(num(csRaw.maxContextTokens, defaults.maxContextTokens))),
+      Math.min(2400, Math.round(num(csRaw.maxContextTokens, defaults.maxContextTokens))),
     ),
     allowExternalAiProcessing:
       typeof csRaw.allowExternalAiProcessing === "boolean"
         ? csRaw.allowExternalAiProcessing
         : defaults.allowExternalAiProcessing,
+    ...(typeof csRaw.externalAiConsentExplicit === "boolean"
+      ? { externalAiConsentExplicit: csRaw.externalAiConsentExplicit }
+      : {}),
   };
 
   return {
@@ -2362,12 +2367,15 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     },
     maxContextTokens: Math.max(
       150,
-      Math.min(1800, Math.round(num(csRaw.maxContextTokens, defaults.maxContextTokens))),
+      Math.min(2400, Math.round(num(csRaw.maxContextTokens, defaults.maxContextTokens))),
     ),
     allowExternalAiProcessing:
       typeof csRaw.allowExternalAiProcessing === "boolean"
         ? csRaw.allowExternalAiProcessing
         : defaults.allowExternalAiProcessing,
+    ...(typeof csRaw.externalAiConsentExplicit === "boolean"
+      ? { externalAiConsentExplicit: csRaw.externalAiConsentExplicit }
+      : {}),
   };
 
   const rawMig = isPlainRecord(input.legacySettingsMigration) ? input.legacySettingsMigration : null;

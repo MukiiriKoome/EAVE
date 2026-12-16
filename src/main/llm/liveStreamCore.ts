@@ -103,7 +103,10 @@ export async function executeLiveAnswerStream<T>(opts: {
         systemContextBlocks: built.systemSegments.contextBlocks,
         preserveTrailingRefinementTurns: built.preserveTrailingRefinementTurns,
         preserveOpeningTurn: built.preserveOpeningTurn,
-        desiredOutputTokens: Math.min(opts.maxOutputTokensCap, DEFAULT_REQUESTED_OUTPUT_TOKENS),
+        desiredOutputTokens:
+          opts.maxOutputTokensCap > 0
+            ? Math.trunc(opts.maxOutputTokensCap)
+            : DEFAULT_REQUESTED_OUTPUT_TOKENS,
       },
       runAttempt: (budget, retryIndex) => opts.runAttempt(budget, retryIndex, meta),
       classifyError: (err) =>

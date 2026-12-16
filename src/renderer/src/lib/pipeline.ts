@@ -1406,6 +1406,7 @@ export class Pipeline {
         }
         const fb = formatProviderError(provider, m, {
           interrupted: fullAnswer.length > 0,
+          empty: errMeta?.errorCategory === "empty",
         });
         // Preserve already-sanitized main-process phrasing when present.
         const resolved = { ...fb, message: m || fb.message };

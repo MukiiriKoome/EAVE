@@ -6574,14 +6574,27 @@ test("Career T3 integration: tailored versions, Interview Prep snapshots, source
   });
   assert.equal(sanitizedMetric.sourceCvVersionId, tailoredDraft.id);
 
-  // Lecture mode excludes ALL career & CV version blocks by default
-  const lectureBlocks = selectCareerContextBlocks({
+  // Lecture mode includes career & CV blocks by default, and respects explicit opt-out
+  const lectureBlocksDefault = selectCareerContextBlocks({
     careerProfile: normalized,
     mode: "lecture",
     focusText: "Evaluating LLMs",
     sessionContext: liveSessionCtx,
   });
-  assert.equal(lectureBlocks.length, 0);
+  assert.ok(lectureBlocksDefault.length > 0);
+  const lectureBlocksOptOut = selectCareerContextBlocks({
+    careerProfile: {
+      ...normalized,
+      contextSettings: {
+        ...normalized.contextSettings,
+        allowedModes: { ...normalized.contextSettings.allowedModes, lecture: false },
+      },
+    },
+    mode: "lecture",
+    focusText: "Evaluating LLMs",
+    sessionContext: liveSessionCtx,
+  });
+  assert.equal(lectureBlocksOptOut.length, 0);
 
   // Overlay stays strictly isolated from Career & Profile data
   const overlaySettings = stripProfileForOverlay({

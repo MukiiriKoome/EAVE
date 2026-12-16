@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ConversationThreadSummary } from "@shared/types";
 import {
   Edit,
@@ -43,7 +43,7 @@ function getTimeBucket(ts: number, now: number): Exclude<BucketKey, "Pinned"> {
   return "Older";
 }
 
-export function ConversationSidebar({
+export const ConversationSidebar = memo(function ConversationSidebar({
   open,
   onCloseMobile,
   onToggleCollapse,
@@ -380,4 +380,4 @@ export function ConversationSidebar({
       </div>
     </div>
   );
-}
+});

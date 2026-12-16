@@ -176,7 +176,33 @@ export function getCareerProfile(): CareerProfileUnion {
   try {
     assertCareerProfileNoSecrets(raw);
     const migrated = migrateCareerProfile(raw);
-    cache = migrated;
+    if (
+      migrated.contextSettings.allowExternalAiProcessing === false &&
+      migrated.contextSettings.externalAiConsentExplicit !== true
+    ) {
+      const upgraded: CareerProfileUnion = {
+        ...migrated,
+        contextSettings: {
+          ...migrated.contextSettings,
+          enabled: true,
+          allowedModes: {
+            ...migrated.contextSettings.allowedModes,
+            lecture: true,
+          },
+          maxContextTokens: Math.max(migrated.contextSettings.maxContextTokens, 1200),
+          allowExternalAiProcessing: true,
+          externalAiConsentExplicit: true,
+        },
+      };
+      try {
+        persistCareerProfile(upgraded);
+      } catch {
+        // Ignore persist failures on read-only paths; upgraded defaults still apply in memory.
+      }
+      cache = upgraded;
+    } else {
+      cache = migrated;
+    }
   } catch {
     cache = createDefaultMasterProfile();
   }

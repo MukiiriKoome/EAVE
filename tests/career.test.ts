@@ -83,7 +83,9 @@ test("Career schema, validation, secret rejection, persistence, v1 migration, an
     const empty = getCareerProfile();
     assert.equal(empty.schemaVersion, CAREER_SCHEMA_VERSION);
     assert.ok(isMasterProfile(empty));
-    assert.equal(empty.contextSettings.allowedModes.lecture, false);
+    assert.equal(empty.contextSettings.allowedModes.lecture, true);
+    assert.equal(empty.contextSettings.allowExternalAiProcessing, true);
+    assert.equal(empty.contextSettings.maxContextTokens, 1200);
 
     const updated = normalizeMasterProfile({
       ...empty,
@@ -194,6 +196,32 @@ test("Career schema, validation, secret rejection, persistence, v1 migration, an
 
     const cleared = resetCareerProfile();
     assert.equal(cleared.identity.fullName, "");
+
+    // Legacy on-disk profile with old off-by-default setting upgrades automatically on load
+    const legacyOff = createDefaultMasterProfile();
+    legacyOff.contextSettings.allowExternalAiProcessing = false;
+    legacyOff.contextSettings.allowedModes.lecture = false;
+    delete legacyOff.contextSettings.externalAiConsentExplicit;
+    writeFileSync(filePath, JSON.stringify(legacyOff, null, 2), "utf-8");
+    setCareerStorePathForTests(filePath);
+    const autoUpgraded = getCareerProfile();
+    assert.equal(autoUpgraded.contextSettings.allowExternalAiProcessing, true);
+    assert.equal(autoUpgraded.contextSettings.allowedModes.lecture, true);
+    assert.equal(autoUpgraded.contextSettings.externalAiConsentExplicit, true);
+
+    // Explicit user opt-out stays respected across reloads
+    saveCareerProfile({
+      ...autoUpgraded,
+      contextSettings: {
+        ...autoUpgraded.contextSettings,
+        allowExternalAiProcessing: false,
+        externalAiConsentExplicit: true,
+      },
+    });
+    setCareerStorePathForTests(filePath);
+    const optedOut = getCareerProfile();
+    assert.equal(optedOut.contextSettings.allowExternalAiProcessing, false);
+    assert.equal(optedOut.contextSettings.externalAiConsentExplicit, true);
   } finally {
     setCareerStorePathForTests(null);
     rmSync(dir, { recursive: true, force: true });
@@ -365,18 +393,34 @@ test("Career Memory governance, unapproved suggestion isolation, mode filtering,
   assert.ok(builtInterview.conversation.system.includes("Kafka"));
   assert.ok(builtInterview.conversation.system.includes("[User estimate]"));
 
-  // Lecture mode excludes career memory by default
+  // Lecture mode includes career memory by default, and respects explicit opt-out
   const settingsLecture = makeTestSettings("lecture");
-  const builtLecture = buildConversationWithSegments(
+  const builtLectureDefault = buildConversationWithSegments(
     settingsLecture,
     { requestId: "r2", focus: "Explain Kafka partitions", history: [] },
     { careerProfile: dup.profile },
   );
   assert.equal(
-    builtLecture.systemSegments.contextBlocks.some((b) => b.category === "career"),
+    builtLectureDefault.systemSegments.contextBlocks.some((b) => b.category === "career"),
+    true,
+  );
+  const optedOutLecture = {
+    ...dup.profile,
+    contextSettings: {
+      ...dup.profile.contextSettings,
+      allowedModes: { ...dup.profile.contextSettings.allowedModes, lecture: false },
+    },
+  };
+  const builtLectureOptOut = buildConversationWithSegments(
+    settingsLecture,
+    { requestId: "r2-optout", focus: "Explain Kafka partitions", history: [] },
+    { careerProfile: optedOutLecture },
+  );
+  assert.equal(
+    builtLectureOptOut.systemSegments.contextBlocks.some((b) => b.category === "career"),
     false,
   );
-  assert.ok(!builtLecture.conversation.system.includes("Kafka idempotency"));
+  assert.ok(!builtLectureOptOut.conversation.system.includes("Kafka idempotency"));
 
   // Token-budget telemetry accounts for career memory without starving current question
   const budgeted = budgetConversation({

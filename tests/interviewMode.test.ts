@@ -131,9 +131,13 @@ test("Interview configuration, prompt fidelity, consent gating, and background i
   assert.equal(bgRestricted.selectedCvSnapshot, "");
   assert.equal(bgRestricted.careerContextSnapshot, "");
 
-  // Cloud provider requires explicit consent when allowExternalAiProcessing is false
+  // Cloud provider blocks only when user explicitly sets allowExternalAiProcessing to false
+  const optedOutCareer = {
+    ...career,
+    contextSettings: { ...career.contextSettings, allowExternalAiProcessing: false },
+  };
   const blockedConsent = await startInterviewSessionWithTransport({
-    career,
+    career: optedOutCareer,
     settings: makeTestSettings("openai"),
     inlineConfig: validCfg,
     conversationId: "conv-consent",

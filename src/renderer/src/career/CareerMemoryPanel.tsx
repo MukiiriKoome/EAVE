@@ -24,22 +24,22 @@ interface Props {
 type ContextSize = "compact" | "balanced" | "detailed";
 
 const CONTEXT_SIZE_OPTIONS: SegmentedControlOption<ContextSize>[] = [
-  { value: "compact", label: "Compact (~300)" },
-  { value: "balanced", label: "Balanced (~600)" },
-  { value: "detailed", label: "Detailed (~1,200)" },
+  { value: "compact", label: "Compact (~600)" },
+  { value: "balanced", label: "Balanced (~1,200)" },
+  { value: "detailed", label: "Detailed (~2,000)" },
 ];
 
 const getContextSizeFromTokens = (tokens: number): ContextSize => {
-  if (tokens <= 400) return "compact";
-  if (tokens <= 800) return "balanced";
+  if (tokens <= 800) return "compact";
+  if (tokens <= 1500) return "balanced";
   return "detailed";
 };
 
 const getTokensFromContextSize = (size: ContextSize): number => {
   switch (size) {
-    case "compact": return 300;
-    case "balanced": return 600;
-    case "detailed": return 1200;
+    case "compact": return 600;
+    case "balanced": return 1200;
+    case "detailed": return 2000;
   }
 };
 
@@ -134,7 +134,7 @@ export function CareerMemoryPanel({
           />
           <span className="font-body-strong text-ink-primary">
             {memoryReadiness.globalEnabled && memoryReadiness.modeEnabled
-              ? "Active in Interviews & Live Answers"
+              ? "Active in Conversations, Meetings & Interviews"
               : !memoryReadiness.globalEnabled
                 ? "Career Memory paused globally"
                 : "Paused in Interview mode"}
@@ -154,7 +154,7 @@ export function CareerMemoryPanel({
           )}
         </div>
         <span className="font-caption2 text-ink-muted">
-          {memoryReadiness.externalAiAllowed ? "Cloud AI approved" : "Asks before cloud AI"}
+          {memoryReadiness.externalAiAllowed ? "Active with cloud & local AI" : "Restricted to local AI / asks first"}
         </span>
       </div>
 
@@ -187,7 +187,7 @@ export function CareerMemoryPanel({
 
         <SettingRow
           label="Allow external AI processing"
-          description="When off, Eave asks for explicit confirmation before sending Career records or job descriptions to external cloud AI providers."
+          description="On by default so external AI providers automatically use your CV and Career Memory in Conversations, Live Meetings, and Interviews. Turn off only if you want to restrict cloud sharing."
         >
           <Switch
             label="Allow external AI processing"
@@ -198,6 +198,7 @@ export function CareerMemoryPanel({
                 contextSettings: {
                   ...career.contextSettings,
                   allowExternalAiProcessing: val,
+                  externalAiConsentExplicit: true,
                 },
               })
             }

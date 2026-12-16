@@ -171,10 +171,10 @@ export function selectCareerContextBlocks(params: {
     return [];
   }
 
-  const maxTokens = Math.max(150, Math.min(1800, careerProfile.contextSettings.maxContextTokens || 600));
+  const maxTokens = Math.max(150, Math.min(2400, careerProfile.contextSettings.maxContextTokens || 1200));
 
-  // Resolve optional selected CV version (`sourceCvVersionId`) so tailored versions
-  // actively inform live interview relevance and provide bounded role-specific grounding.
+  // Resolve requested CV version, or automatically fall back to the active Master CV
+  // (or primary non-archived draft) so every chat stays grounded in the user's CV.
   const requestedCvId =
     typeof sessionContext?.sourceCvVersionId === "string"
       ? sessionContext.sourceCvVersionId.trim()
@@ -186,7 +186,10 @@ export function selectCareerContextBlocks(params: {
     ? requestedCvId === "master"
       ? drafts.find((d) => d.kind === "master" && d.status !== "archived")
       : drafts.find((d) => d.id === requestedCvId && d.status !== "archived")
-    : undefined;
+    : drafts.find(
+        (d) => d.kind === "master" && d.status !== "archived" && d.contentMarkdown.trim().length > 0,
+      ) ??
+      drafts.find((d) => d.status !== "archived" && d.contentMarkdown.trim().length > 0);
   const resolvedSourceCvVersionId = activeDraft?.id ?? (requestedCvId === "master" ? "master" : undefined);
 
   const queryText = [
@@ -210,10 +213,11 @@ export function selectCareerContextBlocks(params: {
   const candidates: RankedSnippet[] = [];
 
   if (!excludeActiveCvExcerpt && activeDraft && activeDraft.contentMarkdown.trim()) {
+    const cvExcerptCharLimit = Math.min(2400, Math.max(450, Math.floor(maxTokens * 0.48 * 3.8)));
     const cleanExcerpt = activeDraft.contentMarkdown
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 700);
+      .slice(0, cvExcerptCharLimit);
     candidates.push({
       priority: 105,
       relevance: 12,
@@ -227,6 +231,19 @@ export function selectCareerContextBlocks(params: {
         line: `Target role brief (${activeDraft.name}): ${jdExcerpt}`,
       });
     }
+  }
+
+  if (careerProfile.identity.fullName?.trim()) {
+    const locationSuffix = careerProfile.identity.location?.trim()
+      ? ` (${careerProfile.identity.location.trim()})`
+      : careerProfile.identity.targetCountry?.trim()
+        ? ` (${careerProfile.identity.targetCountry.trim()})`
+        : "";
+    candidates.push({
+      priority: 101,
+      relevance: 10,
+      line: `Candidate name: ${careerProfile.identity.fullName.trim()}${locationSuffix}`,
+    });
   }
 
   if (careerProfile.identity.headline) {
@@ -324,6 +341,28 @@ export function selectCareerContextBlocks(params: {
         line: `Profile highlight — ${text}`,
       });
     }
+  }
+
+  for (const edu of careerProfile.education) {
+    if (!isApprovedForContext(edu.provenance)) continue;
+    const text = `${edu.degree ? `${edu.degree} — ` : ""}${edu.institution}${edu.dateRange ? ` (${edu.dateRange})` : ""}`;
+    if (!text.trim()) continue;
+    candidates.push({
+      priority: 72,
+      relevance: scoreTextRelevance(text, queryKeywords) * 3,
+      line: `Education — ${text}${formatVerificationTag(edu.provenance.verification)}`,
+    });
+  }
+
+  for (const cert of careerProfile.certifications) {
+    if (!isApprovedForContext(cert.provenance)) continue;
+    const text = `${cert.name}${cert.issuer ? ` (${cert.issuer})` : ""}${cert.date ? `, ${cert.date}` : ""}`;
+    if (!text.trim()) continue;
+    candidates.push({
+      priority: 70,
+      relevance: scoreTextRelevance(text, queryKeywords) * 3,
+      line: `Certification — ${text}${formatVerificationTag(cert.provenance.verification)}`,
+    });
   }
 
   for (const proj of careerProfile.projects) {

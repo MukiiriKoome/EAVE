@@ -17,6 +17,7 @@ import {
   getProviderCapabilities,
   getProviderSelectedModel,
   PROVIDER_CATALOG,
+  resolveLiveOutputTokenBudget,
 } from "@shared/providers";
 import type {
   BenchmarkProviderResult,
@@ -47,7 +48,11 @@ import {
 } from "../diagnostics";
 import { ContextBudgetError } from "./budget";
 import { executeLiveAnswerStream } from "./liveStreamCore";
-import { SlidingWindowRateLimiter, withNvidiaTransientRetry } from "./nvidiaReliability";
+import {
+  computeReasoningRetryMaxTokens,
+  SlidingWindowRateLimiter,
+  withNvidiaTransientRetry,
+} from "./nvidiaReliability";
 import { formatProviderRequestPayload } from "./prompt";
 import { generateRollingSummaryWithTransport } from "./summarizer";
 import {
@@ -282,9 +287,14 @@ async function streamOpenAiCompatible(
       });
     }
     const deltaObj = chunk.choices[0]?.delta as
-      | { content?: string | null; reasoning_content?: string | null }
+      | {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+          thought?: string | null;
+        }
       | undefined;
-    if (deltaObj?.reasoning_content) {
+    if (deltaObj?.reasoning_content || deltaObj?.reasoning || deltaObj?.thought) {
       cb.onActivity?.();
     }
     const delta = deltaObj?.content;
@@ -429,16 +439,19 @@ async function executeTimedStream(opts: {
   markProviderRequestStart(provider, settings);
 
   let onCombinedAbort: (() => void) | null = null;
+  let effectiveMaxTokens = maxTokens;
+  const resolveRecordedBudgetMeta = (): StreamBudgetMeta | undefined =>
+    budgetMeta ? { ...budgetMeta, requestedOutputTokens: effectiveMaxTokens } : undefined;
   try {
     const protocolFamily = getProviderCapabilities(provider).protocolFamily;
-    const runOpenAiCompatible = async (): Promise<void> => {
+    const runOpenAiCompatible = async (attemptMaxTokens: number): Promise<void> => {
       if (provider !== "nvidia") {
         return streamOpenAiCompatible(
           settings,
           provider,
           model,
           conversation,
-          maxTokens,
+          attemptMaxTokens,
           cb,
           combined.signal,
         );
@@ -454,7 +467,7 @@ async function executeTimedStream(opts: {
               provider,
               model,
               conversation,
-              maxTokens,
+              attemptMaxTokens,
               cb,
               combined.signal,
             );
@@ -464,13 +477,16 @@ async function executeTimedStream(opts: {
         },
       });
     };
-    const streamPromise =
-      protocolFamily === "anthropic"
-        ? streamAnthropic(settings, model, conversation, maxTokens, cb, combined.signal)
-        : protocolFamily === "gemini"
-          ? streamGemini(settings, model, conversation, maxTokens, cb, combined.signal)
-          : runOpenAiCompatible();
-    streamPromise.catch(() => undefined);
+    const runSingleStream = (attemptMaxTokens: number): Promise<void> => {
+      const p =
+        protocolFamily === "anthropic"
+          ? streamAnthropic(settings, model, conversation, attemptMaxTokens, cb, combined.signal)
+          : protocolFamily === "gemini"
+            ? streamGemini(settings, model, conversation, attemptMaxTokens, cb, combined.signal)
+            : runOpenAiCompatible(attemptMaxTokens);
+      p.catch(() => undefined);
+      return p;
+    };
 
     const abortPromise = new Promise<never>((_, reject) => {
       if (combined.signal.aborted) {
@@ -483,7 +499,25 @@ async function executeTimedStream(opts: {
       combined.signal.addEventListener("abort", onCombinedAbort, { once: true });
     });
 
-    await Promise.race([streamPromise, abortPromise]);
+    await Promise.race([runSingleStream(maxTokens), abortPromise]);
+
+    if (sawActivity && !receivedAny && !callerSignal.aborted && protocolFamily === "openai-compatible") {
+      const retryMaxTokens = computeReasoningRetryMaxTokens({
+        initialMaxTokens: maxTokens,
+        contextWindowTokens: budgetMeta?.contextWindowTokens,
+        estimatedInputTokens: budgetMeta?.estimatedInputTokens,
+      });
+      if (retryMaxTokens !== null) {
+        console.info(
+          `[llm:${provider}] ${model} exhausted ${maxTokens} output tokens on reasoning; retrying once with max_tokens=${retryMaxTokens}`,
+        );
+        effectiveMaxTokens = retryMaxTokens;
+        sawActivity = false;
+        clearTimeout(idleTimer);
+        idleTimer = resetIdleTimer();
+        await Promise.race([runSingleStream(retryMaxTokens), abortPromise]);
+      }
+    }
 
     if (sawActivity && !receivedAny && !callerSignal.aborted) {
       throw new CategorizedStreamError(
@@ -521,7 +555,7 @@ async function executeTimedStream(opts: {
         model,
         dispatchedAt,
         ...outcome,
-        ...budgetMeta,
+        ...resolveRecordedBudgetMeta(),
       },
       settings,
     );
@@ -549,7 +583,7 @@ async function executeTimedStream(opts: {
       };
       markProviderRequestEnd(
         provider,
-        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...resolveRecordedBudgetMeta() },
         settings,
       );
       throw err;
@@ -573,7 +607,7 @@ async function executeTimedStream(opts: {
       };
       markProviderRequestEnd(
         provider,
-        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...resolveRecordedBudgetMeta() },
         settings,
       );
       throw new Error(err.message);
@@ -595,7 +629,7 @@ async function executeTimedStream(opts: {
       };
       markProviderRequestEnd(
         provider,
-        { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+        { id, kind, provider, model, dispatchedAt, ...outcome, ...resolveRecordedBudgetMeta() },
         settings,
       );
       throw err;
@@ -630,7 +664,7 @@ async function executeTimedStream(opts: {
 
     markProviderRequestEnd(
       provider,
-      { id, kind, provider, model, dispatchedAt, ...outcome, ...budgetMeta },
+      { id, kind, provider, model, dispatchedAt, ...outcome, ...resolveRecordedBudgetMeta() },
       settings,
     );
 
@@ -666,6 +700,12 @@ export async function streamAnswer(
   const model = getProviderSelectedModel(settings.llm, provider);
   const careerProfile = readCareerProfileSafely();
   const cachedModelInfo = testCoordinator.getCachedModelInfo(provider, model);
+  const effectiveMaxOutputCap = resolveLiveOutputTokenBudget(
+    provider,
+    model,
+    cachedModelInfo,
+    MAX_TOKENS,
+  );
   let streamedAnyDelta = false;
 
   try {
@@ -674,7 +714,7 @@ export async function streamAnswer(
       req,
       careerProfile,
       cachedModelInfo,
-      maxOutputTokensCap: MAX_TOKENS,
+      maxOutputTokensCap: effectiveMaxOutputCap,
       callerSignal,
       isSessionValid,
       hasStreamedOutput: () => streamedAnyDelta,

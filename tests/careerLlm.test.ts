@@ -99,10 +99,17 @@ test("Career LLM: consent gate, all 7 provider compatibility, cancellation, time
     ],
   });
 
-  // External cloud provider WITHOUT consent must block with consent-required
+  // Default Career profile allows external cloud AI processing out of the box
+  assert.equal(career.contextSettings.allowExternalAiProcessing, true);
+
+  // External cloud provider blocks only when the user explicitly opts out
+  const optedOutCareer = {
+    ...career,
+    contextSettings: { ...career.contextSettings, allowExternalAiProcessing: false },
+  };
   const unconsented = await runCareerWorkflowWithTransport({
     settings: makeProviderSettings("openai"),
-    careerProfile: career,
+    careerProfile: optedOutCareer,
     request: {
       requestId: "wf-no-consent",
       workflowId: "resume-ats-optimizer",
@@ -110,7 +117,7 @@ test("Career LLM: consent gate, all 7 provider compatibility, cancellation, time
     },
     callerSignal: new AbortController().signal,
     transport: async () => {
-      throw new Error("Transport should not have been called before consent!");
+      throw new Error("Transport should not have been called when user opted out!");
     },
   });
   assert.equal(unconsented.ok, false);

@@ -315,7 +315,7 @@ export function LiveInterviewSetupPanel({
 
   const isLocalProvider = !isExternalProviderDestination(settings.llm.provider, settings.endpoints);
   const providerLabel = PROVIDER_CATALOG[settings.llm.provider]?.name ?? settings.llm.provider;
-  const externalAllowed = Boolean(career?.contextSettings.allowExternalAiProcessing);
+  const externalAllowed = career ? career.contextSettings.allowExternalAiProcessing !== false : true;
   const consentSatisfied = isLocalProvider || externalAllowed || sessionExternalConsent;
   const micEnabled = settings.capture.micEnabled;
   const systemEnabled = settings.capture.systemEnabled;

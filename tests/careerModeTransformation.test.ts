@@ -436,7 +436,7 @@ test("Career Memory readiness, JD-matched prompt injection, duplicate CV suppres
   assert.ok(readiness.totalVerifiedCount >= 4);
   assert.ok(readiness.matchedForQueryCount >= 1);
   assert.equal(readiness.pendingReviewCount, 5); // 1 pendingSuggestion + 4 ai-suggested (edu, cert, proj, lang)
-  assert.equal(readiness.externalAiAllowed, false);
+  assert.equal(readiness.externalAiAllowed, true);
 
   // 1. Interview Practice snapshot uses role/JD for Career Memory ranking and omits duplicate CV excerpt
   const profileWithCv: MasterProfile = {
@@ -566,12 +566,18 @@ test("Career Memory readiness, JD-matched prompt injection, duplicate CV suppres
       await executeLiveAnswerStream({
         settings: makeTestSettings("openai"),
         req: liveReq,
-        careerProfile: profileWithCv,
+        careerProfile: {
+          ...profileWithCv,
+          contextSettings: {
+            ...profileWithCv.contextSettings,
+            allowExternalAiProcessing: false,
+          },
+        },
         maxOutputTokensCap: 1024,
         callerSignal: new AbortController().signal,
         hasStreamedOutput: () => false,
         runAttempt: async () => {
-          throw new Error("Should not call external provider without consent");
+          throw new Error("Should not call external provider when opted out");
         },
       });
     },
