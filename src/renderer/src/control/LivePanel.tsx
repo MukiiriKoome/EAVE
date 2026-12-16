@@ -20,8 +20,9 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { looksLikeQuestion } from "../lib/questions";
 import { formatProviderLabel } from "../lib/readiness";
-import { ttsController } from "../lib/ttsController";
-import { useVoiceDictation } from "../lib/useVoiceDictation";
+import { DEFAULT_TTS_SETTINGS } from "@shared/tts";
+import { ttsController, useTtsPlayback } from "../lib/ttsController";
+import { isActiveRecordingPhase, useVoiceDictation } from "../lib/useVoiceDictation";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
 import { SpeakControls } from "../components/SpeakControls";
@@ -46,10 +47,14 @@ import {
   ICON_STROKE,
   Loader2,
   Mic,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Square,
   Trash2,
+  Volume2,
   X,
   Zap,
 } from "../components/icons";
@@ -418,6 +423,7 @@ export function LivePanel({
 }: Props): JSX.Element {
   const settings = useStore((s) => s.settings);
   const conversationThreads = useStore((s) => s.conversationThreads);
+  const conversationMessages = useStore((s) => s.conversationMessages);
   const activeThreadId = useStore((s) => s.activeThreadId);
   const temporaryChat = useStore((s) => s.temporaryChat);
   const clearSessionContext = useStore((s) => s.clearSessionContext);
@@ -782,6 +788,7 @@ export function LivePanel({
       window.removeEventListener("eave:command-palette", onCommandPalette as EventListener);
   }, []);
 
+  const ttsPlayback = useTtsPlayback();
   const isInterviewMode = Boolean(activeInterviewSession);
   const isLiveInterviewMode = workspace === "live-interview" && !isInterviewMode;
   const lockedLiveContext =
@@ -790,8 +797,59 @@ export function LivePanel({
       : null;
   const liveSetupRequired = isLiveInterviewMode && !lockedLiveContext;
 
+  const sessionScopeKey = isInterviewMode
+    ? `interview:${activeInterviewSession?.id ?? "none"}:${activeInterviewSession?.currentQuestionId ?? "none"}`
+    : `conversation:${activeThreadId ?? sessionId ?? "new"}`;
+
+  const pendingVoiceReplyRef = useRef<{ scopeKey: string } | null>(null);
+  const pendingVoiceInterviewReplyRef = useRef<{
+    sessionId: string;
+    prevEvalCount: number;
+  } | null>(null);
+  const lastInterviewEvalCountRef = useRef<{ sessionId: string; count: number }>({
+    sessionId: "",
+    count: 0,
+  });
+
+  const submitConversationPrompt = useCallback(
+    (rawText: string, source: "manual" | "voice"): void => {
+      const q = rawText.trim();
+      if (!q || answering) return;
+      pendingVoiceReplyRef.current = source === "voice" ? { scopeKey: sessionScopeKey } : null;
+      setManualInput("");
+      setManualInputSource("manual");
+      setNarrowPane("answer");
+      onAskManual(q);
+    },
+    [answering, sessionScopeKey, onAskManual],
+  );
+
+  const submitInterviewPrompt = useCallback(
+    (rawText: string, source: "manual" | "voice"): void => {
+      const q = rawText.trim();
+      if (!q || !activeInterviewSession || interviewBusy || activeInterviewSession.status !== "active") {
+        return;
+      }
+      pendingVoiceInterviewReplyRef.current =
+        source === "voice"
+          ? {
+              sessionId: activeInterviewSession.id,
+              prevEvalCount: activeInterviewSession.evaluations.length,
+            }
+          : null;
+      setManualInput("");
+      setManualInputSource("manual");
+      void submitCandidateInterviewResponse({
+        answerText: q,
+        inputSource: source,
+      });
+    },
+    [activeInterviewSession, interviewBusy],
+  );
+
   const dictation = useVoiceDictation({
     settings,
+    sessionScopeKey,
     onTranscribed: (spokenText) => {
       setManualInput((prev) => {
         const trimmed = prev.trimEnd();
@@ -806,14 +864,23 @@ export function LivePanel({
         }
       });
     },
+    onAutoSubmit: (spokenText) => {
+      if (isInterviewMode) {
+        submitInterviewPrompt(spokenText, "voice");
+      } else {
+        submitConversationPrompt(spokenText, "voice");
+      }
+    },
   });
 
   useEffect(() => {
     dictation.cancel();
     dictation.clearError();
+    pendingVoiceReplyRef.current = null;
+    pendingVoiceInterviewReplyRef.current = null;
     ttsController.stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspace, isInterviewMode]);
+  }, [workspace, isInterviewMode, activeThreadId]);
 
   useEffect(() => {
     return () => {
@@ -826,20 +893,10 @@ export function LivePanel({
     if (!q) return;
     const sourceForSubmit = manualInputSource;
     if (activeInterviewSession) {
-      if (interviewBusy || activeInterviewSession.status !== "active") return;
-      setManualInput("");
-      setManualInputSource("manual");
-      void submitCandidateInterviewResponse({
-        answerText: q,
-        inputSource: sourceForSubmit,
-      });
+      submitInterviewPrompt(q, sourceForSubmit);
       return;
     }
-    if (answering) return;
-    setManualInput("");
-    setManualInputSource("manual");
-    setNarrowPane("answer");
-    onAskManual(q);
+    submitConversationPrompt(q, sourceForSubmit);
   };
 
   const interviewAnswerBlocked =
@@ -859,7 +916,15 @@ export function LivePanel({
     !answering && activeAnswerDrafts.length > 0
       ? (activeAnswerDrafts[displayedDraftIndex]?.text ?? answer)
       : answer;
-  const activeAnswerId = `live:current:${sessionId ?? "none"}:${activeQuestion || focusQuestion || "none"}:${displayedDraftIndex}`;
+  const lastAssistantMsg =
+    conversationMessages.length > 0 &&
+    conversationMessages[conversationMessages.length - 1]?.role === "assistant"
+      ? conversationMessages[conversationMessages.length - 1]
+      : null;
+  const activeAnswerId =
+    workspace === "conversation" && lastAssistantMsg
+      ? `chat:${lastAssistantMsg.id}`
+      : `live:current:${sessionId ?? "none"}:${activeQuestion || focusQuestion || "none"}:${displayedDraftIndex}`;
   const prevAutoReadCompletedRef = useRef<{ answering: boolean; text: string }>({
     answering: false,
     text: "",
@@ -871,30 +936,107 @@ export function LivePanel({
     }
   }, [answering, displayedAnswerText, activeAnswerId]);
 
+  // Automatic Conversation read-aloud after streaming completes cleanly.
   useEffect(() => {
     const wasAnswering = prevAutoReadCompletedRef.current.answering;
     prevAutoReadCompletedRef.current = { answering, text: displayedAnswerText };
-    if (
-      wasAnswering &&
-      !answering &&
-      displayedAnswerText.trim() &&
-      workspace === "conversation" &&
-      !isInterviewMode &&
-      !listening &&
-      settings?.tts?.enabled !== false &&
-      settings?.tts?.autoRead === true
-    ) {
-      void ttsController.play(activeAnswerId, displayedAnswerText, settings).catch(() => undefined);
+    if (!wasAnswering || answering) return;
+
+    const pendingVoice = pendingVoiceReplyRef.current;
+    pendingVoiceReplyRef.current = null;
+    if (answerCancelled || error || !displayedAnswerText.trim()) return;
+    if (workspace !== "conversation" || isInterviewMode || listening) return;
+
+    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings?.tts ?? {}) };
+    if (!ttsCfg.enabled) return;
+
+    const voiceMatched = Boolean(pendingVoice && pendingVoice.scopeKey === sessionScopeKey);
+    const shouldSpeak = ttsCfg.autoRead === true || (voiceMatched && ttsCfg.autoReadVoiceReplies !== false);
+    if (shouldSpeak) {
+      void ttsController
+        .play(activeAnswerId, displayedAnswerText, settings, { sessionKey: sessionScopeKey })
+        .catch(() => undefined);
     }
   }, [
     answering,
+    answerCancelled,
+    error,
     displayedAnswerText,
     workspace,
     isInterviewMode,
     listening,
     settings,
     activeAnswerId,
+    sessionScopeKey,
   ]);
+
+  // Automatic Interview Prep evaluation read-aloud when voice answers complete evaluation cleanly.
+  useEffect(() => {
+    if (!activeInterviewSession) {
+      lastInterviewEvalCountRef.current = { sessionId: "", count: 0 };
+      pendingVoiceInterviewReplyRef.current = null;
+      return;
+    }
+
+    const curCount = activeInterviewSession.evaluations.length;
+    const prevRec = lastInterviewEvalCountRef.current;
+    if (prevRec.sessionId !== activeInterviewSession.id) {
+      lastInterviewEvalCountRef.current = { sessionId: activeInterviewSession.id, count: curCount };
+      return;
+    }
+
+    if (curCount <= prevRec.count || interviewBusy) return;
+    lastInterviewEvalCountRef.current = { sessionId: activeInterviewSession.id, count: curCount };
+
+    const pending = pendingVoiceInterviewReplyRef.current;
+    pendingVoiceInterviewReplyRef.current = null;
+
+    if (
+      interviewError ||
+      activeInterviewSession.status === "paused" ||
+      activeInterviewSession.status === "interrupted" ||
+      listening
+    ) {
+      return;
+    }
+
+    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings?.tts ?? {}) };
+    if (!ttsCfg.enabled) return;
+
+    const voiceMatched = Boolean(
+      pending && pending.sessionId === activeInterviewSession.id && curCount > pending.prevEvalCount,
+    );
+    const shouldSpeak =
+      ttsCfg.autoRead === true || (voiceMatched && ttsCfg.autoReadVoiceReplies !== false);
+    if (!shouldSpeak) return;
+
+    const latestEval = activeInterviewSession.evaluations[curCount - 1];
+    if (!latestEval) return;
+    const nextQ =
+      activeInterviewSession.status === "active"
+        ? activeInterviewSession.questions.find(
+            (q) => q.id === activeInterviewSession.currentQuestionId,
+          )
+        : undefined;
+
+    const spokenParts = [
+      `Score ${latestEval.score} out of 10.`,
+      latestEval.earnedMarks,
+      latestEval.deductionReason ? `To improve: ${latestEval.deductionReason}` : "",
+      latestEval.feedback,
+      nextQ ? `Next question: ${nextQ.promptText}` : "",
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(" ");
+
+    if (!spokenParts) return;
+    void ttsController
+      .play(`interview:feedback:${latestEval.id}`, spokenParts, settings, {
+        sessionKey: `interview:${activeInterviewSession.id}`,
+      })
+      .catch(() => undefined);
+  }, [activeInterviewSession, interviewBusy, interviewError, listening, settings]);
 
   const handleLockLiveSnapshot = useCallback(
     (
@@ -1111,12 +1253,117 @@ export function LivePanel({
   const hasSessionFocus =
     sessionContext.focus.trim().length > 0 ||
     Boolean(sessionContext.sourceCvName?.trim() || sessionContext.sourceCvVersionId?.trim());
-  const composerBorderClass =
-    dictation.phase === "recording"
-      ? "border-state-error-border ring-1 ring-state-error-soft"
-      : dictation.phase === "transcribing" || dictation.phase === "requesting"
-        ? "border-accent-border"
-        : "border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft";
+  const composerBorderClass = isActiveRecordingPhase(dictation.phase)
+    ? "border-state-error-border ring-1 ring-state-error-soft"
+    : dictation.phase === "transcribing" ||
+        dictation.phase === "submitting" ||
+        dictation.phase === "requesting"
+      ? "border-accent-border"
+      : "border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft";
+
+  const renderPlaybackStrip = (): JSX.Element | null => {
+    if (workspace !== "conversation" && !isInterviewMode) return null;
+    if (ttsPlayback.isPreview) return null;
+    if (
+      ttsPlayback.status !== "playing" &&
+      ttsPlayback.status !== "paused" &&
+      ttsPlayback.status !== "loading"
+    ) {
+      return null;
+    }
+
+    const isPaused = ttsPlayback.status === "paused";
+    const isLoading = ttsPlayback.status === "loading";
+    return (
+      <div
+        data-testid="tts-playback-strip"
+        role="region"
+        aria-label="Speech playback status"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-bg-surface px-3 py-1.5 shadow-xs"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Volume2
+            size={14}
+            className={isPaused ? "text-ink-muted shrink-0" : "text-accent-text shrink-0"}
+            aria-hidden="true"
+          />
+          <span className="truncate font-caption1 font-medium text-ink-primary">
+            {isLoading
+              ? "Preparing natural voice…"
+              : isPaused
+                ? "Reading paused"
+                : "Reading response aloud"}
+          </span>
+          {ttsPlayback.totalChunks > 1 && (
+            <span className="font-caption2 tabular-nums text-ink-muted shrink-0">
+              {ttsPlayback.chunkIndex + 1}/{ttsPlayback.totalChunks}
+            </span>
+          )}
+          {ttsPlayback.fallbackNotice && (
+            <span
+              className="rounded-full bg-state-warning-soft px-2 py-0.5 font-caption2 text-state-warning"
+              title={ttsPlayback.fallbackNotice}
+            >
+              Fallback voice
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isPaused ? (
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => void ttsController.resume()}
+              aria-label="Resume reading"
+            >
+              <Play size={11} aria-hidden="true" />
+              <span>Resume</span>
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => void ttsController.pause()}
+              aria-label="Pause reading"
+            >
+              <Pause size={11} aria-hidden="true" />
+              <span>Pause</span>
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => void ttsController.replay()}
+            aria-label="Replay reading"
+          >
+            <RotateCcw size={11} aria-hidden="true" />
+            <span>Replay</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => ttsController.stop()}
+            aria-label="Stop reading"
+          >
+            <Square size={10} className="fill-current" aria-hidden="true" />
+            <span>Stop</span>
+          </Button>
+          {dictation.phase === "idle" && !listening && (
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => void dictation.startRecording()}
+              aria-label="Interrupt and speak"
+            >
+              <Mic size={11} aria-hidden="true" />
+              <span>Speak</span>
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const renderDictationError = (): JSX.Element | null => {
     if ((workspace !== "conversation" && !isInterviewMode) || !dictation.error) return null;
@@ -1152,43 +1399,98 @@ export function LivePanel({
     }
     const secs = Math.floor(dictation.elapsedMs / 1000);
     const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    const autoSubmitOnPause = settings?.tts?.autoSubmitOnPause !== false;
 
-    if (dictation.phase === "recording") {
+    if (isActiveRecordingPhase(dictation.phase)) {
+      const phaseLabel =
+        dictation.phase === "waiting_pause"
+          ? autoSubmitOnPause
+            ? "Pause detected — sending…"
+            : "Paused"
+          : dictation.phase === "speaking"
+            ? "Listening…"
+            : autoSubmitOnPause
+              ? "Listening — speak naturally"
+              : "Listening";
+
       return (
         <div
           data-testid="dictation-status-bar"
           role="status"
           aria-live="polite"
-          className="flex min-w-0 flex-1 items-center justify-between gap-2"
+          className="flex min-w-0 flex-1 flex-col gap-1"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-4 items-center gap-[2.5px]" aria-hidden="true">
-              {[0.5, 1.0, 0.78, 0.45].map((mult, i) => (
-                <span
-                  key={i}
-                  className="w-[2px] rounded-full bg-state-error opacity-85 transition-[height] duration-100 ease-out"
-                  style={{ height: `${Math.round(4 + Math.min(1, dictation.level * mult) * 10)}px` }}
-                />
-              ))}
-            </span>
-            <span className="font-caption1 tabular-nums text-ink-secondary">{clock}</span>
-            {!inlineCompact && (
-              <span className="truncate font-caption1 text-ink-muted">Listening</span>
-            )}
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-4 items-center gap-[2.5px]" aria-hidden="true">
+                {[0.45, 0.9, 1.0, 0.72, 0.4].map((mult, i) => (
+                  <span
+                    key={i}
+                    className={`w-[2px] rounded-full transition-[height] duration-100 ease-out ${
+                      dictation.phase === "speaking"
+                        ? "bg-state-error opacity-95"
+                        : "bg-accent opacity-75"
+                    }`}
+                    style={{ height: `${Math.round(4 + Math.min(1, dictation.level * mult) * 11)}px` }}
+                  />
+                ))}
+              </span>
+              <span className="font-caption1 tabular-nums text-ink-secondary">{clock}</span>
+              {!inlineCompact && (
+                <span className="truncate font-caption1 text-ink-secondary">{phaseLabel}</span>
+              )}
+              {!inlineCompact && dictation.partialTranscript && (
+                <span className="hidden truncate font-caption2 italic text-ink-muted sm:inline">
+                  “{dictation.partialTranscript}”
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="dictation-send-now-button"
+                onClick={() => void dictation.stopAndSubmitNow()}
+                aria-label="Send voice message now"
+                title="Send voice message immediately"
+                className={`inline-flex h-6 items-center gap-1 rounded-full border border-accent-border bg-accent-tint px-2 font-caption2 font-medium text-accent-text transition-colors hover:bg-accent hover:text-accent-fg ${FOCUS_RING}`}
+              >
+                <ArrowUp size={11} strokeWidth={2.2} />
+                <span>Send now</span>
+              </button>
+              <button
+                type="button"
+                data-testid="dictation-cancel-button"
+                onClick={dictation.cancel}
+                aria-label="Cancel recording"
+                title="Cancel recording (Esc)"
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
+              >
+                <X size={13} strokeWidth={1.8} />
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            data-testid="dictation-cancel-button"
-            onClick={dictation.cancel}
-            aria-label="Cancel recording"
-            title="Cancel recording (Esc)"
-            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-bg-hover hover:text-ink-primary ${FOCUS_RING}`}
-          >
-            <X size={13} strokeWidth={1.8} />
-          </button>
+          {autoSubmitOnPause && dictation.phase === "waiting_pause" && dictation.pauseProgress > 0 && (
+            <div
+              data-testid="dictation-pause-progress"
+              className="h-[2px] w-full overflow-hidden rounded-full bg-bg-subtle"
+              aria-hidden="true"
+            >
+              <div
+                className="h-full bg-accent transition-[width] duration-75"
+                style={{ width: `${Math.round(dictation.pauseProgress * 100)}%` }}
+              />
+            </div>
+          )}
         </div>
       );
     }
+
+    const busyLabel =
+      dictation.phase === "submitting"
+        ? "Sending…"
+        : dictation.phase === "transcribing"
+          ? "Transcribing…"
+          : "Starting mic…";
 
     return (
       <div
@@ -1197,9 +1499,10 @@ export function LivePanel({
         aria-live="polite"
         className="flex min-w-0 flex-1 items-center justify-between gap-2"
       >
-        <span className="truncate font-caption1 text-accent-text">
-          {dictation.phase === "transcribing" ? "Transcribing…" : "Starting mic…"}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <Spinner size={12} />
+          <span className="truncate font-caption1 text-accent-text">{busyLabel}</span>
+        </div>
         <button
           type="button"
           data-testid="dictation-cancel-button"
@@ -1216,9 +1519,11 @@ export function LivePanel({
 
   const renderMicButton = (testId: string): JSX.Element | null => {
     if (workspace !== "conversation" && !isInterviewMode) return null;
-    const isRecording = dictation.phase === "recording";
+    const isRecording = isActiveRecordingPhase(dictation.phase);
     const isBusyVoice =
-      dictation.phase === "requesting" || dictation.phase === "transcribing";
+      dictation.phase === "requesting" ||
+      dictation.phase === "transcribing" ||
+      dictation.phase === "submitting";
     const micDisabled =
       listening ||
       isBusyVoice ||
@@ -1228,10 +1533,10 @@ export function LivePanel({
     const title = listening
       ? "Stop Live listening first to dictate here"
       : isRecording
-        ? "Stop recording & transcribe"
+        ? "Finish speaking & process"
         : isBusyVoice
-          ? "Transcribing…"
-          : "Speak to type (microphone)";
+          ? "Processing speech…"
+          : "Speak naturally (microphone)";
 
     const stateClass = isBusyVoice
       ? "border-accent-border bg-accent-tint text-accent-text"
@@ -1255,7 +1560,7 @@ export function LivePanel({
           isRecording
             ? "Stop voice recording"
             : isBusyVoice
-              ? "Transcribing voice input"
+              ? "Processing voice input"
               : "Record voice input"
         }
         aria-pressed={isRecording}
@@ -1367,6 +1672,8 @@ export function LivePanel({
             dictationErrorNode={renderDictationError()}
             inlineDictationStatusNode={renderInlineDictationStatus(false)}
             micButtonNode={renderMicButton("conversation-mic-button")}
+            playbackBannerNode={renderPlaybackStrip()}
+            activeSessionKey={sessionScopeKey}
             composerBorderClass={composerBorderClass}
             onSubmitPrompt={submitManual}
             onStopGenerating={onStopGenerating}
@@ -1795,6 +2102,7 @@ export function LivePanel({
           {/* Permanent manual question / interview answer input */}
           <div className="shrink-0 px-4 pb-4 pt-2.5 space-y-1.5">
             {renderDictationError()}
+            {renderPlaybackStrip()}
             {isInterviewMode && activeInterviewSession?.status === "active" && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -2438,6 +2746,7 @@ export function LivePanel({
           {/* Mobile/compact persistent manual composer when viewing Answer tab < 860px */}
           <div className="shrink-0 space-y-1.5 border-t border-line-subtle px-4 py-2.5 min-[860px]:hidden">
             {renderDictationError()}
+            {renderPlaybackStrip()}
             <div
               className={`flex gap-2 rounded-lg border bg-bg-surface pl-3 pr-2 transition-[border-color,box-shadow,background-color] duration-200 ${composerBorderClass} ${
                 isInterviewMode ? "items-end py-2" : "items-center py-1"

@@ -15,6 +15,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, "src/main/index.ts"),
           localWhisperWorker: resolve(__dirname, "src/main/stt/localWhisperWorker.ts"),
+          localKokoroWorker: resolve(__dirname, "src/main/tts/localKokoroWorker.ts"),
         },
       },
     },

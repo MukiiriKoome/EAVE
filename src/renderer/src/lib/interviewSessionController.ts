@@ -2,6 +2,7 @@ import type { InterviewConfig, InterviewSession } from "@shared/interview";
 import type { CareerProfileUnion } from "@shared/career";
 import { useStore } from "../store";
 import { feedback } from "./feedbackService";
+import { ttsController } from "./ttsController";
 
 let activeRequestId = "";
 
@@ -178,6 +179,7 @@ export async function retryFailedInterviewResponse(opts?: {
 }
 
 export async function pauseActiveInterview(): Promise<void> {
+  ttsController.stop();
   const st = useStore.getState();
   const session = st.activeInterviewSession;
   if (!session || session.status !== "active") return;
@@ -238,6 +240,7 @@ export async function resumeActiveInterview(sessionId?: string): Promise<boolean
 }
 
 export async function endActiveInterview(): Promise<void> {
+  ttsController.stop();
   const st = useStore.getState();
   const session = st.activeInterviewSession;
   if (!session || st.interviewBusy) return;
@@ -290,6 +293,7 @@ export function cancelInFlightInterviewRequest(): void {
 }
 
 export function exitInterviewMode(): void {
+  ttsController.stop();
   useStore.getState().setActiveInterviewSession(null);
   useStore.getState().setInterviewError(null);
   useStore.getState().setInterviewConsentRequired(false);

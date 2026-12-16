@@ -1396,16 +1396,18 @@ export function evaluateCloudTtsExternalConsent(
   req?: { userConfirmedExternalSend?: boolean },
 ): ExternalConsentEvaluation {
   const provider = settings.tts?.provider ?? "system";
-  if (provider === "system") {
+  if (provider === "system" || provider === "kokoro") {
     return { action: "allow" };
   }
   if (!career || career.contextSettings.allowExternalAiProcessing || req?.userConfirmedExternalSend) {
     return { action: "allow" };
   }
+  const label =
+    provider === "gemini" ? "Google Gemini" : provider === "groq" ? "Groq" : "OpenAI";
   return {
     action: "block",
     reason: "external-consent-disabled",
     message:
-      "External AI processing is off. Enable External AI processing in Career Memory / Settings or switch Speech playback to Local System Speech.",
+      `External AI processing is off. Enable External AI processing in Career Memory / Settings to use ${label} Cloud Speech, or switch to Kokoro Neural / System Speech (local offline).`,
   };
 }

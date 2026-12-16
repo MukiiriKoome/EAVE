@@ -25,7 +25,7 @@ import { Button, FOCUS_RING, IconButton, Kbd, Notice, Tooltip } from "../compone
 import type { AnswerOptions } from "../lib/pipeline";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
-import type { DictationPhase } from "../lib/useVoiceDictation";
+import { isActiveRecordingPhase, type DictationPhase } from "../lib/useVoiceDictation";
 import { useStore } from "../store";
 
 const STARTER_PROMPTS = [
@@ -53,6 +53,8 @@ interface Props {
   dictationErrorNode: ReactNode;
   inlineDictationStatusNode: ReactNode;
   micButtonNode: ReactNode;
+  playbackBannerNode?: ReactNode;
+  activeSessionKey?: string;
   composerBorderClass: string;
   onSubmitPrompt: () => void;
   onStopGenerating: () => void;
@@ -86,6 +88,8 @@ export function ConversationChatView({
   dictationErrorNode,
   inlineDictationStatusNode,
   micButtonNode,
+  playbackBannerNode,
+  activeSessionKey,
   composerBorderClass,
   onSubmitPrompt,
   onStopGenerating,
@@ -411,6 +415,7 @@ export function ConversationChatView({
                     <SpeakControls
                       id={`chat:${msg.id}`}
                       text={displayText}
+                      sessionKey={activeSessionKey}
                       compact
                       onOpenTtsSettings={() => onOpenSettings("tts")}
                     />
@@ -825,6 +830,7 @@ export function ConversationChatView({
       <div className="shrink-0 px-4 pb-4 pt-2 sm:px-6">
         <div className="mx-auto max-w-[760px] space-y-1.5">
           {dictationErrorNode}
+          {playbackBannerNode}
           <div
             className={`flex flex-col gap-1.5 rounded-2xl border px-3.5 py-2.5 shadow-surface transition-[border-color,box-shadow,background-color] duration-200 ${
               temporaryChat && dictationPhase === "idle"
@@ -852,7 +858,11 @@ export function ConversationChatView({
                     onSubmitPrompt();
                   }
                 }}
-                disabled={answering || dictationPhase === "transcribing"}
+                disabled={
+                  answering ||
+                  dictationPhase === "transcribing" ||
+                  dictationPhase === "submitting"
+                }
                 placeholder={
                   temporaryChat
                     ? "Ask in temporary chat (not saved)…"
@@ -890,7 +900,7 @@ export function ConversationChatView({
                   >
                     <Square size={13} strokeWidth={1.8} className="fill-current" />
                   </IconButton>
-                ) : (
+                ) : !isActiveRecordingPhase(dictationPhase) ? (
                   <IconButton
                     size="xs"
                     variant="primary"
@@ -903,7 +913,7 @@ export function ConversationChatView({
                   >
                     <ArrowUp size={15} strokeWidth={1.9} />
                   </IconButton>
-                )}
+                ) : null}
               </div>
             </div>
           </div>

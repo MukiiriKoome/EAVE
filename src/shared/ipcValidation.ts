@@ -66,7 +66,9 @@ import {
   type WhisperTranscribeRequest,
 } from "./whisperModels";
 import type {
+  CloudTtsProviderId,
   TtsCloudSynthesizeRequest,
+  TtsLocalNeuralSynthesizeRequest,
   TtsSpeakChunkRequest,
 } from "./tts";
 
@@ -449,7 +451,13 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       const next: Record<string, unknown> = {};
       const enabled = asBoolean(out.tts.enabled);
       if (enabled !== undefined) next.enabled = enabled;
-      if (out.tts.provider === "system" || out.tts.provider === "openai") {
+      if (
+        out.tts.provider === "system" ||
+        out.tts.provider === "kokoro" ||
+        out.tts.provider === "openai" ||
+        out.tts.provider === "gemini" ||
+        out.tts.provider === "groq"
+      ) {
         next.provider = out.tts.provider;
       }
       const voice = asBoundedString(out.tts.voice, 128);
@@ -458,8 +466,18 @@ export function sanitizeSettingsPatch(input: unknown): SettingsPatch {
       if (model !== undefined) next.model = model.trim();
       const rate = clampFinite(out.tts.rate, 0.5, 2.0);
       if (rate !== undefined) next.rate = Math.round(rate * 100) / 100;
+      const pitch = clampFinite(out.tts.pitch, 0.75, 1.25);
+      if (pitch !== undefined) next.pitch = Math.round(pitch * 100) / 100;
+      const volume = clampFinite(out.tts.volume, 0.1, 1.0);
+      if (volume !== undefined) next.volume = Math.round(volume * 100) / 100;
       const autoRead = asBoolean(out.tts.autoRead);
       if (autoRead !== undefined) next.autoRead = autoRead;
+      const autoReadVoiceReplies = asBoolean(out.tts.autoReadVoiceReplies);
+      if (autoReadVoiceReplies !== undefined) next.autoReadVoiceReplies = autoReadVoiceReplies;
+      const autoSubmitOnPause = asBoolean(out.tts.autoSubmitOnPause);
+      if (autoSubmitOnPause !== undefined) next.autoSubmitOnPause = autoSubmitOnPause;
+      const pauseSilenceMs = clampFinite(out.tts.pauseSilenceMs, 800, 4000);
+      if (pauseSilenceMs !== undefined) next.pauseSilenceMs = Math.round(pauseSilenceMs);
       out.tts = next;
     }
   }
@@ -2136,6 +2154,14 @@ export function validateTtsSpeakChunkRequest(input: unknown): TtsSpeakChunkReque
     typeof input.rate === "number" && Number.isFinite(input.rate)
       ? Math.max(0.5, Math.min(2.0, input.rate))
       : 1.0;
+  const pitch =
+    typeof input.pitch === "number" && Number.isFinite(input.pitch)
+      ? Math.max(0.75, Math.min(1.25, input.pitch))
+      : 1.0;
+  const volume =
+    typeof input.volume === "number" && Number.isFinite(input.volume)
+      ? Math.max(0.1, Math.min(1.0, input.volume))
+      : 1.0;
   const voice =
     input.voice === undefined
       ? undefined
@@ -2144,8 +2170,25 @@ export function validateTtsSpeakChunkRequest(input: unknown): TtsSpeakChunkReque
     requestId,
     text,
     rate,
+    pitch,
+    volume,
     ...(voice ? { voice } : {}),
   };
+}
+
+export function validateTtsKokoroSynthesizeRequest(
+  input: unknown,
+): TtsLocalNeuralSynthesizeRequest | null {
+  if (!isPlainObject(input)) return null;
+  const requestId = asBoundedString(input.requestId, 128)?.trim();
+  const text = asBoundedString(input.text, MAX_TTS_CHUNK_CHARS)?.trim();
+  const voice = asBoundedString(input.voice, 64)?.trim() || "af_heart";
+  if (!requestId || !text) return null;
+  const rate =
+    typeof input.rate === "number" && Number.isFinite(input.rate)
+      ? Math.max(0.5, Math.min(2.0, input.rate))
+      : 1.0;
+  return { requestId, text, voice, rate };
 }
 
 export function validateTtsCloudSynthesizeRequest(
@@ -2154,8 +2197,20 @@ export function validateTtsCloudSynthesizeRequest(
   if (!isPlainObject(input)) return null;
   const requestId = asBoundedString(input.requestId, 128)?.trim();
   const text = asBoundedString(input.text, MAX_TTS_CHUNK_CHARS)?.trim();
-  const model = asBoundedString(input.model, 128)?.trim() || "tts-1";
-  const voice = asBoundedString(input.voice, 64)?.trim() || "alloy";
+  const provider: CloudTtsProviderId =
+    input.provider === "gemini" || input.provider === "groq" || input.provider === "openai"
+      ? input.provider
+      : "openai";
+  const defaultModel =
+    provider === "gemini"
+      ? "gemini-2.5-flash-preview-tts"
+      : provider === "groq"
+        ? "canopylabs/orpheus-v1-english"
+        : "gpt-4o-mini-tts";
+  const defaultVoice =
+    provider === "gemini" ? "Kore" : provider === "groq" ? "autumn" : "coral";
+  const model = asBoundedString(input.model, 128)?.trim() || defaultModel;
+  const voice = asBoundedString(input.voice, 64)?.trim() || defaultVoice;
   if (!requestId || !text) return null;
   const rate =
     typeof input.rate === "number" && Number.isFinite(input.rate)
@@ -2163,6 +2218,7 @@ export function validateTtsCloudSynthesizeRequest(
       : 1.0;
   return {
     requestId,
+    provider,
     text,
     model,
     voice,

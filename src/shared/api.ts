@@ -49,8 +49,12 @@ import type {
   WhisperTranscribeResult,
 } from "./whisperModels";
 import type {
+  KokoroInstallProgress,
+  KokoroOperationResult,
+  KokoroStatus,
   TtsCloudSynthesizeRequest,
   TtsCloudSynthesizeResult,
+  TtsLocalNeuralSynthesizeRequest,
   TtsSpeakChunkRequest,
   TtsSpeakChunkResult,
   TtsStatus,
@@ -162,6 +166,14 @@ export interface KeetApi {
     stopSystem: () => void;
     synthesizeCloud: (req: TtsCloudSynthesizeRequest) => Promise<TtsCloudSynthesizeResult>;
     cancelCloud: (requestId?: string) => void;
+    kokoroGetStatus: () => Promise<KokoroStatus>;
+    kokoroInstall: () => Promise<KokoroOperationResult>;
+    kokoroCancelInstall: () => void;
+    kokoroVerify: () => Promise<KokoroOperationResult>;
+    kokoroDeleteModel: () => Promise<KokoroOperationResult>;
+    synthesizeKokoro: (req: TtsLocalNeuralSynthesizeRequest) => Promise<TtsCloudSynthesizeResult>;
+    cancelKokoro: (requestId?: string) => void;
+    onKokoroProgress: (cb: (progress: KokoroInstallProgress) => void) => () => void;
   };
   llm: {
     start: (req: LlmRequest) => void;

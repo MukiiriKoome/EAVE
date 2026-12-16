@@ -1,22 +1,38 @@
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_TTS_SETTINGS,
+  getDefaultModelForProvider,
+  getVoicesForProvider,
+  isCloudTtsProvider,
   prepareTextForSpeech,
+  resolveVoiceWithFallback,
   splitSpeechChunks,
+  type CloudTtsProviderId,
   type TtsPlaybackSnapshot,
   type TtsProviderId,
+  type TtsSettings,
 } from "../../../shared/tts";
 import type { RendererSettings } from "../../../shared/types";
 
-interface TtsBackendBridge {
-  speakChunk: (req: { requestId: string; text: string; rate: number; voice?: string }) => Promise<{
+export interface TtsBackendBridge {
+  speakChunk: (req: {
+    requestId: string;
+    text: string;
+    rate: number;
+    pitch?: number;
+    volume?: number;
+    voice?: string;
+  }) => Promise<{
     ok: boolean;
     cancelled?: boolean;
+    usedFallback?: boolean;
+    fallbackVoiceId?: string;
     error?: string;
   }>;
   stopSystem: () => void;
   synthesizeCloud: (req: {
     requestId: string;
+    provider?: CloudTtsProviderId;
     text: string;
     model: string;
     voice: string;
@@ -27,10 +43,28 @@ interface TtsBackendBridge {
     audio?: Uint8Array;
     mimeType?: string;
     cancelled?: boolean;
+    usedFallback?: boolean;
+    fallbackVoiceId?: string;
     error?: string;
     errorCode?: string;
   }>;
   cancelCloud: (requestId?: string) => void;
+  synthesizeKokoro?: (req: {
+    requestId: string;
+    text: string;
+    voice: string;
+    rate: number;
+  }) => Promise<{
+    ok: boolean;
+    audio?: Uint8Array;
+    mimeType?: string;
+    cancelled?: boolean;
+    usedFallback?: boolean;
+    fallbackVoiceId?: string;
+    error?: string;
+    errorCode?: string;
+  }>;
+  cancelKokoro?: (requestId?: string) => void;
   getStatus: () => Promise<{
     systemBackendAvailable: boolean;
   }>;
@@ -47,12 +81,26 @@ const INITIAL_SNAPSHOT: TtsPlaybackSnapshot = {
   chunkIndex: 0,
   totalChunks: 0,
   error: null,
+  fallbackNotice: null,
+  isPreview: false,
 };
+
+interface SynthesizedChunkResult {
+  ok: boolean;
+  audio?: Uint8Array;
+  mimeType?: string;
+  cancelled?: boolean;
+  usedFallback?: boolean;
+  fallbackVoiceId?: string;
+  error?: string;
+  errorCode?: string;
+}
 
 /**
  * Single authoritative renderer Text-to-Speech controller.
- * Guarantees at most one answer speaks at a time, chunks arbitrarily long answers
- * naturally without truncation, and supports Play, Pause, Resume, Stop, and Replay.
+ * Guarantees at most one answer speaks at a time, supports local Kokoro Neural,
+ * OpenAI/Gemini/Groq Cloud Neural, and local OS speech, prefetches upcoming chunks
+ * for gapless playback, respects session boundaries, and supports Play/Pause/Resume/Stop/Replay.
  */
 export class TtsController {
   private snapshot: TtsPlaybackSnapshot = { ...INITIAL_SNAPSHOT };
@@ -62,8 +110,10 @@ export class TtsController {
   private activeRawText = "";
   private activeSettings: RendererSettings | null = null;
   private activeProvider: TtsProviderId = "system";
+  private activeSessionKey: string | null = null;
   private chunks: string[] = [];
-  private activeCloudRequestId: string | null = null;
+  private activeCloudRequestIds = new Set<string>();
+  private activeKokoroRequestIds = new Set<string>();
   private activeAudio: HTMLAudioElement | null = null;
   private activeBlobUrl: string | null = null;
   private activeChunkWaitResolve: ((ok: boolean) => void) | null = null;
@@ -133,10 +183,15 @@ export class TtsController {
   private cancelHardwarePlayback(): void {
     const bridge = this.getBridge();
     bridge?.stopSystem();
-    if (this.activeCloudRequestId) {
-      bridge?.cancelCloud(this.activeCloudRequestId);
-      this.activeCloudRequestId = null;
+    for (const reqId of this.activeCloudRequestIds) {
+      bridge?.cancelCloud(reqId);
     }
+    this.activeCloudRequestIds.clear();
+    for (const reqId of this.activeKokoroRequestIds) {
+      bridge?.cancelKokoro?.(reqId);
+    }
+    this.activeKokoroRequestIds.clear();
+
     if (typeof window !== "undefined" && "speechSynthesis" in window && window.speechSynthesis) {
       try {
         window.speechSynthesis.cancel();
@@ -152,6 +207,7 @@ export class TtsController {
     this.paused = false;
     this.chunks = [];
     this.activeRawText = "";
+    this.activeSessionKey = null;
     this.cancelHardwarePlayback();
     this.setSnapshot({
       activeId: null,
@@ -160,6 +216,8 @@ export class TtsController {
       totalChunks: 0,
       error: null,
       errorAction: undefined,
+      fallbackNotice: null,
+      isPreview: false,
     });
   }
 
@@ -170,13 +228,24 @@ export class TtsController {
     }
   }
 
+  /** Stops playback only if currently bound to the specified session/workspace scope key. */
+  stopForSession(sessionKey: string): void {
+    if (this.activeSessionKey && this.activeSessionKey === sessionKey) {
+      this.stop();
+    }
+  }
+
   async play(
     id: string,
     rawMarkdown: string,
     settings: RendererSettings | null,
-    opts?: { userConfirmedExternalSend?: boolean },
+    opts?: {
+      userConfirmedExternalSend?: boolean;
+      sessionKey?: string;
+      isPreview?: boolean;
+    },
   ): Promise<void> {
-    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings?.tts ?? {}) };
+    const ttsCfg: TtsSettings = { ...DEFAULT_TTS_SETTINGS, ...(settings?.tts ?? {}) };
     const clean = prepareTextForSpeech(rawMarkdown);
     if (!clean) {
       this.setSnapshot({
@@ -186,12 +255,19 @@ export class TtsController {
         totalChunks: 0,
         error: "Nothing readable to speak in this response.",
         errorAction: undefined,
+        fallbackNotice: null,
+        isPreview: Boolean(opts?.isPreview),
       });
       return;
     }
 
-    const provider: TtsProviderId = ttsCfg.provider === "openai" ? "openai" : "system";
-    const chunkMax = provider === "openai" ? 1800 : 220;
+    const provider: TtsProviderId = ttsCfg.provider;
+    const chunkMax =
+      provider === "kokoro"
+        ? 180
+        : isCloudTtsProvider(provider)
+          ? 1000
+          : 260;
     const chunks = splitSpeechChunks(clean, chunkMax);
     if (chunks.length === 0) {
       this.setSnapshot({
@@ -210,38 +286,120 @@ export class TtsController {
     this.activeRawText = rawMarkdown;
     this.activeSettings = settings;
     this.activeProvider = provider;
+    this.activeSessionKey = opts?.sessionKey ?? null;
     this.chunks = chunks;
+
+    // Pre-check voice fallback for providers with static catalogs.
+    let initialFallbackNotice: string | null = null;
+    if (provider !== "system") {
+      const resolution = resolveVoiceWithFallback(
+        provider,
+        ttsCfg.voice || "",
+        getVoicesForProvider(provider),
+      );
+      if (resolution.usedFallback && resolution.fallbackReason) {
+        initialFallbackNotice = resolution.fallbackReason;
+      }
+    }
+
+    const asyncBufferProvider = provider === "kokoro" || isCloudTtsProvider(provider);
 
     this.setSnapshot({
       activeId: id,
-      status: provider === "openai" ? "loading" : "playing",
+      status: asyncBufferProvider ? "loading" : "playing",
       chunkIndex: 0,
       totalChunks: chunks.length,
       error: null,
       errorAction: undefined,
+      fallbackNotice: initialFallbackNotice,
+      isPreview: Boolean(opts?.isPreview),
     });
 
     await this.runFromChunk(mySeq, id, 0, opts?.userConfirmedExternalSend);
   }
 
+  /**
+   * Plays a brief preview sample using an arbitrary provider & voice without overwriting saved settings.
+   * Calling again for the same preview stops it cleanly (toggle behavior).
+   */
+  async previewVoice(
+    provider: TtsProviderId,
+    voiceId: string,
+    settings: RendererSettings | null,
+    sampleText?: string,
+  ): Promise<void> {
+    const previewId = `preview:${provider}:${voiceId || "default"}`;
+    if (
+      this.snapshot.activeId === previewId &&
+      (this.snapshot.status === "playing" ||
+        this.snapshot.status === "loading" ||
+        this.snapshot.status === "paused")
+    ) {
+      this.stop();
+      return;
+    }
+
+    const baseTts: TtsSettings = { ...DEFAULT_TTS_SETTINGS, ...(settings?.tts ?? {}) };
+    const overriddenSettings: RendererSettings | null = settings
+      ? {
+          ...settings,
+          tts: {
+            ...baseTts,
+            enabled: true,
+            provider,
+            voice: voiceId,
+            model:
+              baseTts.provider === provider && baseTts.model
+                ? baseTts.model
+                : getDefaultModelForProvider(provider),
+          },
+        }
+      : ({
+          tts: {
+            ...baseTts,
+            enabled: true,
+            provider,
+            voice: voiceId,
+            model: getDefaultModelForProvider(provider),
+          },
+        } as RendererSettings);
+
+    const phrase =
+      sampleText ||
+      "Hello! Eave is ready to read your conversation answers and interview feedback aloud naturally.";
+    await this.play(previewId, phrase, overriddenSettings, { isPreview: true });
+  }
+
   async pause(): Promise<void> {
-    if (!this.snapshot.activeId || (this.snapshot.status !== "playing" && this.snapshot.status !== "loading")) {
+    if (
+      !this.snapshot.activeId ||
+      (this.snapshot.status !== "playing" && this.snapshot.status !== "loading")
+    ) {
       return;
     }
     this.paused = true;
     this.playSeq += 1;
 
-    if (this.activeProvider === "openai" && this.activeAudio && !this.activeAudio.paused) {
+    const audioBufferProvider =
+      this.activeProvider === "kokoro" || isCloudTtsProvider(this.activeProvider);
+
+    if (audioBufferProvider && this.activeAudio && !this.activeAudio.paused) {
       try {
         this.activeAudio.pause();
       } catch {
         // Ignore audio pause errors.
       }
+      // Cancel any background prefetch requests while paused.
+      const bridge = this.getBridge();
+      for (const reqId of this.activeCloudRequestIds) bridge?.cancelCloud(reqId);
+      this.activeCloudRequestIds.clear();
+      for (const reqId of this.activeKokoroRequestIds) bridge?.cancelKokoro?.(reqId);
+      this.activeKokoroRequestIds.clear();
       this.setSnapshot({ status: "paused" });
       return;
     }
 
-    // For system speech, cancel active chunk and mark paused at current chunkIndex so resume replays cleanly.
+    // For system speech or while initial buffer loads, cancel active hardware work cleanly at chunkIndex.
     this.cancelHardwarePlayback();
     this.setSnapshot({ status: "paused" });
   }
@@ -254,7 +412,10 @@ export class TtsController {
     this.paused = false;
     const mySeq = ++this.playSeq;
 
-    if (this.activeProvider === "openai" && this.activeAudio) {
+    const audioBufferProvider =
+      this.activeProvider === "kokoro" || isCloudTtsProvider(this.activeProvider);
+
+    if (audioBufferProvider && this.activeAudio) {
       this.setSnapshot({ status: "playing", error: null });
       const audio = this.activeAudio;
       const resumedOk = await new Promise<boolean>((resolve) => {
@@ -300,7 +461,72 @@ export class TtsController {
     const targetText = rawMarkdown ?? this.activeRawText;
     const targetSettings = settings !== undefined ? settings : this.activeSettings;
     if (!targetId || !targetText) return;
-    await this.play(targetId, targetText, targetSettings);
+    await this.play(targetId, targetText, targetSettings, {
+      sessionKey: this.activeSessionKey ?? undefined,
+      isPreview: this.snapshot.isPreview,
+    });
+  }
+
+  private async synthesizeBufferedChunk(
+    mySeq: number,
+    provider: TtsProviderId,
+    chunkText: string,
+    ttsCfg: TtsSettings,
+    userConfirmedExternalSend?: boolean,
+  ): Promise<SynthesizedChunkResult> {
+    const bridge = this.getBridge();
+    if (!bridge) {
+      return {
+        ok: false,
+        error: "Speech synthesis bridge is unavailable.",
+        errorCode: "unknown",
+      };
+    }
+    if (this.playSeq !== mySeq || this.paused) {
+      return { ok: false, cancelled: true };
+    }
+
+    if (provider === "kokoro") {
+      if (!bridge.synthesizeKokoro) {
+        return {
+          ok: false,
+          error: "Kokoro local neural voice bridge is unavailable.",
+          errorCode: "unknown",
+        };
+      }
+      const requestId = `tts-kokoro-${crypto.randomUUID()}`;
+      this.activeKokoroRequestIds.add(requestId);
+      try {
+        const res = await bridge.synthesizeKokoro({
+          requestId,
+          text: chunkText,
+          voice: ttsCfg.voice || "af_heart",
+          rate: ttsCfg.rate || 1.0,
+        });
+        return res;
+      } finally {
+        this.activeKokoroRequestIds.delete(requestId);
+      }
+    }
+
+    const cloudProvider: CloudTtsProviderId =
+      provider === "gemini" || provider === "groq" ? provider : "openai";
+    const requestId = `tts-cloud-${crypto.randomUUID()}`;
+    this.activeCloudRequestIds.add(requestId);
+    try {
+      const res = await bridge.synthesizeCloud({
+        requestId,
+        provider: cloudProvider,
+        text: chunkText,
+        model: ttsCfg.model || getDefaultModelForProvider(cloudProvider),
+        voice: ttsCfg.voice || "",
+        rate: ttsCfg.rate || 1.0,
+        ...(userConfirmedExternalSend !== undefined ? { userConfirmedExternalSend } : {}),
+      });
+      return res;
+    } finally {
+      this.activeCloudRequestIds.delete(requestId);
+    }
   }
 
   private async runFromChunk(
@@ -310,57 +536,91 @@ export class TtsController {
     userConfirmedExternalSend?: boolean,
   ): Promise<void> {
     const bridge = this.getBridge();
-    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(this.activeSettings?.tts ?? {}) };
+    const ttsCfg: TtsSettings = { ...DEFAULT_TTS_SETTINGS, ...(this.activeSettings?.tts ?? {}) };
+    const volume = Math.max(
+      0.1,
+      Math.min(1.0, typeof ttsCfg.volume === "number" && Number.isFinite(ttsCfg.volume) ? ttsCfg.volume : 1.0),
+    );
+    const pitch = Math.max(
+      0.75,
+      Math.min(1.25, typeof ttsCfg.pitch === "number" && Number.isFinite(ttsCfg.pitch) ? ttsCfg.pitch : 1.0),
+    );
+
+    const isBufferedNeural =
+      this.activeProvider === "kokoro" || isCloudTtsProvider(this.activeProvider);
+
+    let prefetchedPromise: Promise<SynthesizedChunkResult> | null = null;
+    let prefetchedIndex = -1;
 
     for (let idx = startIdx; idx < this.chunks.length; idx++) {
       if (this.playSeq !== mySeq || this.paused) return;
       const chunkText = this.chunks[idx];
       this.setSnapshot({
         activeId: id,
-        status: this.activeProvider === "openai" ? "loading" : "playing",
+        status: isBufferedNeural ? "loading" : "playing",
         chunkIndex: idx,
         totalChunks: this.chunks.length,
         error: null,
         errorAction: undefined,
       });
 
-      if (this.activeProvider === "openai") {
-        if (!bridge) {
-          this.setSnapshot({
-            status: "error",
-            error: "Cloud speech playback bridge is unavailable.",
-            errorAction: "open-tts-settings",
-          });
-          return;
-        }
-        const requestId = `tts-cloud-${crypto.randomUUID()}`;
-        this.activeCloudRequestId = requestId;
-        const synth = await bridge.synthesizeCloud({
-          requestId,
-          text: chunkText,
-          model: ttsCfg.model || "tts-1",
-          voice: ttsCfg.voice || "alloy",
-          rate: ttsCfg.rate || 1.0,
-          ...(userConfirmedExternalSend !== undefined ? { userConfirmedExternalSend } : {}),
-        });
-        if (this.activeCloudRequestId === requestId) {
-          this.activeCloudRequestId = null;
-        }
+      if (isBufferedNeural) {
+        const synth =
+          prefetchedPromise && prefetchedIndex === idx
+            ? await prefetchedPromise
+            : await this.synthesizeBufferedChunk(
+                mySeq,
+                this.activeProvider,
+                chunkText,
+                ttsCfg,
+                userConfirmedExternalSend,
+              );
+        prefetchedPromise = null;
+        prefetchedIndex = -1;
+
         if (this.playSeq !== mySeq || this.paused || synth.cancelled) return;
+
+        if (synth.usedFallback && !this.snapshot.fallbackNotice) {
+          this.setSnapshot({
+            fallbackNotice: `Requested voice unavailable; speaking with ${synth.fallbackVoiceId || "default voice"}.`,
+          });
+        }
 
         if (!synth.ok || !synth.audio) {
           this.setSnapshot({
             status: "error",
-            error: synth.error || "OpenAI speech synthesis failed.",
+            error: synth.error || "Speech synthesis failed.",
             errorAction:
               synth.errorCode === "missing-key" || synth.errorCode === "auth"
-                ? "open-ai-settings"
+                ? this.activeProvider === "kokoro"
+                  ? "open-tts-settings"
+                  : "open-ai-settings"
                 : "open-tts-settings",
           });
           return;
         }
 
-        const playedOk = await this.playAudioBytes(mySeq, synth.audio, synth.mimeType || "audio/mpeg");
+        // Start synthesizing next chunk while this chunk plays so multi-chunk responses flow smoothly.
+        if (idx + 1 < this.chunks.length) {
+          prefetchedIndex = idx + 1;
+          prefetchedPromise = this.synthesizeBufferedChunk(
+            mySeq,
+            this.activeProvider,
+            this.chunks[idx + 1],
+            ttsCfg,
+            userConfirmedExternalSend,
+          ).catch((err) => ({
+            ok: false,
+            error: err instanceof Error ? err.message : "Speech synthesis failed.",
+          }));
+        }
+
+        const playedOk = await this.playAudioBytes(
+          mySeq,
+          synth.audio,
+          synth.mimeType || "audio/mpeg",
+          volume,
+        );
         if (this.playSeq !== mySeq || this.paused) return;
         if (!playedOk) {
           this.setSnapshot({
@@ -371,18 +631,29 @@ export class TtsController {
           return;
         }
       } else {
-        // Local system TTS: prefer main-process OS engine (works reliably on Ubuntu speech-dispatcher, macOS say, Windows Speech),
-        // with browser Web Speech API fallback if main reports no OS engine AND browser voices exist.
         if (bridge) {
           const res = await bridge.speakChunk({
             requestId: `tts-sys-${crypto.randomUUID()}`,
             text: chunkText,
             rate: ttsCfg.rate || 1.0,
+            pitch,
+            volume,
             voice: ttsCfg.voice || undefined,
           });
           if (this.playSeq !== mySeq || this.paused || res.cancelled) return;
+          if (res.usedFallback && !this.snapshot.fallbackNotice) {
+            this.setSnapshot({
+              fallbackNotice: `Selected system voice unavailable; using ${res.fallbackVoiceId || "default system voice"}.`,
+            });
+          }
           if (!res.ok) {
-            const webSpoke = await this.tryWebSpeechFallback(mySeq, chunkText, ttsCfg.rate || 1.0);
+            const webSpoke = await this.tryWebSpeechFallback(
+              mySeq,
+              chunkText,
+              ttsCfg.rate || 1.0,
+              pitch,
+              volume,
+            );
             if (this.playSeq !== mySeq || this.paused) return;
             if (!webSpoke) {
               this.setSnapshot({
@@ -396,7 +667,13 @@ export class TtsController {
             }
           }
         } else {
-          const webSpoke = await this.tryWebSpeechFallback(mySeq, chunkText, ttsCfg.rate || 1.0);
+          const webSpoke = await this.tryWebSpeechFallback(
+            mySeq,
+            chunkText,
+            ttsCfg.rate || 1.0,
+            pitch,
+            volume,
+          );
           if (this.playSeq !== mySeq || this.paused) return;
           if (!webSpoke) {
             this.setSnapshot({
@@ -412,6 +689,7 @@ export class TtsController {
 
     if (this.playSeq === mySeq && !this.paused) {
       this.cleanupAudioElement();
+      this.activeSessionKey = null;
       this.setSnapshot({
         activeId: null,
         status: "idle",
@@ -419,11 +697,18 @@ export class TtsController {
         totalChunks: 0,
         error: null,
         errorAction: undefined,
+        fallbackNotice: null,
+        isPreview: false,
       });
     }
   }
 
-  private async playAudioBytes(mySeq: number, bytes: Uint8Array, mimeType: string): Promise<boolean> {
+  private async playAudioBytes(
+    mySeq: number,
+    bytes: Uint8Array,
+    mimeType: string,
+    volume: number,
+  ): Promise<boolean> {
     this.cleanupAudioElement();
     if (typeof Blob === "undefined" || typeof URL === "undefined") {
       return false;
@@ -435,6 +720,7 @@ export class TtsController {
     this.activeBlobUrl = url;
 
     const audio = this.createAudioFn ? this.createAudioFn(url) : new Audio(url);
+    audio.volume = Math.max(0.1, Math.min(1.0, volume));
     this.activeAudio = audio;
     this.setSnapshot({ status: "playing" });
 
@@ -460,7 +746,13 @@ export class TtsController {
     return ok;
   }
 
-  private async tryWebSpeechFallback(mySeq: number, text: string, rate: number): Promise<boolean> {
+  private async tryWebSpeechFallback(
+    mySeq: number,
+    text: string,
+    rate: number,
+    pitch: number,
+    volume: number,
+  ): Promise<boolean> {
     if (
       typeof window === "undefined" ||
       !("speechSynthesis" in window) ||
@@ -479,6 +771,8 @@ export class TtsController {
         synth.cancel();
         const utter = new SpeechSynthesisUtterance(text);
         utter.rate = Math.max(0.5, Math.min(2.0, rate));
+        utter.pitch = Math.max(0.75, Math.min(1.25, pitch));
+        utter.volume = Math.max(0.1, Math.min(1.0, volume));
         utter.onend = () => resolve(this.playSeq === mySeq);
         utter.onerror = () => resolve(false);
         synth.speak(utter);

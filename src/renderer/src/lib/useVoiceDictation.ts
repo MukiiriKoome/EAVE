@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatSttError, sanitizeErrorText } from "../../../shared/feedback";
+import { DEFAULT_TTS_SETTINGS } from "../../../shared/tts";
 import {
   isCloudSttProvider,
   STT_PROVIDER_CATALOG,
@@ -8,9 +9,20 @@ import {
 import { useStore } from "../store";
 import { transcribeUtterance } from "./stt";
 import { ttsController } from "./ttsController";
-import { VoiceDictationController } from "./voiceDictation";
+import {
+  DEFAULT_PAUSE_SILENCE_MS,
+  VoiceDictationController,
+  type DictationVadState,
+} from "./voiceDictation";
 
-export type DictationPhase = "idle" | "requesting" | "recording" | "transcribing";
+export type DictationPhase =
+  | "idle"
+  | "requesting"
+  | "listening"
+  | "speaking"
+  | "waiting_pause"
+  | "transcribing"
+  | "submitting";
 
 export interface DictationErrorState {
   message: string;
@@ -20,31 +32,49 @@ export interface DictationErrorState {
 const NOISE_ONLY_RE =
   /^([[(]?\s*(blank_audio|silence|inaudible|music|applause|noise)\s*[\])]?|\.{2,}|\W+)$/i;
 
-function cleanDictatedText(raw: string): string {
+export function cleanDictatedText(raw: string): string {
   const clean = raw.replace(/\s+/g, " ").trim();
   if (!clean || NOISE_ONLY_RE.test(clean)) return "";
   return clean;
 }
 
+export function isActiveRecordingPhase(phase: DictationPhase): boolean {
+  return phase === "listening" || phase === "speaking" || phase === "waiting_pause";
+}
+
 export function useVoiceDictation(opts: {
   settings: RendererSettings | null;
+  sessionScopeKey?: string;
   onTranscribed: (text: string) => void;
+  onAutoSubmit?: (text: string) => Promise<void> | void;
 }) {
-  const { settings, onTranscribed } = opts;
+  const { settings, sessionScopeKey = "default", onTranscribed, onAutoSubmit } = opts;
   const listening = useStore((s) => s.listening);
 
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const [level, setLevel] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [pauseProgress, setPauseProgress] = useState(0);
+  const [partialTranscript, setPartialTranscript] = useState("");
   const [error, setError] = useState<DictationErrorState | null>(null);
 
   const controllerRef = useRef<VoiceDictationController | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const partialAbortRef = useRef<AbortController | null>(null);
+  const partialInFlightRef = useRef(false);
+  const finalizingRef = useRef(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const scopeKeyRef = useRef(sessionScopeKey);
+  scopeKeyRef.current = sessionScopeKey;
   const onTranscribedRef = useRef(onTranscribed);
   onTranscribedRef.current = onTranscribed;
-  const stopAndTranscribeRef = useRef<() => Promise<void>>(async () => {});
+  const onAutoSubmitRef = useRef(onAutoSubmit);
+  onAutoSubmitRef.current = onAutoSubmit;
+  const finalizeRecordingRef = useRef<(mode: "auto" | "submit-now" | "edit") => Promise<void>>(
+    async () => {},
+  );
+
   const smoothedLevelRef = useRef(0);
   const flushedLevelRef = useRef(0);
   const lastLevelFlushRef = useRef(0);
@@ -57,13 +87,19 @@ export function useVoiceDictation(opts: {
     lastElapsedSecRef.current = -1;
     setLevel(0);
     setElapsedMs(0);
+    setPauseProgress(0);
+    setPartialTranscript("");
   }, []);
 
   const cancel = useCallback((): void => {
+    finalizingRef.current = false;
     controllerRef.current?.cancel();
     controllerRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
+    partialAbortRef.current?.abort();
+    partialAbortRef.current = null;
+    partialInFlightRef.current = false;
     setPhase("idle");
     resetMeterState();
   }, [resetMeterState]);
@@ -81,7 +117,7 @@ export function useVoiceDictation(opts: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [phase, cancel]);
 
-  // Automatically release mic dictation if Live Interview listening starts or component unmounts.
+  // Cancel dictation immediately if Live Interview listening activates.
   useEffect(() => {
     if (listening && phase !== "idle") {
       cancel();
@@ -92,75 +128,110 @@ export function useVoiceDictation(opts: {
     return () => {
       controllerRef.current?.cancel();
       abortRef.current?.abort();
+      partialAbortRef.current?.abort();
     };
   }, []);
 
-  const stopAndTranscribe = useCallback(async (): Promise<void> => {
-    const ctrl = controllerRef.current;
-    if (!ctrl) {
-      setPhase("idle");
-      return;
-    }
-    const samples16k = ctrl.stop();
-    controllerRef.current = null;
-    resetMeterState();
+  const finalizeRecording = useCallback(
+    async (mode: "auto" | "submit-now" | "edit"): Promise<void> => {
+      if (finalizingRef.current) return;
+      const ctrl = controllerRef.current;
+      if (!ctrl) {
+        setPhase("idle");
+        return;
+      }
 
-    if (samples16k.length === 0) {
-      setPhase("idle");
-      setError({
-        message: "No speech detected. Hold a brief pause before stopping or speak closer to your mic.",
-      });
-      return;
-    }
+      finalizingRef.current = true;
+      const capturedScopeKey = scopeKeyRef.current;
 
-    const curSettings = settingsRef.current;
-    if (!curSettings) {
-      setPhase("idle");
-      return;
-    }
+      partialAbortRef.current?.abort();
+      partialAbortRef.current = null;
+      partialInFlightRef.current = false;
 
-    setPhase("transcribing");
-    setError(null);
-    const ac = new AbortController();
-    abortRef.current = ac;
+      const samples16k = ctrl.stop();
+      controllerRef.current = null;
+      resetMeterState();
 
-    try {
-      const raw = await transcribeUtterance(curSettings, "you", samples16k, ac.signal);
-      if (ac.signal.aborted) return;
-      const cleaned = cleanDictatedText(raw);
-      if (!cleaned) {
+      try {
+        if (samples16k.length === 0) {
+          setPhase("idle");
+          setError({
+            message:
+              "No speech detected. Speak clearly near your microphone before pausing or stopping.",
+          });
+          return;
+        }
+
+        const curSettings = settingsRef.current;
+        if (!curSettings) {
+          setPhase("idle");
+          return;
+        }
+
+        setPhase("transcribing");
+        setError(null);
+        const ac = new AbortController();
+        abortRef.current = ac;
+
+        const raw = await transcribeUtterance(curSettings, "you", samples16k, ac.signal);
+        if (ac.signal.aborted || scopeKeyRef.current !== capturedScopeKey) {
+          return;
+        }
+
+        const cleaned = cleanDictatedText(raw);
+        if (!cleaned) {
+          setError({
+            message: "No clear speech was recognized. Try again or type your message below.",
+          });
+          return;
+        }
+
+        const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(curSettings.tts ?? {}) };
+        const shouldAutoSubmit =
+          mode === "submit-now" || (mode === "auto" && ttsCfg.autoSubmitOnPause !== false);
+
+        if (shouldAutoSubmit && onAutoSubmitRef.current) {
+          setPhase("submitting");
+          await onAutoSubmitRef.current(cleaned);
+        } else {
+          onTranscribedRef.current(cleaned);
+        }
+      } catch (err) {
+        if (
+          abortRef.current?.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        const msg = sanitizeErrorText(err) || "Could not transcribe microphone recording.";
+        const needsSpeechSettings =
+          /not installed|missing|corrupt|checksum|runtime|api key|external ai/i.test(msg);
         setError({
-          message: "No clear speech was recognized. Try again or type your message below.",
+          message: msg,
+          actionKind: needsSpeechSettings ? "open-speech-settings" : undefined,
         });
-        return;
-      }
-      onTranscribedRef.current(cleaned);
-    } catch (err) {
-      if (
-        ac.signal.aborted ||
-        (err instanceof DOMException && err.name === "AbortError")
-      ) {
-        return;
-      }
-      const msg = sanitizeErrorText(err) || "Could not transcribe microphone recording.";
-      const needsSpeechSettings =
-        /not installed|missing|corrupt|checksum|runtime|api key|external ai/i.test(msg);
-      setError({
-        message: msg,
-        actionKind: needsSpeechSettings ? "open-speech-settings" : undefined,
-      });
-    } finally {
-      if (abortRef.current === ac) {
+      } finally {
         abortRef.current = null;
+        finalizingRef.current = false;
+        setPhase("idle");
       }
-      setPhase("idle");
-    }
-  }, [resetMeterState]);
+    },
+    [resetMeterState],
+  );
 
-  stopAndTranscribeRef.current = stopAndTranscribe;
+  finalizeRecordingRef.current = finalizeRecording;
+
+  const stopAndTranscribe = useCallback(async (): Promise<void> => {
+    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settingsRef.current?.tts ?? {}) };
+    await finalizeRecording(ttsCfg.autoSubmitOnPause !== false ? "auto" : "edit");
+  }, [finalizeRecording]);
+
+  const stopAndSubmitNow = useCallback(async (): Promise<void> => {
+    await finalizeRecording("submit-now");
+  }, [finalizeRecording]);
 
   const startRecording = useCallback(async (): Promise<void> => {
-    if (phase !== "idle") return;
+    if (phase !== "idle" || finalizingRef.current) return;
     const curSettings = settingsRef.current;
     if (!curSettings) return;
 
@@ -171,6 +242,7 @@ export function useVoiceDictation(opts: {
       return;
     }
 
+    // Interrupt any AI read-aloud immediately so the user can speak naturally.
     ttsController.stop();
     setError(null);
     resetMeterState();
@@ -197,7 +269,7 @@ export function useVoiceDictation(opts: {
           setError({
             message:
               whisperStatus.state === "not-installed"
-                ? "Local Whisper model is not installed yet. Install it in Speech recognition settings (or onboarding) before dictating."
+                ? "Local Whisper model is not installed yet. Install it in Speech recognition settings (or use a fast cloud STT provider) before dictating."
                 : whisperStatus.message || "Local Whisper is not ready yet.",
             actionKind: "open-speech-settings",
           });
@@ -208,8 +280,14 @@ export function useVoiceDictation(opts: {
       }
     }
 
+    const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(curSettings.tts ?? {}) };
+    const capturedScopeKey = scopeKeyRef.current;
+
     const ctrl = new VoiceDictationController({
       micDeviceId: curSettings.capture.micDeviceId || undefined,
+      autoSubmitOnPause: ttsCfg.autoSubmitOnPause !== false,
+      pauseSilenceMs: ttsCfg.pauseSilenceMs || DEFAULT_PAUSE_SILENCE_MS,
+      vadThreshold: curSettings.capture.vadThreshold || 0.015,
       isLiveListeningActiveFn: () => useStore.getState().listening,
       onLevel: (rawLvl) => {
         const boosted = Math.min(1, rawLvl * 6);
@@ -232,8 +310,51 @@ export function useVoiceDictation(opts: {
           setElapsedMs(sec * 1000);
         }
       },
+      onVadStateChange: (vadState: DictationVadState, nextPauseProgress: number) => {
+        if (controllerRef.current !== ctrl) return;
+        setPhase(vadState);
+        setPauseProgress(nextPauseProgress);
+      },
+      onPartialAudioReady: (samples16k) => {
+        // Show non-blocking live preview on fast Cloud STT; skip on CPU Local Whisper to avoid contending with final inference.
+        const latestSettings = settingsRef.current;
+        if (
+          !latestSettings ||
+          !isCloudSttProvider(latestSettings.stt.provider) ||
+          partialInFlightRef.current ||
+          finalizingRef.current ||
+          controllerRef.current !== ctrl
+        ) {
+          return;
+        }
+        partialInFlightRef.current = true;
+        const ac = new AbortController();
+        partialAbortRef.current = ac;
+        void transcribeUtterance(latestSettings, "you", samples16k, ac.signal)
+          .then((raw) => {
+            if (
+              ac.signal.aborted ||
+              controllerRef.current !== ctrl ||
+              scopeKeyRef.current !== capturedScopeKey
+            ) {
+              return;
+            }
+            const clean = cleanDictatedText(raw);
+            if (clean) setPartialTranscript(clean);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            partialInFlightRef.current = false;
+            if (partialAbortRef.current === ac) partialAbortRef.current = null;
+          });
+      },
+      onPauseSubmitRequested: () => {
+        if (controllerRef.current !== ctrl) return;
+        void finalizeRecordingRef.current("auto");
+      },
       onMaxDurationReached: () => {
-        void stopAndTranscribeRef.current();
+        if (controllerRef.current !== ctrl) return;
+        void finalizeRecordingRef.current("auto");
       },
       onDisconnected: (msg) => {
         controllerRef.current = null;
@@ -248,7 +369,7 @@ export function useVoiceDictation(opts: {
     try {
       await ctrl.start();
       if (controllerRef.current === ctrl && ctrl.isRecording()) {
-        setPhase("recording");
+        setPhase("listening");
       } else {
         setPhase("idle");
       }
@@ -268,10 +389,13 @@ export function useVoiceDictation(opts: {
     phase,
     level,
     elapsedMs,
+    pauseProgress,
+    partialTranscript,
     error,
     clearError: () => setError(null),
     startRecording,
     stopAndTranscribe,
+    stopAndSubmitNow,
     cancel,
   };
 }

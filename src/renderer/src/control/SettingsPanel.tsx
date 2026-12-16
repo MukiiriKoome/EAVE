@@ -36,16 +36,12 @@ import {
 } from "@shared/types";
 import { shouldOverlaySpanAllWorkspaces } from "@shared/privacyStatus";
 import {
-  DEFAULT_TTS_SETTINGS,
-  OPENAI_TTS_MODELS,
-  OPENAI_TTS_VOICES,
-  type TtsProviderId,
   type TtsStatus,
 } from "@shared/tts";
 import { useStore } from "../store";
 import { feedback } from "../lib/feedbackService";
 import { createSyntheticTestWav } from "../lib/stt";
-import { ttsController, useTtsPlayback } from "../lib/ttsController";
+import { useTtsPlayback } from "../lib/ttsController";
 import {
   formatProviderLabel,
   isAiReady,
@@ -56,6 +52,7 @@ import type { CareerSection } from "../career/CareerWorkspace";
 import { AiProvidersPanel } from "../components/AiProvidersPanel";
 import { AudioCheck } from "../components/AudioCheck";
 import { SecureKeyField } from "../components/SecureKeyField";
+import { VoiceSettingsPanel } from "../components/VoiceSettingsPanel";
 import { WhisperSetupCard } from "../components/WhisperSetupCard";
 import { HowEaveWorks } from "../components/HowEaveWorks";
 import {
@@ -258,10 +255,22 @@ export function SettingsPanel({
     };
   }, []);
 
+  const refreshTtsStatus = (): void => {
+    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
+  };
+
   useEffect(() => {
     if (section !== "tts") return;
-    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
-  }, [section, settings?.tts?.provider, settings?.apiKeyStatus?.openai?.configured, career?.contextSettings?.allowExternalAiProcessing]);
+    refreshTtsStatus();
+  }, [
+    section,
+    settings?.tts?.provider,
+    settings?.tts?.voice,
+    settings?.apiKeyStatus?.openai?.configured,
+    settings?.apiKeyStatus?.gemini?.configured,
+    settings?.apiKeyStatus?.groq?.configured,
+    career?.contextSettings?.allowExternalAiProcessing,
+  ]);
 
   if (!settings) return <div className="p-6 text-sm text-ink-muted">Loading settings…</div>;
 
@@ -1268,180 +1277,34 @@ export function SettingsPanel({
                       </Field>
                     </div>
                   </SettingGroup>
-                </SectionShell>
-              );
-            })()}
 
-            {section === "tts" && (() => {
-              const ttsCfg = { ...DEFAULT_TTS_SETTINGS, ...(settings.tts ?? {}) };
-              const ttsTestId = "settings:tts-test";
-              const testingVoice =
-                ttsPlayback.activeId === ttsTestId &&
-                (ttsPlayback.status === "playing" || ttsPlayback.status === "loading");
-              const sampleText =
-                "Hello! Eave is ready to read your Conversation answers and Interview Prep examples aloud cleanly.";
-              return (
-                <SectionShell
-                  title="Speech playback"
-                  description="Choose how Eave reads generated AI answers aloud in Conversation, Interview Prep, and Practice sessions."
-                >
-                  <SettingGroup title="Read-aloud controls">
-                    <ToggleRow
-                      label="Enable read-aloud speaker controls"
-                      description="Show Play, Pause, Stop, and Replay buttons beside AI answers."
-                      checked={ttsCfg.enabled}
-                      onChange={(v) => {
-                        if (!v) ttsController.stop();
-                        void savePatch({ tts: { enabled: v } });
-                      }}
-                    />
-                    {ttsCfg.enabled && (
-                      <ToggleRow
-                        label="Automatically read Conversation answers aloud"
-                        description="Off by default. When enabled, Eave begins speaking completed Conversation responses automatically."
-                        checked={ttsCfg.autoRead}
-                        onChange={(v) => void savePatch({ tts: { autoRead: v } })}
-                      />
-                    )}
-                  </SettingGroup>
-
-                  <SettingGroup title="Voice engine">
-                    <div className="space-y-4 py-3.5">
-                      <Field label="Speech synthesis provider">
-                        <Select
-                          value={ttsCfg.provider}
-                          onChange={(e) => {
-                            ttsController.stop();
-                            const nextProvider = e.target.value as TtsProviderId;
-                            void savePatch({
-                              tts: {
-                                provider: nextProvider,
-                                voice: nextProvider === "openai" ? "alloy" : "",
-                              },
-                            });
-                          }}
-                          options={[
-                            ["system", "System speech (Local, offline, built-in OS voice)"],
-                            ["openai", "OpenAI Cloud TTS (Natural voice via API key)"],
-                          ]}
-                        />
-                      </Field>
-
-                      {ttsStatus && (
-                        <Notice
-                          tone={ttsStatus.ready ? "success" : "warning"}
-                          compact
-                          title={
-                            ttsCfg.provider === "system"
-                              ? ttsStatus.systemBackendLabel
-                              : "OpenAI Cloud Speech"
-                          }
-                          message={ttsStatus.detail}
-                        />
-                      )}
-
-                      {settings.llm.provider === "nvidia" && (
-                        <Notice
-                          tone="info"
-                          compact
-                          title="Text-to-speech runs independently of NVIDIA NIM"
-                          message="NVIDIA Magpie TTS requires a self-hosted GPU NIM container or Riva gRPC function. Use built-in local System speech (offline) or OpenAI Cloud TTS here."
-                        />
-                      )}
-
-                      {ttsCfg.provider === "system" ? (
-                        <Field
-                          label="System voice"
-                          hint="Optional OS voice selection. Leave Default for your system's primary voice."
-                        >
-                          <Select
-                            value={ttsCfg.voice}
-                            onChange={(e) => void savePatch({ tts: { voice: e.target.value } })}
-                            options={[
-                              ["", "System default voice"],
-                              ...(ttsStatus?.systemVoices ?? []).map((v): [string, string] => [
-                                v.id,
-                                v.label,
-                              ]),
-                            ]}
-                          />
-                        </Field>
-                      ) : (
-                        <>
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <Field label="OpenAI voice">
-                              <Select
-                                value={ttsCfg.voice || "alloy"}
-                                onChange={(e) => void savePatch({ tts: { voice: e.target.value } })}
-                                options={OPENAI_TTS_VOICES.map((v): [string, string] => [
-                                  v.id,
-                                  v.label,
-                                ])}
-                              />
-                            </Field>
-                            <Field label="Cloud TTS model">
-                              <Select
-                                value={ttsCfg.model || "tts-1"}
-                                onChange={(e) => void savePatch({ tts: { model: e.target.value } })}
-                                options={OPENAI_TTS_MODELS.map((m): [string, string] => [m, m])}
-                              />
-                            </Field>
-                          </div>
-                          <Notice
-                            tone={ttsStatus?.ready ? "info" : "warning"}
-                            compact
-                            title="External audio synthesis disclosure"
-                            message="OpenAI Cloud TTS sends the text of responses you choose to read aloud to OpenAI (api.openai.com) using your saved API key."
-                            action={
-                              !settings.apiKeyStatus.openai?.configured ? (
-                                <Button variant="secondary" size="xs" onClick={() => setSection("ai")}>
-                                  Add OpenAI key
-                                </Button>
-                              ) : undefined
-                            }
-                          />
-                        </>
-                      )}
-
-                      <RangeField
-                        label="Speaking speed"
-                        valueText={`${(ttsCfg.rate || 1.0).toFixed(2)}×`}
-                        min={0.75}
-                        max={1.5}
-                        step={0.05}
-                        value={ttsCfg.rate || 1.0}
-                        onChange={(v) => void savePatch({ tts: { rate: v } })}
-                      />
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="font-caption1 text-ink-secondary">
-                          Verify spoken output on your speakers or headphones.
-                        </span>
-                        <Button
-                          variant={testingVoice ? "secondary" : "primary"}
-                          size="sm"
-                          disabled={!ttsCfg.enabled}
-                          onClick={() => {
-                            if (testingVoice) {
-                              ttsController.stop();
-                            } else {
-                              void ttsController.play(ttsTestId, sampleText, settings);
-                            }
-                          }}
-                        >
-                          <Volume2 size={13} strokeWidth={ICON_STROKE} />
-                          <span>{testingVoice ? "Stop voice test" : "Test voice"}</span>
-                        </Button>
-                      </div>
-
-                      {ttsPlayback.activeId === ttsTestId && ttsPlayback.error && (
-                        <Notice tone="error" compact message={ttsPlayback.error} />
-                      )}
+                  <SettingGroup title="Hands-free dictation &amp; read-aloud">
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <p className="min-w-0 flex-1 font-caption1 text-ink-secondary">
+                        Configure pause-detection timing, neural reading voices, and automatic spoken replies.
+                      </p>
+                      <Button variant="secondary" size="sm" onClick={() => setSection("tts")}>
+                        <Volume2 size={13} strokeWidth={ICON_STROKE} />
+                        <span>Voice &amp; read-aloud settings</span>
+                      </Button>
                     </div>
                   </SettingGroup>
                 </SectionShell>
               );
             })()}
+
+            {section === "tts" && (
+              <VoiceSettingsPanel
+                settings={settings}
+                ttsStatus={ttsStatus}
+                ttsPlayback={ttsPlayback}
+                savingConsent={savingSttConsent}
+                onEnableExternalAi={enableExternalAiForStt}
+                onRefreshStatus={refreshTtsStatus}
+                onSettingsUpdated={setSettings}
+                savePatch={savePatch}
+              />
+            )}
 
             {section === "ai" && (
               <AiProvidersPanel

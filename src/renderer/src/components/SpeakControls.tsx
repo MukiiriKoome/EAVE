@@ -9,6 +9,8 @@ interface Props {
   id: string;
   /** Markdown or plain text content of the answer to read aloud. */
   text: string;
+  /** Optional session/thread scope so switching sessions stops playback cleanly. */
+  sessionKey?: string;
   compact?: boolean;
   label?: string;
   onOpenTtsSettings?: () => void;
@@ -17,6 +19,7 @@ interface Props {
 export function SpeakControls({
   id,
   text,
+  sessionKey,
   compact = false,
   label = "Read aloud",
   onOpenTtsSettings,
@@ -40,7 +43,7 @@ export function SpeakControls({
     "border-line-subtle bg-transparent text-ink-secondary hover:border-line hover:bg-bg-elevated hover:text-ink-primary";
 
   const handlePlay = (): void => {
-    void ttsController.play(id, text, settings).catch((err) => {
+    void ttsController.play(id, text, settings, sessionKey ? { sessionKey } : undefined).catch((err) => {
       feedback.error(
         err instanceof Error ? err.message : "Could not start speech playback.",
         "tts:play-failed",
@@ -120,6 +123,11 @@ export function SpeakControls({
           {playback.totalChunks > 1 && (
             <span className="px-1 font-caption2 tabular-nums text-ink-muted">
               {playback.chunkIndex + 1}/{playback.totalChunks}
+            </span>
+          )}
+          {playback.fallbackNotice && (
+            <span className="px-1 font-caption2 text-state-warning" title={playback.fallbackNotice}>
+              Fallback voice
             </span>
           )}
         </>

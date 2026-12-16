@@ -50,6 +50,7 @@ import {
   validateSttRequest,
   validateLocalWhisperTranscribeRequest,
   validateTtsCloudSynthesizeRequest,
+  validateTtsKokoroSynthesizeRequest,
   validateTtsSpeakChunkRequest,
   validateUnsavedCvDraftPayload,
   validateWhisperModelId,
@@ -141,6 +142,7 @@ import {
 import { createCloudSttCoordinator, transcribeCloud } from "./stt";
 import { localWhisperManager, registerWhisperUserDataDirResolver } from "./stt/localWhisperManager";
 import { mainTtsService } from "./tts";
+import { localKokoroManager, registerKokoroUserDataDirResolver } from "./tts/localKokoroManager";
 import { getPlatformInfo } from "./platform";
 import { dispatchOverlayDragBy } from "./overlayBoundsPersistence";
 import {
@@ -322,6 +324,7 @@ export function registerIpc(): void {
   registerOriginalDocumentsUserDataDirResolver(() => app.getPath("userData"));
   registerConversationUserDataDirResolver(() => app.getPath("userData"));
   registerWhisperUserDataDirResolver(() => app.getPath("userData"));
+  registerKokoroUserDataDirResolver(() => app.getPath("userData"));
   // ---- settings ----
   ipcMain.handle(IPC.settingsGet, (e) => {
     assertTrustedSender(e, ["control", "overlay"]);
@@ -614,6 +617,59 @@ export function registerIpc(): void {
     if (!isTrustedSender(e, ["control"])) return;
     const id = typeof requestId === "string" ? requestId.trim() : undefined;
     mainTtsService.cancelCloud(id || undefined);
+  });
+
+  ipcMain.handle(IPC.ttsKokoroGetStatus, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return localKokoroManager.getStatus();
+  });
+
+  ipcMain.handle(IPC.ttsKokoroInstall, async (e) => {
+    assertTrustedSender(e, ["control"]);
+    const sender = e.sender;
+    return localKokoroManager.install((progress) => {
+      if (!sender.isDestroyed()) {
+        safeSendToWebContents(sender, IPC.ttsKokoroProgress, progress);
+      }
+    });
+  });
+
+  ipcMain.on(IPC.ttsKokoroCancelInstall, (e) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    localKokoroManager.cancelInstall();
+  });
+
+  ipcMain.handle(IPC.ttsKokoroVerify, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return localKokoroManager.verify();
+  });
+
+  ipcMain.handle(IPC.ttsKokoroDeleteModel, (e) => {
+    assertTrustedSender(e, ["control"]);
+    return localKokoroManager.deleteModel();
+  });
+
+  ipcMain.handle(IPC.ttsSynthesizeKokoro, async (e, rawReq: unknown) => {
+    assertTrustedSender(e, ["control"]);
+    const valid = validateTtsKokoroSynthesizeRequest(rawReq);
+    if (!valid) {
+      return { ok: false, errorCode: "unknown", error: "Invalid Kokoro speech synthesis request." };
+    }
+    const sender = e.sender;
+    const controller = new AbortController();
+    const onDestroyed = (): void => controller.abort();
+    sender.once("destroyed", onDestroyed);
+    try {
+      return await localKokoroManager.synthesize(valid, controller.signal);
+    } finally {
+      if (!sender.isDestroyed()) sender.removeListener("destroyed", onDestroyed);
+    }
+  });
+
+  ipcMain.on(IPC.ttsCancelKokoro, (e, requestId?: unknown) => {
+    if (!isTrustedSender(e, ["control"])) return;
+    const id = typeof requestId === "string" ? requestId.trim() : undefined;
+    localKokoroManager.cancelSynthesize(id || undefined);
   });
 
   // ---- LLM connection test, model discovery & diagnostics ----
@@ -1858,6 +1914,7 @@ export function registerIpc(): void {
     assertTrustedSender(e, ["control"]);
     abortAllActiveLlmStreams();
     localWhisperManager.eraseAllModels();
+    localKokoroManager.eraseAllModels();
     mainTtsService.abortAll();
     cancelOverlayBoundsPersistence();
     resetCareerProfile();

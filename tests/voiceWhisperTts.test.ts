@@ -4,29 +4,41 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import { LocalWhisperManager } from "../src/main/stt/localWhisperManager";
 import {
   executeCloudSttRequest,
   resolveCloudSttModel,
   resolveFireworksSttUrl,
 } from "../src/main/stt/coordinator";
-import { MainTtsService } from "../src/main/tts";
+import { MainTtsService, parseSpdSayVoicesOutput } from "../src/main/tts";
+import { LocalKokoroManager } from "../src/main/tts/localKokoroManager";
 import { TtsController } from "../src/renderer/src/lib/ttsController";
-import { VoiceDictationController } from "../src/renderer/src/lib/voiceDictation";
+import {
+  DictationSilenceDetector,
+  VoiceDictationController,
+} from "../src/renderer/src/lib/voiceDictation";
 import {
   DEFAULT_LOCAL_WHISPER_MODEL,
   resolveWhisperModelSpec,
 } from "../src/shared/whisperModels";
 import {
   DEFAULT_TTS_SETTINGS,
+  KOKORO_MODEL_ID,
+  KOKORO_TTS_VOICES,
+  encodeFloat32MonoAsWav,
   prepareTextForSpeech,
+  resolveVoiceWithFallback,
   splitSpeechChunks,
+  wrapPcm16MonoAsWav,
 } from "../src/shared/tts";
 import {
   sanitizeSettingsPatch,
   validateLocalWhisperTranscribeRequest,
   validateSttRequest,
   validateTtsCloudSynthesizeRequest,
+  validateTtsKokoroSynthesizeRequest,
   validateTtsSpeakChunkRequest,
   validateWhisperModelId,
 } from "../src/shared/ipcValidation";
@@ -788,4 +800,445 @@ test("Cloud STT: routes Groq, Deepgram, Fireworks, Gemini, and OpenAI cleanly wi
     ).action,
     "block",
   );
+});
+
+test("System TTS voice parser & CLI args: parses all regional voices past 40 Afrikaans lines, detects espeak-ng robotic hint, and passes pitch/volume", async () => {
+  // Reproduce the exact Ubuntu spd-say -L truncation bug (>50 Afrikaans +variants before English)
+  const fakeSpdLines = [
+    "                     NAME                 LANGUAGE                  VARIANT",
+    "                Afrikaans                       af                     none",
+    ...Array.from(
+      { length: 55 },
+      (_, i) => `          Afrikaans+Var${i}                       af                   Var${i}`,
+    ),
+    "        English (America)                    en-US                     none",
+    "  English (Great Britain)                    en-GB                     none",
+    "       English (Scotland)           en-GB-SCOTLAND                     none",
+    "English (America)+Demonic                    en-US                  Demonic",
+    "          French (France)                    fr-FR                     none",
+  ].join("\n");
+
+  const parsed = parseSpdSayVoicesOutput(fakeSpdLines, "basic");
+  assert.ok(!parsed.some((v) => v.id.includes("+")), "Novelty +variant entries must be filtered");
+  assert.equal(parsed[0]?.language, "en-US");
+  assert.equal(parsed[0]?.languageLabel, "English (US)");
+  assert.equal(parsed[1]?.language, "en-GB");
+  assert.ok(parsed.some((v) => v.id === "English (Scotland)"));
+  assert.ok(parsed.some((v) => v.id === "French (France)"));
+
+  const spawnedCalls: Array<{ bin: string; args: string[] }> = [];
+  const makeMockChild = (): ChildProcess => {
+    const child = new EventEmitter() as unknown as ChildProcess;
+    setTimeout(() => child.emit("close", 0, null), 5);
+    return child;
+  };
+
+  const linuxSvc = new MainTtsService({
+    platform: "linux",
+    findExecutableFn: (name) => (name === "spd-say" ? "/usr/bin/spd-say" : null),
+    execFileSyncFn: ((_bin: string, args: readonly string[]) => {
+      if (args.includes("-O")) return "OUTPUT MODULES\nespeak-ng\n";
+      if (args.includes("-L")) return fakeSpdLines;
+      return "";
+    }) as unknown as typeof import("node:child_process").execFileSync,
+    spawnFn: ((bin: string, args: readonly string[]) => {
+      spawnedCalls.push({ bin, args: [...args] });
+      return makeMockChild();
+    }) as unknown as typeof import("node:child_process").spawn,
+  });
+
+  assert.equal(linuxSvc.detectSystemQualityHint(), "robotic");
+  const status = linuxSvc.getStatus(
+    makeSettings({ tts: { ...DEFAULT_TTS_SETTINGS, provider: "system", voice: "DeletedVoice" } }),
+    null,
+  );
+  assert.equal(status.systemQualityHint, "robotic");
+  assert.match(status.voiceFallbackNotice || "", /DeletedVoice/);
+  assert.equal(status.resolvedVoiceId, "English (America)");
+
+  const spoke = await linuxSvc.speakSystemChunk({
+    requestId: "sys-1",
+    text: "Testing pitch and volume.",
+    rate: 1.2,
+    pitch: 1.15,
+    volume: 0.8,
+    voice: "English (Great Britain)",
+  });
+  assert.equal(spoke.ok, true);
+  const spdCall = spawnedCalls.find((c) => c.args.includes("Testing pitch and volume."));
+  assert.ok(spdCall);
+  assert.equal(spdCall.args[spdCall.args.indexOf("-r") + 1], "20");
+  assert.equal(spdCall.args[spdCall.args.indexOf("-p") + 1], "15");
+  assert.equal(spdCall.args[spdCall.args.indexOf("-i") + 1], "-20");
+  assert.equal(spdCall.args[spdCall.args.indexOf("-y") + 1], "English (Great Britain)");
+});
+
+test("Voice settings persistence, validation, and cloud TTS providers (Gemini PCM->WAV + Groq Orpheus + consent)", async () => {
+  const patch = sanitizeSettingsPatch({
+    tts: {
+      enabled: true,
+      provider: "kokoro",
+      voice: "bm_george",
+      model: KOKORO_MODEL_ID,
+      rate: 1.15,
+      pitch: 1.1,
+      volume: 0.85,
+      autoRead: false,
+      autoReadVoiceReplies: true,
+      autoSubmitOnPause: true,
+      pauseSilenceMs: 2100,
+    },
+  });
+  assert.equal(patch.tts?.provider, "kokoro");
+  assert.equal(patch.tts?.voice, "bm_george");
+  assert.equal(patch.tts?.rate, 1.15);
+  assert.equal(patch.tts?.pitch, 1.1);
+  assert.equal(patch.tts?.volume, 0.85);
+  assert.equal(patch.tts?.autoReadVoiceReplies, true);
+  assert.equal(patch.tts?.autoSubmitOnPause, true);
+  assert.equal(patch.tts?.pauseSilenceMs, 2100);
+
+  // Clamp out-of-range pitch, volume, pauseSilenceMs
+  const clamped = sanitizeSettingsPatch({
+    tts: { pitch: 9, volume: -2, pauseSilenceMs: 99999 },
+  });
+  assert.equal(clamped.tts?.pitch, 1.25);
+  assert.equal(clamped.tts?.volume, 0.1);
+  assert.equal(clamped.tts?.pauseSilenceMs, 4000);
+
+  assert.equal(
+    validateTtsKokoroSynthesizeRequest({ requestId: "k1", text: "Hello", voice: "af_heart", rate: 1.0 })?.voice,
+    "af_heart",
+  );
+  assert.equal(
+    validateTtsCloudSynthesizeRequest({
+      requestId: "g1",
+      provider: "gemini",
+      text: "Hello Gemini",
+      model: "gemini-2.5-flash-preview-tts",
+      voice: "Kore",
+      rate: 1.0,
+    })?.provider,
+    "gemini",
+  );
+
+  // Consent checks: system & kokoro are ALWAYS local; openai/gemini/groq enforce consent
+  const restrictedCareer = createDefaultMasterProfile();
+  restrictedCareer.contextSettings.allowExternalAiProcessing = false;
+  assert.equal(
+    evaluateCloudTtsExternalConsent(makeSettings({ tts: { ...DEFAULT_TTS_SETTINGS, provider: "kokoro" } }), restrictedCareer).action,
+    "allow",
+  );
+  for (const cp of ["openai", "gemini", "groq"] as const) {
+    assert.equal(
+      evaluateCloudTtsExternalConsent(makeSettings({ tts: { ...DEFAULT_TTS_SETTINGS, provider: cp } }), restrictedCareer).action,
+      "block",
+    );
+  }
+
+  // Gemini TTS REST integration + raw 24 kHz PCM -> valid RIFF WAV wrapping + voice fallback
+  const calls: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+  const rawPcm = new Uint8Array(480);
+  rawPcm.fill(0x22);
+  const fakeWav = wrapPcm16MonoAsWav(rawPcm, 24_000);
+  assert.equal(String.fromCharCode(...fakeWav.subarray(0, 4)), "RIFF");
+  assert.equal(String.fromCharCode(...fakeWav.subarray(8, 12)), "WAVE");
+  assert.equal(fakeWav.byteLength, 44 + 480);
+
+  const svc = new MainTtsService({
+    fetchFn: async (input, init) => {
+      const url = String(input);
+      calls.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: String(init?.body ?? ""),
+      });
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "audio/L16;rate=24000",
+                        data: Buffer.from(rawPcm).toString("base64"),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(fakeWav, { status: 200 });
+    },
+  });
+
+  const allowedCareer = createDefaultMasterProfile();
+  allowedCareer.contextSettings.allowExternalAiProcessing = true;
+
+  const geminiRes = await svc.synthesizeCloudChunk(
+    {
+      requestId: "gem-1",
+      provider: "gemini",
+      text: "Hello from Gemini.",
+      model: "gemini-2.5-flash-preview-tts",
+      voice: "NonexistentVoice",
+      rate: 1.0,
+    },
+    makeSettings({
+      apiKeys: { gemini: "AIzaSyTestSecretKey99999999" },
+      tts: { ...DEFAULT_TTS_SETTINGS, provider: "gemini" },
+    }),
+    allowedCareer,
+  );
+  assert.equal(geminiRes.ok, true);
+  assert.equal(geminiRes.mimeType, "audio/wav");
+  assert.equal(geminiRes.usedFallback, true);
+  assert.equal(geminiRes.fallbackVoiceId, "Kore");
+  assert.ok(geminiRes.audio && String.fromCharCode(...geminiRes.audio.subarray(0, 4)) === "RIFF");
+  assert.ok(!calls[0]?.url.includes("AIzaSy"), "Gemini API key must never be placed in URL");
+  assert.equal(calls[0]?.headers["x-goog-api-key"], "AIzaSyTestSecretKey99999999");
+
+  const groqRes = await svc.synthesizeCloudChunk(
+    {
+      requestId: "groq-1",
+      provider: "groq",
+      text: "Hello from Groq Orpheus.",
+      model: "canopylabs/orpheus-v1-english",
+      voice: "troy",
+      rate: 1.0,
+    },
+    makeSettings({
+      apiKeys: { groq: "gsk_test_secret_99999999" },
+      tts: { ...DEFAULT_TTS_SETTINGS, provider: "groq" },
+    }),
+    allowedCareer,
+  );
+  assert.equal(groqRes.ok, true);
+  assert.equal(groqRes.mimeType, "audio/wav");
+  assert.equal(calls[1]?.url, "https://api.groq.com/openai/v1/audio/speech");
+  assert.match(calls[1]?.body || "", /"voice":"troy"/);
+});
+
+test("LocalKokoroManager: opt-in install progress, verify, offline WAV synthesis with fallback, and delete lifecycle", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eave-kokoro-mgr-test-"));
+  try {
+    const progressEvents: string[] = [];
+    const manager = new LocalKokoroManager({
+      getModelsRoot: () => dir,
+      checkRuntimeFn: () => ({ available: true, detail: "Mock ONNX CPU runtime ready." }),
+      runWorkerOpFn: async (op, _signal, onProgress) => {
+        if (op.type === "install") {
+          onProgress?.({ status: "progress", file: "onnx/model_quantized.onnx", progress: 45, loaded: 40_000_000, total: 92_000_000 });
+          const modelDir = join(dir, "onnx-community", "Kokoro-82M-v1.0-ONNX");
+          mkdirSync(join(modelDir, "onnx"), { recursive: true });
+          writeFileSync(join(modelDir, "config.json"), '{"model_type":"istftnet"}');
+          writeFileSync(join(modelDir, "tokenizer.json"), '{"version":"1.0","vocab":{}}');
+          writeFileSync(join(modelDir, "onnx", "model_quantized.onnx"), Buffer.alloc(1024, 7));
+          return { durationMs: 320 };
+        }
+        if (op.type === "smoke-test") {
+          return { durationMs: 180 };
+        }
+        if (op.type === "synthesize") {
+          const samples = new Float32Array(2400);
+          for (let i = 0; i < samples.length; i++) samples[i] = 0.2 * Math.sin(i * 0.1);
+          return { samples, sampleRate: 24_000, durationMs: 210 };
+        }
+        return {};
+      },
+    });
+
+    assert.equal(manager.getStatus().state, "not-installed");
+    const blockedBeforeInstall = await manager.synthesize({
+      requestId: "k-before",
+      text: "Hello",
+      voice: "af_heart",
+      rate: 1.0,
+    });
+    assert.equal(blockedBeforeInstall.ok, false);
+
+    const installed = await manager.install((p) => progressEvents.push(p.state));
+    assert.equal(installed.ok, true);
+    assert.equal(installed.status.state, "ready");
+    assert.ok(progressEvents.includes("downloading"));
+    assert.ok(progressEvents.includes("ready"));
+
+    const synth = await manager.synthesize({
+      requestId: "k-ok",
+      text: "Testing Kokoro voice.",
+      voice: "invalid_voice_id",
+      rate: 1.05,
+    });
+    assert.equal(synth.ok, true);
+    assert.equal(synth.mimeType, "audio/wav");
+    assert.equal(synth.usedFallback, true);
+    assert.equal(synth.fallbackVoiceId, "af_heart");
+    assert.ok(synth.audio && String.fromCharCode(...synth.audio.subarray(0, 4)) === "RIFF");
+
+    const verified = await manager.verify();
+    assert.equal(verified.ok, true);
+
+    const deleted = manager.deleteModel();
+    assert.equal(deleted.ok, true);
+    assert.equal(manager.getStatus().state, "not-installed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TtsController: look-ahead chunk prefetching, per-voice preview, volume, fallback notices, session isolation & Markdown cleaning", async () => {
+  const cleaned = prepareTextForSpeech(
+    "### Summary 🚀\n\nVisit https://example.com/secret?a=1 and check <b>bold &amp; clean</b>.\n```ts\nconst x = 1;\nconst y = 2;\n```\n- First item\n- Second item",
+  );
+  assert.ok(!cleaned.includes("https://"));
+  assert.ok(!cleaned.includes("<b>"));
+  assert.ok(!cleaned.includes("🚀"));
+  assert.ok(cleaned.includes("bold and clean"));
+  assert.ok(cleaned.includes("Code example omitted from speech."));
+
+  const synthRequests: string[] = [];
+  const volumesSeen: number[] = [];
+  const audioTriggers: Array<() => void> = [];
+  const sampleWav = encodeFloat32MonoAsWav(new Float32Array(1200).fill(0.1), 24_000);
+
+  const controller = new TtsController({
+    bridge: {
+      getStatus: async () => ({ systemBackendAvailable: true }),
+      stopSystem: () => {},
+      speakChunk: async () => ({ ok: true }),
+      synthesizeCloud: async () => ({ ok: true, audio: sampleWav, mimeType: "audio/wav" }),
+      cancelCloud: () => {},
+      synthesizeKokoro: async (req) => {
+        synthRequests.push(req.text);
+        return {
+          ok: true,
+          audio: sampleWav,
+          mimeType: "audio/wav",
+          ...(req.voice === "missing_voice" ? { usedFallback: true, fallbackVoiceId: "af_heart" } : {}),
+        };
+      },
+      cancelKokoro: () => {},
+    },
+    createAudio: () => {
+      const fakeAudio = {
+        volume: 1,
+        paused: false,
+        src: "",
+        onended: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        pause() {
+          this.paused = true;
+        },
+        play() {
+          volumesSeen.push(this.volume);
+          this.paused = false;
+          audioTriggers.push(() => this.onended?.());
+          return Promise.resolve();
+        },
+      };
+      return fakeAudio as unknown as HTMLAudioElement;
+    },
+  });
+
+  const kokoroSettings = makeRendererSettings({
+    tts: { ...DEFAULT_TTS_SETTINGS, provider: "kokoro", voice: "af_heart", volume: 0.65 },
+  });
+  const twoChunksText = `${"A".repeat(140)}. ${"B".repeat(140)}.`;
+  const playPromise = controller.play("chat:m1", twoChunksText, kokoroSettings, {
+    sessionKey: "conversation:thread-1",
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(synthRequests.length, 2, "Chunk 2 must be prefetched while chunk 1 is playing");
+  assert.equal(volumesSeen[0], 0.65, "Configured volume must be applied to audio element");
+
+  controller.stopForSession("conversation:thread-1");
+  await playPromise;
+  assert.equal(controller.getSnapshot().status, "idle");
+
+  const previewPromise = controller.previewVoice("kokoro", "bm_george", kokoroSettings);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(controller.getSnapshot().activeId, "preview:kokoro:bm_george");
+  assert.equal(controller.getSnapshot().isPreview, true);
+  await controller.previewVoice("kokoro", "bm_george", kokoroSettings);
+  await previewPromise;
+  assert.equal(controller.getSnapshot().status, "idle");
+  assert.equal(kokoroSettings.tts.voice, "af_heart");
+
+  const fallbackInfo = resolveVoiceWithFallback("kokoro", "missing_voice", KOKORO_TTS_VOICES);
+  assert.equal(fallbackInfo.usedFallback, true);
+  assert.equal(fallbackInfo.voiceId, "af_heart");
+  assert.match(fallbackInfo.fallbackReason || "", /missing_voice/);
+});
+
+test("DictationSilenceDetector: adaptive noise floor, mid-sentence thinking pause reset, auto-submit once, and cancel reset", () => {
+  const detector = new DictationSilenceDetector({
+    baseThreshold: 0.015,
+    pauseSilenceMs: 1800,
+    minSpeechMs: 120,
+    minUtteranceMs: 450,
+  });
+
+  let now = 1000;
+  detector.reset(now);
+
+  for (let i = 0; i < 10; i++) {
+    now += 40;
+    const s = detector.processFrame(0.004, now);
+    assert.equal(s.state, "listening");
+    assert.equal(s.shouldSubmit, false);
+  }
+
+  // Brief 80ms keyboard click ignored
+  now += 40;
+  assert.equal(detector.processFrame(0.08, now).state, "listening");
+  now += 40;
+  assert.equal(detector.processFrame(0.08, now).state, "listening");
+  now += 40;
+  assert.equal(detector.processFrame(0.004, now).state, "listening");
+
+  // User speaks for 640ms -> enters "speaking"
+  for (let i = 0; i < 16; i++) {
+    now += 40;
+    const s = detector.processFrame(0.09, now);
+    assert.equal(s.shouldSubmit, false);
+  }
+  assert.equal(detector.getState(), "speaking");
+
+  // Natural mid-sentence thinking pause (1000ms < 1800ms) -> waits without submitting
+  let lastProgress = 0;
+  for (let i = 0; i < 25; i++) {
+    now += 40;
+    const s = detector.processFrame(0.004, now);
+    assert.equal(s.state, "waiting_pause");
+    assert.equal(s.shouldSubmit, false);
+    lastProgress = s.pauseProgress;
+  }
+  assert.ok(lastProgress > 0.45 && lastProgress < 0.7);
+
+  // User resumes speaking -> silence timer & pauseProgress reset immediately
+  now += 40;
+  const resumed = detector.processFrame(0.085, now);
+  assert.equal(resumed.state, "speaking");
+  assert.equal(resumed.pauseProgress, 0);
+  assert.equal(resumed.shouldSubmit, false);
+
+  // User finishes sentence and pauses for full 1800ms -> submits EXACTLY ONCE
+  let submitCount = 0;
+  for (let i = 0; i < 60; i++) {
+    now += 40;
+    const s = detector.processFrame(0.003, now);
+    if (s.shouldSubmit) submitCount += 1;
+  }
+  assert.equal(submitCount, 1, "Pause auto-submit must fire once and never duplicate");
+
+  detector.reset(now + 100);
+  assert.equal(detector.getState(), "listening");
+  assert.equal(detector.getSpeechMs(), 0);
 });

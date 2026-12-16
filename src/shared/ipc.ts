@@ -37,12 +37,20 @@ export const IPC = {
   whisperCancelTranscribe: "whisper:cancel-transcribe",
   whisperProgress: "whisper:progress",
 
-  // tts (system & optional cloud speech synthesis)
+  // tts (local neural Kokoro, system, & optional cloud speech synthesis)
   ttsGetStatus: "tts:get-status",
   ttsSpeakChunk: "tts:speak-chunk",
   ttsStopSystem: "tts:stop-system",
   ttsSynthesizeCloud: "tts:synthesize-cloud",
   ttsCancelCloud: "tts:cancel-cloud",
+  ttsKokoroGetStatus: "tts:kokoro-get-status",
+  ttsKokoroInstall: "tts:kokoro-install",
+  ttsKokoroCancelInstall: "tts:kokoro-cancel-install",
+  ttsKokoroVerify: "tts:kokoro-verify",
+  ttsKokoroDeleteModel: "tts:kokoro-delete-model",
+  ttsKokoroProgress: "tts:kokoro-progress",
+  ttsSynthesizeKokoro: "tts:synthesize-kokoro",
+  ttsCancelKokoro: "tts:cancel-kokoro",
 
   // overlay / window control
   overlayToggle: "overlay:toggle",

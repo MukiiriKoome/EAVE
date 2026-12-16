@@ -12,7 +12,9 @@ import type {
   WhisperTranscribeRequest,
 } from "@shared/whisperModels";
 import type {
+  KokoroInstallProgress,
   TtsCloudSynthesizeRequest,
+  TtsLocalNeuralSynthesizeRequest,
   TtsSpeakChunkRequest,
 } from "@shared/tts";
 import type {
@@ -71,6 +73,15 @@ const api: KeetApi = {
     synthesizeCloud: (req: TtsCloudSynthesizeRequest) =>
       ipcRenderer.invoke(IPC.ttsSynthesizeCloud, req),
     cancelCloud: (requestId?: string) => ipcRenderer.send(IPC.ttsCancelCloud, requestId),
+    kokoroGetStatus: () => ipcRenderer.invoke(IPC.ttsKokoroGetStatus),
+    kokoroInstall: () => ipcRenderer.invoke(IPC.ttsKokoroInstall),
+    kokoroCancelInstall: () => ipcRenderer.send(IPC.ttsKokoroCancelInstall),
+    kokoroVerify: () => ipcRenderer.invoke(IPC.ttsKokoroVerify),
+    kokoroDeleteModel: () => ipcRenderer.invoke(IPC.ttsKokoroDeleteModel),
+    synthesizeKokoro: (req: TtsLocalNeuralSynthesizeRequest) =>
+      ipcRenderer.invoke(IPC.ttsSynthesizeKokoro, req),
+    cancelKokoro: (requestId?: string) => ipcRenderer.send(IPC.ttsCancelKokoro, requestId),
+    onKokoroProgress: (cb) => subscribe<KokoroInstallProgress>(IPC.ttsKokoroProgress, cb),
   },
   llm: {
     start: (req: LlmRequest) => ipcRenderer.send(IPC.llmStart, req),
