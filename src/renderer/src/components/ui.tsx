@@ -9,6 +9,7 @@ import React, {
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type HTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
@@ -1496,11 +1497,12 @@ export function Card({
   variant = "surface",
   className = "",
   children,
+  ...rest
 }: {
   variant?: "surface" | "subtle" | "tint" | "borderless";
   className?: string;
   children: ReactNode;
-}): JSX.Element {
+} & HTMLAttributes<HTMLDivElement>): JSX.Element {
   const styles =
     variant === "tint"
       ? "bg-accent-tint border border-accent-border"
@@ -1509,7 +1511,7 @@ export function Card({
         : variant === "borderless"
         ? "bg-bg-surface"
         : "bg-bg-surface border border-line-subtle";
-  return <div className={`rounded-lg p-card ${styles} ${className}`}>{children}</div>;
+  return <div {...rest} className={`rounded-lg p-card ${styles} ${className}`}>{children}</div>;
 }
 
 export function Spinner({

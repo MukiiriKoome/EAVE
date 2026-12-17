@@ -8,6 +8,7 @@ import {
   isMasterProfile,
 } from "@shared/career";
 import type { CareerProfileUnion, MasterCVDraft, MasterProfile } from "@shared/career";
+import { deduplicateMasterProfile, normalizeDedupText } from "@shared/careerDedup";
 import { replaceCvDraftContent } from "@shared/careerLifecycle";
 import type { CareerWorkflowId } from "@shared/careerWorkflows";
 import type { RendererSettings } from "@shared/types";
@@ -377,33 +378,62 @@ export function CvAiImport({
         : mergeDecisions.summary.mergedValue || parsedData.summary;
 
       if (newSummary.trim()) {
-        const newSummaryEntry = {
-          id: createCareerId("sum"),
-          text: newSummary,
-          provenance: prov,
-        };
-        // Handle both v1 and v2 summary types
+        const cleanSum = newSummary.trim();
         if (isCareerProfile(updatedCareer)) {
-          updatedCareer.summaries = [newSummaryEntry as any, ...updatedCareer.summaries];
+          if (
+            !updatedCareer.summaries.some(
+              (s) => normalizeDedupText(s.text) === normalizeDedupText(cleanSum),
+            )
+          ) {
+            updatedCareer.summaries = [
+              {
+                id: createCareerId("sum"),
+                label: "AI Import",
+                text: cleanSum,
+                provenance: prov,
+              } as any,
+              ...updatedCareer.summaries,
+            ];
+            hasChanges = true;
+          }
         } else {
-          // MasterProfile has MasterSummary which requires label
-          (updatedCareer as MasterProfile).summaries = [
-            { ...newSummaryEntry, label: "AI Import" } as any,
-            ...updatedCareer.summaries,
-          ];
+          const master = updatedCareer as MasterProfile;
+          const existingMasterText = master.professionalSummary?.text ?? "";
+          if (normalizeDedupText(existingMasterText) !== normalizeDedupText(cleanSum)) {
+            master.summaries = [
+              {
+                id: createCareerId("sum"),
+                label: "AI Import",
+                text: cleanSum,
+                provenance: prov,
+              } as any,
+              ...master.summaries.filter(
+                (s) => normalizeDedupText(s.text) !== normalizeDedupText(cleanSum),
+              ),
+            ];
+            hasChanges = true;
+          }
         }
-        hasChanges = true;
       }
     }
 
-    // Apply skills decision
+    // Apply skills decision (deduplicated against existing records)
     if (mergeDecisions.skills?.choice !== "keep") {
       const newSkills = mergeDecisions.skills.choice === "take"
         ? parsedData.skills
         : (mergeDecisions.skills.mergedValue || parsedData.skills.join(", ")).split(",").map(s => s.trim()).filter(Boolean);
 
-      if (newSkills.length > 0) {
-        const newSkillEntries = newSkills.map(name => ({
+      const existingSkillNames = new Set(
+        updatedCareer.skills.map((s) => normalizeDedupText(s.name)),
+      );
+      const filteredSkills = newSkills.filter((name) => {
+        const k = normalizeDedupText(name);
+        if (!k || existingSkillNames.has(k)) return false;
+        existingSkillNames.add(k);
+        return true;
+      });
+      if (filteredSkills.length > 0) {
+        const newSkillEntries = filteredSkills.map(name => ({
           id: createCareerId("skl"),
           name,
           category: "Confirmed",
@@ -722,8 +752,12 @@ export function CvAiImport({
         }
       }
 
+      const payloadToSave = isMasterProfile(finalCareer)
+        ? deduplicateMasterProfile(finalCareer, now).profile
+        : finalCareer;
+
       const ok = await onSaveCareer(
-        finalCareer,
+        payloadToSave,
         replaceTargetDraft
           ? `Replaced "${replaceTargetDraft.name}" (previous copy kept in history)`
           : `Imported CV data from ${extraction?.fileName || "file"}`,

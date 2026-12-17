@@ -46,9 +46,10 @@ function makeProviderSettings(provider: LlmProviderId): Settings {
   };
 }
 
-test("Career workflows: all 20 ResumeSkills capabilities + AI CV import registered & prompt injection hardened", () => {
-  assert.equal(ALL_CAREER_WORKFLOW_IDS.length, 21);
+test("Career workflows: all 20 ResumeSkills capabilities + AI CV import & Professional Summary registered & prompt injection hardened", () => {
+  assert.equal(ALL_CAREER_WORKFLOW_IDS.length, 22);
   assert.ok(ALL_CAREER_WORKFLOW_IDS.includes("cv-ai-import"));
+  assert.ok(ALL_CAREER_WORKFLOW_IDS.includes("professional-summary"));
   for (const id of ALL_CAREER_WORKFLOW_IDS) {
     assert.ok(CAREER_WORKFLOW_CATALOG[id].safetyRules.length > 0);
     assert.match(CAREER_WORKFLOW_CATALOG[id].sourceSkill, /MIT/i);

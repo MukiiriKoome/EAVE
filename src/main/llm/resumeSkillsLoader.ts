@@ -36,6 +36,7 @@ const WORKFLOW_TO_SKILL_ID: Record<CareerWorkflowId, string> = {
   "creative-portfolio-resume": "creative-portfolio-resume",
   "career-changer-translator": "career-changer-translator",
   "cv-ai-import": "resume-section-builder",
+  "professional-summary": "resume-section-builder",
 };
 
 /**

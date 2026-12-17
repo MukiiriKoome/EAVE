@@ -1,7 +1,8 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { CareerProfileUnion } from "@shared/career";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isCareerProfile, proposeCareerMemorySuggestion, type CareerProfileUnion } from "@shared/career";
+import { inspectCareerContextSelection } from "@shared/careerContext";
+import { isExternalProviderDestination } from "@shared/providers";
 import type { ConversationMessage, LiveContextDeliveryStatus, SessionContext } from "@shared/types";
-import { proposeCareerMemorySuggestion } from "@shared/career";
 import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { EaveMark } from "../components/EaveBrand";
 import { SpeakControls } from "../components/SpeakControls";
@@ -13,6 +14,7 @@ import {
   ChevronUp,
   Copy,
   Edit,
+  Eye,
   EyeOff,
   Loader2,
   PanelLeft,
@@ -21,7 +23,7 @@ import {
   Square,
   Zap,
 } from "../components/icons";
-import { Button, FOCUS_RING, IconButton, Kbd, Notice, Tooltip } from "../components/ui";
+import { Button, FOCUS_RING, IconButton, Kbd, Notice, Popover, Tooltip } from "../components/ui";
 import type { AnswerOptions } from "../lib/pipeline";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
@@ -68,6 +70,7 @@ interface Props {
   onEditAndResend: (userMsgIndex: number, editedText: string) => void;
   onConsentRetry: () => void;
   onOpenSettings: (section?: "ai" | "tts" | "speech") => void;
+  onOpenCareer?: () => void;
   onSwitchToLiveInterview: () => void;
   onStartQuickPractice: () => void;
   sessionContext: SessionContext;
@@ -102,6 +105,7 @@ export function ConversationChatView({
   onEditAndResend,
   onConsentRetry,
   onOpenSettings,
+  onOpenCareer,
   onSwitchToLiveInterview,
   onStartQuickPractice,
   sessionContext,
@@ -126,14 +130,57 @@ export function ConversationChatView({
   const error = useStore((s) => s.error);
   const lastErrorCategory = useStore((s) => s.lastErrorCategory);
   const activeReplacingAssistantMsgId = useStore((s) => s.activeReplacingAssistantMsgId);
+  const settings = useStore((s) => s.settings);
+  const setSessionContext = useStore((s) => s.setSessionContext);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [editingMsgIndex, setEditingMsgIndex] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState("");
   const [expandedLongIds, setExpandedLongIds] = useState<Record<string, boolean>>({});
+  const [contextOpen, setContextOpen] = useState(false);
+  const [careerProfile, setCareerProfile] = useState<CareerProfileUnion | null>(null);
   const proposingRef = useRef(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.keet.career
+      .get()
+      .then((c) => {
+        if (!cancelled) setCareerProfile(c);
+      })
+      .catch(() => undefined);
+    const unsub = window.keet.career.onChanged((c) => {
+      if (!cancelled) setCareerProfile(c);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
+  const usableCvDrafts = useMemo(() => {
+    if (!careerProfile) return [];
+    const list = isCareerProfile(careerProfile)
+      ? careerProfile.resumeVersions
+      : careerProfile.cvDrafts;
+    return list.filter((d) => d.status !== "archived");
+  }, [careerProfile]);
+
+  const contextMode = settings?.context.persona ?? "custom";
+  const contextInspection = useMemo(
+    () =>
+      inspectCareerContextSelection({
+        careerProfile,
+        mode: contextMode,
+        sessionContext,
+      }),
+    [careerProfile, contextMode, sessionContext],
+  );
+  const isExternalProvider = settings
+    ? isExternalProviderDestination(settings.llm.provider, settings.endpoints)
+    : true;
 
   useEffect(() => {
     setEditingTitle(false);
@@ -684,6 +731,143 @@ export function ConversationChatView({
               <span className="hidden sm:inline">New chat</span>
             </Button>
           )}
+          <div className="relative">
+            <Tooltip label="Inspect Career Memory and CV context for this chat">
+              <button
+                type="button"
+                data-testid="conversation-context-button"
+                aria-expanded={contextOpen}
+                onClick={() => setContextOpen((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 font-caption1 transition-colors ${
+                  contextOpen
+                    ? "border-accent-border bg-accent-soft text-accent-text"
+                    : "border-line-subtle bg-bg-subtle text-ink-secondary hover:text-ink-primary"
+                } ${FOCUS_RING}`}
+              >
+                <Eye size={12} aria-hidden="true" />
+                <span>Context</span>
+                {contextInspection.includedItems.length > 0 && (
+                  <span className="font-caption2 text-ink-muted tabular-nums">
+                    {contextInspection.includedItems.length}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+            <Popover
+              open={contextOpen}
+              onClose={() => setContextOpen(false)}
+              align="right"
+              widthClass="w-[340px]"
+              ariaLabel="Conversation context preview"
+            >
+              <div className="p-3.5 space-y-3 font-caption1" data-testid="conversation-context-popover">
+                <div className="flex items-start justify-between gap-2 border-b border-line-subtle pb-2.5">
+                  <div>
+                    <div className="font-body-strong text-ink-primary">Conversation Context</div>
+                    <div className="font-caption2 text-ink-muted mt-0.5">
+                      {temporaryChat
+                        ? "Temporary chat (not saved) · Career Memory stays read-only"
+                        : "Saved chat history · Career Memory is stored separately"}
+                    </div>
+                  </div>
+                  {onOpenCareer && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setContextOpen(false);
+                        onOpenCareer();
+                      }}
+                    >
+                      Manage
+                    </Button>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="conversation-cv-select"
+                    className="block font-caption2 font-medium text-ink-secondary"
+                  >
+                    Active CV for this chat
+                  </label>
+                  <select
+                    id="conversation-cv-select"
+                    value={sessionContext.sourceCvVersionId || ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setSessionContext({ sourceCvVersionId: "", sourceCvName: "" });
+                      } else if (val === "career-memory-only") {
+                        setSessionContext({
+                          sourceCvVersionId: "career-memory-only",
+                          sourceCvName: "Career Memory only",
+                        });
+                      } else {
+                        const chosen = usableCvDrafts.find((d) => d.id === val);
+                        setSessionContext({
+                          sourceCvVersionId: val,
+                          sourceCvName: chosen?.name || "",
+                        });
+                      }
+                    }}
+                    className="h-8 w-full rounded-md border border-line-subtle bg-bg-subtle px-2 font-caption1 text-ink-primary outline-none focus:border-accent-border"
+                  >
+                    <option value="">Auto (Career Memory + relevant CV)</option>
+                    <option value="career-memory-only">Career Memory only (no CV draft)</option>
+                    {usableCvDrafts.map((draft) => (
+                      <option key={draft.id} value={draft.id}>
+                        {draft.kind === "master" ? `Master CV: ${draft.name}` : draft.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between font-caption2 text-ink-muted">
+                    <span>
+                      {isExternalProvider
+                        ? `External AI (${settings?.llm.provider ?? "cloud"})`
+                        : `Local AI (${settings?.llm.provider ?? "local"})`}
+                    </span>
+                    <span className="tabular-nums">
+                      ~{contextInspection.estimatedTokens} / {contextInspection.tokenBudget} tok
+                    </span>
+                  </div>
+                  {contextInspection.disabledReason ? (
+                    <div className="rounded-md bg-bg-subtle px-2.5 py-2 text-ink-muted">
+                      {contextInspection.disabledReason === "disabled-globally"
+                        ? "Career Memory is turned off."
+                        : contextInspection.disabledReason === "disabled-for-mode"
+                          ? `Career Memory is paused for ${contextMode} mode.`
+                          : "No confirmed Career Memory items match yet."}
+                    </div>
+                  ) : isExternalProvider && !careerProfile?.contextSettings.allowExternalAiProcessing ? (
+                    <div className="rounded-md border border-state-warning-border bg-state-warning-soft px-2.5 py-2 text-state-warning">
+                      External AI processing is turned off in Career Memory.
+                    </div>
+                  ) : (
+                    <ul className="max-h-44 overflow-y-auto space-y-1">
+                      {contextInspection.includedItems.map((item) => (
+                        <li
+                          key={item.id}
+                          className="rounded-md bg-bg-subtle px-2.5 py-1.5 space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-ink-primary truncate">{item.label}</span>
+                            <span className="font-caption2 text-ink-muted shrink-0">
+                              ~{item.tokens} tok
+                            </span>
+                          </div>
+                          <div className="font-caption2 text-ink-muted truncate">{item.reason}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </Popover>
+          </div>
           <div
             role="group"
             aria-label="Chat persistence mode"

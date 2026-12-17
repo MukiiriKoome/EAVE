@@ -20,6 +20,78 @@ export const MAX_CAREER_JSON_BYTES = 8 * 1024 * 1024; // 8 MB backup/storage bou
 export type CareerSourceType = "cv-import" | "manual" | "conversation" | "ai-draft";
 export type CareerVerificationState = "user-confirmed" | "user-estimate" | "ai-suggested";
 
+export interface CareerSourceAttribution {
+  sourceType: CareerSourceType | "settings-profile";
+  sourceLabel: string;
+  sourceDocumentId?: string;
+  addedAt: number;
+  updatedAt: number;
+}
+
+export type IdentityFieldKey = "fullName" | "preferredName" | "headline" | "email" | "location";
+
+export interface IdentityFieldProvenance {
+  sourceType: CareerSourceType | "settings-profile";
+  sourceLabel: string;
+  verification: CareerVerificationState;
+  updatedAt: number;
+  lastConfirmedAt?: number;
+  sources?: CareerSourceAttribution[];
+}
+
+export interface IdentityFieldConflict {
+  field: IdentityFieldKey;
+  incomingValue: string;
+  sourceType: CareerSourceType | "settings-profile";
+  sourceLabel: string;
+  detectedAt: number;
+}
+
+export type ProfessionalSummaryState = "ai-draft" | "user-edited" | "confirmed";
+
+export interface ProfessionalSummaryVersion {
+  id: string;
+  text: string;
+  state: ProfessionalSummaryState;
+  savedAt: number;
+  sourceLabel: string;
+  note?: string;
+}
+
+export interface ProfessionalSummaryPendingDraft {
+  text: string;
+  generatedAt: number;
+  sourceLabel: string;
+  sourceFactIds: string[];
+  sourceFactLabels?: string[];
+  sourceFactFingerprint: string;
+  mode: "local" | "ai";
+}
+
+export interface MasterProfessionalSummary {
+  text: string;
+  state: ProfessionalSummaryState;
+  includeInAiContext: boolean;
+  updatedAt: number;
+  lastConfirmedAt?: number;
+  sourceLabel: string;
+  sources: CareerSourceAttribution[];
+  sourceFactIds: string[];
+  sourceFactLabels?: string[];
+  sourceFactFingerprint: string;
+  history: ProfessionalSummaryVersion[];
+  pendingDraft?: ProfessionalSummaryPendingDraft;
+}
+
+export interface CareerDedupMigrationRecord {
+  version: number;
+  ranAt: number;
+  beforeCounts: Record<string, number>;
+  afterCounts: Record<string, number>;
+  removedDuplicates: number;
+  consolidatedSources: number;
+}
+
 export interface CareerProvenance {
   sourceType: CareerSourceType;
   sourceLabel: string;
@@ -28,6 +100,9 @@ export interface CareerProvenance {
   lastConfirmedAt?: number;
   verification: CareerVerificationState;
   includeInAiContext: boolean;
+  dedupKey?: string;
+  sources?: CareerSourceAttribution[];
+  archived?: boolean;
 }
 
 export interface CareerLink {
@@ -38,12 +113,16 @@ export interface CareerLink {
 
 export interface CareerIdentity {
   fullName: string;
+  preferredName?: string;
   headline: string;
+  email?: string;
   location: string;
   targetCountry: string;
   targetRegions: string[];
   workPreferences: string;
   links: CareerLink[];
+  fieldProvenance?: Partial<Record<IdentityFieldKey, IdentityFieldProvenance>>;
+  conflicts?: IdentityFieldConflict[];
 }
 
 export interface CareerTextItem {
@@ -292,6 +371,9 @@ export interface MasterProvenance {
   lastConfirmedAt?: number;
   verification: MasterVerificationState;
   includeInAiContext: boolean;
+  dedupKey?: string;
+  sources?: CareerSourceAttribution[];
+  archived?: boolean;
 }
 
 export interface MasterLink {
@@ -302,12 +384,16 @@ export interface MasterLink {
 
 export interface MasterIdentity {
   fullName: string;
+  preferredName?: string;
   headline: string;
+  email?: string;
   location: string;
   targetCountry: string;
   targetRegions: string[];
   workPreferences: string;
   links: MasterLink[];
+  fieldProvenance?: Partial<Record<IdentityFieldKey, IdentityFieldProvenance>>;
+  conflicts?: IdentityFieldConflict[];
 }
 
 export interface MasterSummary {
@@ -566,6 +652,8 @@ export interface MasterProfile {
   jobAnalyses: MasterJobAnalysis[];
   materials: MasterApplicationMaterial[];
   sourceDocuments: MasterSourceDocument[];
+  professionalSummary?: MasterProfessionalSummary;
+  dedupMigration?: CareerDedupMigrationRecord;
   pendingSuggestions?: CareerMemorySuggestion[];
   legacySettingsMigration?: LegacySettingsMigrationRecord;
   interviewConfigs?: InterviewConfig[];
@@ -698,6 +786,11 @@ export function createProvenance(
         : typeof partial?.includeInAiContext === "boolean"
           ? partial.includeInAiContext
           : true,
+    ...(partial?.dedupKey ? { dedupKey: partial.dedupKey.slice(0, 180) } : {}),
+    ...(Array.isArray(partial?.sources) && partial.sources.length > 0
+      ? { sources: partial.sources.slice(0, 20) }
+      : {}),
+    ...(partial?.archived ? { archived: true } : {}),
   };
 }
 
@@ -734,6 +827,11 @@ export function createMasterProvenance(
         : typeof partial?.includeInAiContext === "boolean"
           ? partial.includeInAiContext
           : true,
+    ...(partial?.dedupKey ? { dedupKey: partial.dedupKey.slice(0, 180) } : {}),
+    ...(Array.isArray(partial?.sources) && partial.sources.length > 0
+      ? { sources: partial.sources.slice(0, 20) }
+      : {}),
+    ...(partial?.archived ? { archived: true } : {}),
   };
 }
 
@@ -1132,6 +1230,8 @@ export const MASTER_ALLOWED_TOP_KEYS = new Set<string>([
   "updatedAt",
   "identity",
   "contextSettings",
+  "professionalSummary",
+  "dedupMigration",
   "pendingSuggestions",
   "legacySettingsMigration",
   "interviewConfigs",
@@ -1174,6 +1274,18 @@ export function validateMasterProfile(profile: unknown): profile is MasterProfil
   if (
     profile.contextSettings.allowedModes !== undefined &&
     !isPlainRecord(profile.contextSettings.allowedModes)
+  ) {
+    return false;
+  }
+  if (
+    profile.professionalSummary !== undefined &&
+    !isPlainRecord(profile.professionalSummary)
+  ) {
+    return false;
+  }
+  if (
+    profile.dedupMigration !== undefined &&
+    !isPlainRecord(profile.dedupMigration)
   ) {
     return false;
   }
@@ -2055,14 +2167,23 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     }))
     .filter((l) => l.url.length > 0);
 
+  const preferredName = str(idRaw.preferredName, 100);
+  const email = str(idRaw.email, 160);
+  const fieldProvenance = normalizeIdentityFieldProvenance(idRaw.fieldProvenance, now);
+  const conflicts = normalizeIdentityConflicts(idRaw.conflicts, now);
+
   const identity: MasterIdentity = {
     fullName: str(idRaw.fullName, 140),
+    ...(preferredName ? { preferredName } : {}),
     headline: str(idRaw.headline, 240),
+    ...(email ? { email } : {}),
     location: str(idRaw.location, 160),
     targetCountry: str(idRaw.targetCountry, 120),
     targetRegions: strList(idRaw.targetRegions, 16, 80),
     workPreferences: str(idRaw.workPreferences, 400),
     links,
+    ...(fieldProvenance ? { fieldProvenance } : {}),
+    ...(conflicts && conflicts.length > 0 ? { conflicts } : {}),
   };
 
   const summaries: MasterSummary[] = (Array.isArray(input.summaries) ? input.summaries : [])
@@ -2393,6 +2514,9 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
       }
     : undefined;
 
+  const professionalSummary = normalizeMasterProfessionalSummary(input.professionalSummary, now);
+  const dedupMigration = normalizeDedupMigrationRecord(input.dedupMigration, now);
+
   const interviewConfigs = normalizeInterviewConfigs(input.interviewConfigs, now);
   const interviewSessions = normalizeInterviewSessions(input.interviewSessions, now);
   const liveInterviewSessions = normalizeLiveInterviewSessions(input.liveInterviewSessions, now);
@@ -2414,6 +2538,8 @@ export function normalizeMasterProfile(input: unknown): MasterProfile {
     jobAnalyses,
     materials,
     sourceDocuments,
+    ...(professionalSummary ? { professionalSummary } : {}),
+    ...(dedupMigration ? { dedupMigration } : {}),
     pendingSuggestions: normalizeSuggestionList(input.pendingSuggestions, now),
     ...(legacySettingsMigration ? { legacySettingsMigration } : {}),
     ...(interviewConfigs.length > 0 ? { interviewConfigs } : {}),
@@ -2561,6 +2687,232 @@ export function normalizeLiveInterviewSessions(
   return out;
 }
 
+function normalizeSourceAttributionList(
+  raw: unknown,
+  fallbackType: CareerSourceType | "settings-profile",
+  fallbackLabel: string,
+  now: number,
+): CareerSourceAttribution[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const deduped = new Map<string, CareerSourceAttribution>();
+  for (const entry of list) {
+    if (!isPlainRecord(entry)) continue;
+    const sType =
+      entry.sourceType === "cv-import" ||
+      entry.sourceType === "conversation" ||
+      entry.sourceType === "ai-draft" ||
+      entry.sourceType === "manual" ||
+      entry.sourceType === "settings-profile"
+        ? entry.sourceType
+        : fallbackType;
+    const sLabel = str(entry.sourceLabel, 140) || fallbackLabel;
+    const sourceDocumentId = str(entry.sourceDocumentId, 80) || undefined;
+    const key = `${sType}::${sLabel.toLowerCase()}::${sourceDocumentId ?? ""}`;
+    const prev = deduped.get(key);
+    const addedAt = num(entry.addedAt, now);
+    const updatedAt = num(entry.updatedAt, addedAt);
+    if (prev) {
+      deduped.set(key, {
+        ...prev,
+        addedAt: Math.min(prev.addedAt, addedAt),
+        updatedAt: Math.max(prev.updatedAt, updatedAt),
+      });
+    } else {
+      deduped.set(key, {
+        sourceType: sType,
+        sourceLabel: sLabel,
+        ...(sourceDocumentId ? { sourceDocumentId } : {}),
+        addedAt,
+        updatedAt,
+      });
+    }
+    if (deduped.size >= 20) break;
+  }
+  return Array.from(deduped.values());
+}
+
+const VALID_IDENTITY_FIELDS = new Set<IdentityFieldKey>([
+  "fullName",
+  "preferredName",
+  "headline",
+  "email",
+  "location",
+]);
+
+function normalizeIdentityFieldProvenance(
+  raw: unknown,
+  now: number,
+): Partial<Record<IdentityFieldKey, IdentityFieldProvenance>> | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const out: Partial<Record<IdentityFieldKey, IdentityFieldProvenance>> = {};
+  for (const field of VALID_IDENTITY_FIELDS) {
+    const entry = raw[field];
+    if (!isPlainRecord(entry)) continue;
+    const sourceType: IdentityFieldProvenance["sourceType"] =
+      entry.sourceType === "cv-import" ||
+      entry.sourceType === "conversation" ||
+      entry.sourceType === "ai-draft" ||
+      entry.sourceType === "manual" ||
+      entry.sourceType === "settings-profile"
+        ? entry.sourceType
+        : "manual";
+    const verification: CareerVerificationState =
+      entry.verification === "user-estimate" ||
+      entry.verification === "ai-suggested" ||
+      entry.verification === "user-confirmed"
+        ? entry.verification
+        : "user-confirmed";
+    const sourceLabel = str(entry.sourceLabel, 140) || "Manual entry";
+    const sources = normalizeSourceAttributionList(entry.sources, sourceType, sourceLabel, now);
+    out[field] = {
+      sourceType,
+      sourceLabel,
+      verification,
+      updatedAt: num(entry.updatedAt, now),
+      ...(typeof entry.lastConfirmedAt === "number" && Number.isFinite(entry.lastConfirmedAt)
+        ? { lastConfirmedAt: entry.lastConfirmedAt }
+        : verification !== "ai-suggested"
+          ? { lastConfirmedAt: now }
+          : {}),
+      ...(sources.length > 0 ? { sources } : {}),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeIdentityConflicts(raw: unknown, now: number): IdentityFieldConflict[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: IdentityFieldConflict[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+    const field = typeof entry.field === "string" && VALID_IDENTITY_FIELDS.has(entry.field as IdentityFieldKey)
+      ? (entry.field as IdentityFieldKey)
+      : null;
+    const incomingValue = str(entry.incomingValue, 240);
+    if (!field || !incomingValue || containsCorruptBinaryContent(incomingValue)) continue;
+    const sourceType: IdentityFieldConflict["sourceType"] =
+      entry.sourceType === "cv-import" ||
+      entry.sourceType === "conversation" ||
+      entry.sourceType === "ai-draft" ||
+      entry.sourceType === "manual" ||
+      entry.sourceType === "settings-profile"
+        ? entry.sourceType
+        : "cv-import";
+    const sourceLabel = str(entry.sourceLabel, 140) || "CV import";
+    const key = `${field}::${incomingValue.toLowerCase()}::${sourceLabel.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      field,
+      incomingValue,
+      sourceType,
+      sourceLabel,
+      detectedAt: num(entry.detectedAt, now),
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function normalizeMasterProfessionalSummary(
+  raw: unknown,
+  now: number,
+): MasterProfessionalSummary | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const text = str(raw.text, 4_000);
+  if (!text || containsCorruptBinaryContent(text)) return undefined;
+  const state: ProfessionalSummaryState =
+    raw.state === "ai-draft" || raw.state === "user-edited" || raw.state === "confirmed"
+      ? raw.state
+      : "confirmed";
+  const sourceLabel = str(raw.sourceLabel, 140) || "Professional Summary";
+  const sources = normalizeSourceAttributionList(raw.sources, "manual", sourceLabel, now);
+  const history: ProfessionalSummaryVersion[] = (Array.isArray(raw.history) ? raw.history : [])
+    .filter(isPlainRecord)
+    .filter((h) => typeof h.text === "string" && !containsCorruptBinaryContent(h.text))
+    .slice(-12)
+    .map((h) => ({
+      id: str(h.id, 64) || createCareerId("sumv"),
+      text: str(h.text, 4_000),
+      state: (h.state === "ai-draft" || h.state === "user-edited" || h.state === "confirmed"
+        ? h.state
+        : "confirmed") as ProfessionalSummaryState,
+      savedAt: num(h.savedAt, now),
+      sourceLabel: str(h.sourceLabel, 140) || sourceLabel,
+      ...(str(h.note, 200) ? { note: str(h.note, 200) } : {}),
+    }))
+    .filter((h) => h.text.length > 0);
+  const pdRaw = isPlainRecord(raw.pendingDraft) ? raw.pendingDraft : null;
+  const pdText = pdRaw ? str(pdRaw.text, 4_000) : "";
+  const pendingDraft: ProfessionalSummaryPendingDraft | undefined =
+    pdRaw && pdText && !containsCorruptBinaryContent(pdText)
+      ? {
+          text: pdText,
+          generatedAt: num(pdRaw.generatedAt, now),
+          sourceLabel: str(pdRaw.sourceLabel, 140) || "Generated draft",
+          sourceFactIds: strList(pdRaw.sourceFactIds, 60, 80),
+          ...(Array.isArray(pdRaw.sourceFactLabels)
+            ? { sourceFactLabels: strList(pdRaw.sourceFactLabels, 60, 140) }
+            : {}),
+          sourceFactFingerprint: str(pdRaw.sourceFactFingerprint, 80),
+          mode: pdRaw.mode === "ai" ? "ai" : "local",
+        }
+      : undefined;
+
+  return {
+    text,
+    state,
+    includeInAiContext:
+      state === "ai-draft"
+        ? false
+        : typeof raw.includeInAiContext === "boolean"
+          ? raw.includeInAiContext
+          : true,
+    updatedAt: num(raw.updatedAt, now),
+    ...(typeof raw.lastConfirmedAt === "number" && Number.isFinite(raw.lastConfirmedAt)
+      ? { lastConfirmedAt: raw.lastConfirmedAt }
+      : state !== "ai-draft"
+        ? { lastConfirmedAt: now }
+        : {}),
+    sourceLabel,
+    sources,
+    sourceFactIds: strList(raw.sourceFactIds, 60, 80),
+    ...(Array.isArray(raw.sourceFactLabels)
+      ? { sourceFactLabels: strList(raw.sourceFactLabels, 60, 140) }
+      : {}),
+    sourceFactFingerprint: str(raw.sourceFactFingerprint, 80),
+    history,
+    ...(pendingDraft ? { pendingDraft } : {}),
+  };
+}
+
+function normalizeCountRecord(raw: unknown): Record<string, number> {
+  if (!isPlainRecord(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+      out[str(k, 40)] = Math.round(v);
+    }
+  }
+  return out;
+}
+
+function normalizeDedupMigrationRecord(
+  raw: unknown,
+  now: number,
+): CareerDedupMigrationRecord | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  return {
+    version: Math.max(1, Math.round(num(raw.version, 1))),
+    ranAt: num(raw.ranAt, now),
+    beforeCounts: normalizeCountRecord(raw.beforeCounts),
+    afterCounts: normalizeCountRecord(raw.afterCounts),
+    removedDuplicates: Math.max(0, Math.round(num(raw.removedDuplicates, 0))),
+    consolidatedSources: Math.max(0, Math.round(num(raw.consolidatedSources, 0))),
+  };
+}
+
 function normalizeMasterProvenance(raw: unknown, now: number): MasterProvenance {
   if (!isPlainRecord(raw)) return createMasterProvenance({}, now);
   const sourceType: CareerSourceType =
@@ -2578,9 +2930,12 @@ function normalizeMasterProvenance(raw: unknown, now: number): MasterProvenance 
       : sourceType === "ai-draft" || sourceType === "conversation"
         ? "ai-suggested"
         : "user-confirmed";
+  const sourceLabel = str(raw.sourceLabel, 140) || "Manual entry";
+  const dedupKey = str(raw.dedupKey, 180) || undefined;
+  const sources = normalizeSourceAttributionList(raw.sources, sourceType, sourceLabel, now);
   return {
     sourceType,
-    sourceLabel: str(raw.sourceLabel, 140) || "Manual entry",
+    sourceLabel,
     addedAt: num(raw.addedAt, now),
     updatedAt: num(raw.updatedAt, now),
     lastConfirmedAt:
@@ -2596,6 +2951,9 @@ function normalizeMasterProvenance(raw: unknown, now: number): MasterProvenance 
         : typeof raw.includeInAiContext === "boolean"
           ? raw.includeInAiContext
           : true,
+    ...(dedupKey ? { dedupKey } : {}),
+    ...(sources.length > 0 ? { sources } : {}),
+    ...(raw.archived === true ? { archived: true } : {}),
   };
 }
 
@@ -2638,13 +2996,16 @@ export function buildCareerImportPreview(
   };
 
   const identityChanges: Partial<CareerIdentity> = {};
-  if (parsed.fullName && parsed.fullName !== existing.identity.fullName) {
+  if (parsed.fullName && normalizeCmp(parsed.fullName) !== normalizeCmp(existing.identity.fullName)) {
     identityChanges.fullName = parsed.fullName;
   }
-  if (parsed.headline && parsed.headline !== existing.identity.headline) {
+  if (parsed.headline && normalizeCmp(parsed.headline) !== normalizeCmp(existing.identity.headline)) {
     identityChanges.headline = parsed.headline;
   }
-  if (parsed.location && parsed.location !== existing.identity.location) {
+  if (parsed.email && normalizeCmp(parsed.email) !== normalizeCmp(existing.identity.email ?? "")) {
+    identityChanges.email = parsed.email;
+  }
+  if (parsed.location && normalizeCmp(parsed.location) !== normalizeCmp(existing.identity.location)) {
     identityChanges.location = parsed.location;
   }
   if (parsed.links.length > 0) {
@@ -2675,17 +3036,36 @@ export function buildCareerImportPreview(
     now,
   );
 
-  const existingSummary = existing.summaries[0]?.text ?? "";
+  const masterProfSummary = isMasterProfile(existing) ? existing.professionalSummary : undefined;
+  const existingSummary =
+    masterProfSummary?.text?.trim() ||
+    existing.summaries.find((s) => s.provenance.verification !== "ai-suggested")?.text ||
+    existing.summaries[0]?.text ||
+    "";
+  const allExistingSummaryNorms = new Set(
+    [
+      masterProfSummary?.text ?? "",
+      ...existing.summaries.map((s) => s.text),
+    ]
+      .map(normalizeCmp)
+      .filter(Boolean),
+  );
+  const incomingSummaryNorm = normalizeCmp(parsed.summary || "");
   const summaryCandidate =
-    parsed.summary && normalizeCmp(parsed.summary) !== normalizeCmp(existingSummary)
+    parsed.summary && incomingSummaryNorm && !allExistingSummaryNorms.has(incomingSummaryNorm)
       ? parsed.summary
       : "";
   const summaryConflict = summaryCandidate && existingSummary ? existingSummary : null;
 
   const newExperience: CareerExperienceItem[] = [];
+  const seenBatchExp = new Set<string>();
   const conflictingExperience: CareerImportPreview["conflictingExperience"] = [];
   for (const exp of parsed.experience) {
     const dates = splitDateRangeParts(exp.dateRange);
+    const batchKey = `${normalizeCmp(exp.company)}|${normalizeCmp(exp.title)}|${normalizeCmp(dates.startDate)}|${normalizeCmp(dates.current ? "present" : dates.endDate)}`;
+    if (seenBatchExp.has(batchKey)) continue;
+    seenBatchExp.add(batchKey);
+
     const item: CareerExperienceItem = {
       id: createCareerId("exp"),
       role: exp.title,
@@ -2883,38 +3263,224 @@ export function applyCareerImportPreview(
   },
 ): CareerProfileUnion {
   const now = Date.now();
-  const prov = createProvenance(
+  const docAttrib: CareerSourceAttribution = {
+    sourceType: "cv-import",
+    sourceLabel: `CV import: ${preview.sourceDocument.fileName}`,
+    sourceDocumentId: preview.sourceDocument.id,
+    addedAt: now,
+    updatedAt: now,
+  };
+  const prov = createMasterProvenance(
     {
       sourceType: "cv-import",
-      sourceLabel: `CV import: ${preview.sourceDocument.fileName}`,
+      sourceLabel: docAttrib.sourceLabel,
       verification: "user-confirmed",
       includeInAiContext: true,
+      sources: [docAttrib],
     },
     now,
   );
 
-  const nextIdentity: CareerIdentity =
-    options?.applyIdentity !== false
+  const nextFieldProv: Partial<Record<IdentityFieldKey, IdentityFieldProvenance>> = {
+    ...(existing.identity.fieldProvenance ?? {}),
+  };
+  const nextConflicts: IdentityFieldConflict[] = [...(existing.identity.conflicts ?? [])];
+  const mergeIdentityField = (
+    field: IdentityFieldKey,
+    currentVal: string | undefined,
+    incomingVal: string | undefined,
+  ): string | undefined => {
+    const cur = (currentVal ?? "").trim();
+    const inc = (incomingVal ?? "").trim();
+    if (!inc) return currentVal;
+    if (!cur) {
+      nextFieldProv[field] = {
+        sourceType: "cv-import",
+        sourceLabel: docAttrib.sourceLabel,
+        verification: "user-confirmed",
+        updatedAt: now,
+        lastConfirmedAt: now,
+        sources: [docAttrib],
+      };
+      return inc;
+    }
+    if (normalizeCmp(cur) === normalizeCmp(inc)) {
+      const prevFp = nextFieldProv[field];
+      const existingSources = prevFp?.sources ?? [];
+      nextFieldProv[field] = {
+        sourceType: prevFp?.sourceType ?? "cv-import",
+        sourceLabel: prevFp?.sourceLabel ?? docAttrib.sourceLabel,
+        verification: prevFp?.verification ?? "user-confirmed",
+        updatedAt: prevFp?.updatedAt ?? now,
+        lastConfirmedAt: prevFp?.lastConfirmedAt ?? now,
+        sources: [
+          ...existingSources.filter((s) => normalizeCmp(s.sourceLabel) !== normalizeCmp(docAttrib.sourceLabel)),
+          docAttrib,
+        ],
+      };
+      return cur;
+    }
+    const existingFp = nextFieldProv[field];
+    const existingConfirmed = !existingFp || existingFp.verification !== "ai-suggested";
+    if (!existingConfirmed) {
+      nextFieldProv[field] = {
+        sourceType: "cv-import",
+        sourceLabel: docAttrib.sourceLabel,
+        verification: "user-confirmed",
+        updatedAt: now,
+        lastConfirmedAt: now,
+        sources: [docAttrib],
+      };
+      return inc;
+    }
+    // Preserve confirmed identity and surface conflict instead of silently overwriting
+    if (
+      !nextConflicts.some(
+        (c) =>
+          c.field === field &&
+          normalizeCmp(c.incomingValue) === normalizeCmp(inc) &&
+          normalizeCmp(c.sourceLabel) === normalizeCmp(docAttrib.sourceLabel),
+      )
+    ) {
+      nextConflicts.push({
+        field,
+        incomingValue: inc,
+        sourceType: "cv-import",
+        sourceLabel: docAttrib.sourceLabel,
+        detectedAt: now,
+      });
+    }
+    return cur;
+  };
+
+  const applyId = options?.applyIdentity !== false;
+  const nextIdentity: CareerIdentity = {
+    ...existing.identity,
+    fullName:
+      applyId
+        ? mergeIdentityField("fullName", existing.identity.fullName, preview.identityChanges.fullName) ?? existing.identity.fullName
+        : existing.identity.fullName,
+    headline:
+      applyId
+        ? mergeIdentityField("headline", existing.identity.headline, preview.identityChanges.headline) ?? existing.identity.headline
+        : existing.identity.headline,
+    ...(applyId
       ? {
-          ...existing.identity,
-          ...preview.identityChanges,
-          links: preview.identityChanges.links ?? existing.identity.links,
+          email: mergeIdentityField("email", existing.identity.email, preview.identityChanges.email ?? preview.parsed?.email),
         }
-      : existing.identity;
+      : {}),
+    location:
+      applyId
+        ? mergeIdentityField("location", existing.identity.location, preview.identityChanges.location) ?? existing.identity.location
+        : existing.identity.location,
+    links: applyId ? (preview.identityChanges.links ?? existing.identity.links) : existing.identity.links,
+    ...(Object.keys(nextFieldProv).length > 0 ? { fieldProvenance: nextFieldProv } : {}),
+    ...(nextConflicts.length > 0 ? { conflicts: nextConflicts } : {}),
+  };
 
   let nextSummaries = [...existing.summaries];
+  let nextProfSummary: MasterProfessionalSummary | undefined = isMasterProfile(existing)
+    ? existing.professionalSummary
+    : undefined;
   const summaryRes = options?.summaryResolution ?? (preview.summaryConflict ? "skip" : "add");
-  if (preview.summaryCandidate && summaryRes !== "skip") {
-    const newItem: CareerTextItem = {
-      id: createCareerId("sum"),
-      label: `Summary (${preview.sourceDocument.fileName})`,
-      text: preview.summaryCandidate,
-      provenance: prov,
-    };
-    if (summaryRes === "replace" && nextSummaries.length > 0) {
-      nextSummaries = [newItem, ...nextSummaries.slice(1)];
-    } else {
-      nextSummaries = [newItem, ...nextSummaries];
+  const incomingSummaryText = preview.summaryCandidate || preview.parsed?.summary || "";
+  if (incomingSummaryText.trim()) {
+    const existingMatchedSum = nextSummaries.find(
+      (s) => normalizeCmp(s.text) === normalizeCmp(incomingSummaryText),
+    );
+    const existingMatchedMaster =
+      nextProfSummary && normalizeCmp(nextProfSummary.text) === normalizeCmp(incomingSummaryText);
+    if (existingMatchedMaster && nextProfSummary) {
+      const mergedSources = [
+        ...(nextProfSummary.sources ?? []).filter(
+          (s) => normalizeCmp(s.sourceLabel) !== normalizeCmp(docAttrib.sourceLabel),
+        ),
+        docAttrib,
+      ];
+      nextProfSummary = {
+        ...nextProfSummary,
+        sources: mergedSources,
+      };
+    } else if (existingMatchedSum) {
+      const prevSources = existingMatchedSum.provenance.sources ?? [
+        {
+          sourceType: existingMatchedSum.provenance.sourceType,
+          sourceLabel: existingMatchedSum.provenance.sourceLabel,
+          addedAt: existingMatchedSum.provenance.addedAt,
+          updatedAt: existingMatchedSum.provenance.updatedAt,
+        },
+      ];
+      nextSummaries = nextSummaries.map((s) =>
+        s.id === existingMatchedSum.id
+          ? {
+              ...s,
+              provenance: {
+                ...s.provenance,
+                sources: [
+                  ...prevSources.filter(
+                    (src) => normalizeCmp(src.sourceLabel) !== normalizeCmp(docAttrib.sourceLabel),
+                  ),
+                  docAttrib,
+                ],
+              },
+            }
+          : s,
+      );
+    } else if (preview.summaryCandidate && summaryRes !== "skip") {
+      if (isMasterProfile(existing)) {
+        if (!nextProfSummary || summaryRes === "replace") {
+          const prevHistory = nextProfSummary?.history ?? [];
+          const nextHistory: ProfessionalSummaryVersion[] =
+            nextProfSummary && normalizeCmp(nextProfSummary.text) !== normalizeCmp(preview.summaryCandidate)
+              ? [
+                  ...prevHistory.slice(-11),
+                  {
+                    id: createCareerId("sumv"),
+                    text: nextProfSummary.text,
+                    state: nextProfSummary.state,
+                    savedAt: nextProfSummary.updatedAt,
+                    sourceLabel: nextProfSummary.sourceLabel,
+                    note: `Replaced during ${preview.sourceDocument.fileName} import`,
+                  },
+                ]
+              : prevHistory;
+          nextProfSummary = {
+            text: preview.summaryCandidate,
+            state: "confirmed",
+            includeInAiContext: true,
+            updatedAt: now,
+            lastConfirmedAt: now,
+            sourceLabel: docAttrib.sourceLabel,
+            sources: [docAttrib],
+            sourceFactIds: [],
+            sourceFactFingerprint: "",
+            history: nextHistory,
+          };
+        } else {
+          // User explicitly chose "add" (keep both): keep authoritative professionalSummary untouched & add distinct summary note
+          nextSummaries = [
+            {
+              id: createCareerId("sum"),
+              label: `Summary (${preview.sourceDocument.fileName})`,
+              text: preview.summaryCandidate,
+              provenance: prov,
+            },
+            ...nextSummaries,
+          ];
+        }
+      } else {
+        const newItem: CareerTextItem = {
+          id: createCareerId("sum"),
+          label: `Summary (${preview.sourceDocument.fileName})`,
+          text: preview.summaryCandidate,
+          provenance: prov,
+        };
+        if (summaryRes === "replace" && nextSummaries.length > 0) {
+          nextSummaries = [newItem, ...nextSummaries.slice(1)];
+        } else {
+          nextSummaries = [newItem, ...nextSummaries];
+        }
+      }
     }
   }
 
@@ -2998,6 +3564,7 @@ export function applyCareerImportPreview(
       updatedAt: now,
       identity: nextIdentity,
       summaries: nextSummaries,
+      ...(nextProfSummary ? { professionalSummary: nextProfSummary } : {}),
       experience: nextExperience,
       skills: nextSkills,
       education: nextEducation,
@@ -3482,8 +4049,17 @@ export function careerProfileToUserProfileDraft(
     .filter(Boolean)
     .join("\n\n");
 
+  const masterSummaryText =
+    isMasterProfile(career) &&
+    career.professionalSummary &&
+    career.professionalSummary.state !== "ai-draft" &&
+    career.professionalSummary.includeInAiContext
+      ? career.professionalSummary.text
+      : "";
   const topSummary =
-    career.summaries.find((s) => s.provenance.verification !== "ai-suggested")?.text ?? "";
+    masterSummaryText ||
+    career.summaries.find((s) => s.provenance.verification !== "ai-suggested")?.text ||
+    "";
   const background = [topSummary, confirmedExp]
     .filter(Boolean)
     .join("\n\n")
@@ -3531,9 +4107,18 @@ export function composeMasterResumeMarkdown(career: CareerProfileUnion): string 
     .map((l) => `[${l.label.trim() || "Portfolio"}](${l.url.trim()})`);
   if (formattedLinks.length > 0) lines.push(formattedLinks.join(" | "));
 
-  const summary = career.summaries.find((s) => s.provenance.verification !== "ai-suggested");
+  const masterProfSummaryText =
+    isMasterProfile(career) &&
+    career.professionalSummary &&
+    career.professionalSummary.state !== "ai-draft"
+      ? career.professionalSummary.text
+      : "";
+  const summary =
+    masterProfSummaryText ||
+    career.summaries.find((s) => s.provenance.verification !== "ai-suggested")?.text ||
+    "";
   if (summary) {
-    lines.push("", "## Summary", "", summary.text);
+    lines.push("", "## Summary", "", summary);
   }
 
   const confirmedSkills = career.skills.filter((s) => s.provenance.verification !== "ai-suggested");

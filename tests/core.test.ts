@@ -1,5 +1,6 @@
 import "./cvImport.test";
 import "./career.test";
+import "./careerMemoryAudit.test";
 import "./careerLlm.test";
 import "./stage5Hardening.test";
 import "./settingsConsolidation.test";

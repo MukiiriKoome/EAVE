@@ -379,6 +379,7 @@ export function migrateLegacySettingsCareerData(
     }
 
     const careerHasExistingNarrative =
+      Boolean(working.professionalSummary) ||
       working.summaries.length > 0 ||
       working.experience.length > 0 ||
       working.cvDrafts.some((d) => d.kind === "master" && d.contentMarkdown.trim().length > 0);
@@ -430,6 +431,18 @@ export function migrateLegacySettingsCareerData(
         ...migratedDraft,
         identity: preMerge.identity,
         targetRoles: preMerge.targetRoles,
+        ...(preMerge.professionalSummary
+          ? { professionalSummary: preMerge.professionalSummary }
+          : migratedDraft.professionalSummary
+            ? {
+                professionalSummary: {
+                  ...migratedDraft.professionalSummary,
+                  state: "ai-draft" as const,
+                  includeInAiContext: false,
+                  sourceLabel: reviewProv.sourceLabel,
+                },
+              }
+            : {}),
         summaries: migratedDraft.summaries.map((s) =>
           !prevSummaryIds.has(s.id) ? { ...s, provenance: reviewProv } : s,
         ),

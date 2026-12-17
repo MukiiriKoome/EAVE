@@ -52,7 +52,8 @@ export type CareerWorkflowId =
   | "academic-cv-builder"
   | "creative-portfolio-resume"
   | "career-changer-translator"
-  | "cv-ai-import";
+  | "cv-ai-import"
+  | "professional-summary";
 
 export type CareerWorkflowCategory =
   | "resume-studio"
@@ -125,6 +126,20 @@ export const CAREER_WORKFLOW_CATALOG: Record<CareerWorkflowId, CareerWorkflowDef
     description: "Restructure resume Markdown into a clean, single-column ATS-readable layout.",
     requiresJobDescription: false,
     safetyRules: ["Preserve existing dates, job titles, employers, and verified facts intact."],
+  },
+  "professional-summary": {
+    id: "professional-summary",
+    title: "Generate Grounded Professional Summary",
+    shortLabel: "Professional Summary",
+    category: "resume-studio",
+    sourceSkill: "resume-section-builder (MIT)",
+    description: "Synthesize a concise, editable professional summary strictly from confirmed facts.",
+    requiresJobDescription: false,
+    safetyRules: [
+      "Draw ONLY from confirmed identity, verified roles, projects, technical skills, and verified metrics.",
+      "NEVER include unverified AI suggestions, inflate years of experience, or invent responsibilities or numbers.",
+      "Output ONLY 2-4 crisp, factual sentences as plain prose (no Markdown headings or conversational filler).",
+    ],
   },
   "resume-section-builder": {
     id: "resume-section-builder",
@@ -520,6 +535,7 @@ export function buildCareerWorkflowConversation(
 ): LlmConversation {
   const def = CAREER_WORKFLOW_CATALOG[input.workflowId];
   const isCvAiImport = input.workflowId === "cv-ai-import";
+  const isProfSummary = input.workflowId === "professional-summary";
   const isCvRewrite = isCvRewriteWorkflow(input.workflowId);
   const safeSkillTag = (input.skillId || def.sourceSkill).replace(/["<>]/g, "").slice(0, 80);
 
@@ -548,7 +564,13 @@ export function buildCareerWorkflowConversation(
 - Mark EVERY extracted field with provenance: "ai-suggested" (this will be added by the system).
 - If a section is missing from the CV, return empty array or empty string — do NOT infer.
 - Be precise with dates, company names, and role titles as written in the document.`
-      : isCvRewrite
+      : isProfSummary
+        ? `PROFESSIONAL SUMMARY GENERATION RULES:
+- Write 2 to 4 crisp, factual sentences representing the candidate's verified career profile.
+- Mention ONLY confirmed roles, employers, projects, skills, credentials, and verified metrics explicitly provided below.
+- Do NOT invent years of experience, headcounts, metrics, or unverified skills.
+- Do NOT output Markdown headings, bullet lists, preambles, or quotes — return the summary prose directly.`
+        : isCvRewrite
         ? `OUTPUT FORMAT (CANONICAL EAVE CV MARKDOWN — REQUIRED):
 Output the COMPLETE refined CV document in Eave's canonical Markdown structure with NO chatty preamble or outer code fences:
 # Full Name

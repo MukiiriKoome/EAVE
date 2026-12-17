@@ -8,6 +8,7 @@ import {
   type MasterLanguage,
   type MasterLink,
   type MasterMetric,
+  type MasterProfessionalSummary,
   type MasterProfile,
   type MasterProject,
   type MasterProvenance,
@@ -15,6 +16,12 @@ import {
   type MasterSkillProficiency,
   type MasterSummary,
 } from "./career";
+import {
+  deduplicateMasterProfile,
+  deduplicateRepeatedCvMarkdownSections,
+  isProfessionalSummaryRecord,
+  mergeSourceAttributions,
+} from "./careerDedup";
 
 export interface ParsedCvSectionExperience {
   role: string;
@@ -416,7 +423,8 @@ function classifyHeading(
  * reporting unparsed sections and low-confidence parses so existing records are never lost.
  */
 export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
-  const normalized = markdown.replace(/\r\n?/g, "\n").trim();
+  const dedupedMd = deduplicateRepeatedCvMarkdownSections(markdown);
+  const normalized = dedupedMd.markdown.replace(/\r\n?/g, "\n").trim();
   const lines = normalized.split("\n");
 
   const result: ParsedCvMarkdownResult = {
@@ -483,7 +491,16 @@ export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
 
   const flushExperience = (): void => {
     if (currentExp && (currentExp.role || currentExp.company || currentExp.bullets.length > 0)) {
-      result.experience.push(currentExp);
+      const expKey = `${normKey(currentExp.role)}::${normKey(currentExp.company)}::${normKey(currentExp.startDate)}::${currentExp.current ? "present" : normKey(currentExp.endDate)}`;
+      if (
+        !result.experience.some(
+          (e) =>
+            `${normKey(e.role)}::${normKey(e.company)}::${normKey(e.startDate)}::${e.current ? "present" : normKey(e.endDate)}` ===
+            expKey,
+        )
+      ) {
+        result.experience.push(currentExp);
+      }
     }
     currentExp = null;
   };
@@ -491,7 +508,10 @@ export function parseCvMarkdown(markdown: string): ParsedCvMarkdownResult {
   const flushSummary = (): void => {
     const text = summaryLines.join("\n").trim();
     if (text) {
-      result.summaries.push({ label: currentRawHeading || "Professional Summary", text });
+      const textNorm = normKey(text);
+      if (!result.summaries.some((s) => normKey(s.text) === textNorm)) {
+        result.summaries.push({ label: currentRawHeading || "Professional Summary", text });
+      }
     }
     summaryLines = [];
   };
@@ -889,50 +909,141 @@ export function mergeParsedCvIntoMasterProfile(
         })
       : profile.identity.links;
 
-  const nextIdentity: MasterIdentity = {
-    ...profile.identity,
-    fullName: parsed.identity.fullName || profile.identity.fullName,
-    headline: parsed.identity.fullName ? parsed.identity.headline : parsed.identity.headline || profile.identity.headline,
-    location: parsed.identity.fullName ? parsed.identity.location : parsed.identity.location || profile.identity.location,
-    links: nextLinks,
+  const prevFieldProv = profile.identity.fieldProvenance ?? {};
+  const nextFieldProv = { ...prevFieldProv };
+  const stampMarkdownIdentity = (
+    field: "fullName" | "headline" | "location",
+    nextVal: string,
+    prevVal: string,
+  ): void => {
+    if (!nextVal) return;
+    const prev = nextFieldProv[field];
+    const changed = normKey(nextVal) !== normKey(prevVal);
+    const mdSource = {
+      sourceType: "manual" as const,
+      sourceLabel: "Master CV Markdown",
+      addedAt: prev?.updatedAt ?? now,
+      updatedAt: now,
+    };
+    nextFieldProv[field] = {
+      sourceType: changed ? "manual" : prev?.sourceType ?? "manual",
+      sourceLabel: changed ? "Master CV Markdown" : prev?.sourceLabel ?? "Master CV Markdown",
+      verification: "user-confirmed",
+      updatedAt: changed ? now : prev?.updatedAt ?? now,
+      lastConfirmedAt: now,
+      sources: mergeSourceAttributions(prev?.sources ?? [], [mdSource]),
+    };
   };
 
-  // 2. Summaries
+  const nextFullName = parsed.identity.fullName || profile.identity.fullName;
+  const nextHeadline = parsed.identity.fullName
+    ? parsed.identity.headline
+    : parsed.identity.headline || profile.identity.headline;
+  const nextLocation = parsed.identity.fullName
+    ? parsed.identity.location
+    : parsed.identity.location || profile.identity.location;
+  stampMarkdownIdentity("fullName", nextFullName, profile.identity.fullName);
+  stampMarkdownIdentity("headline", nextHeadline, profile.identity.headline);
+  stampMarkdownIdentity("location", nextLocation, profile.identity.location);
+
+  const nextIdentity: MasterIdentity = {
+    ...profile.identity,
+    fullName: nextFullName,
+    headline: nextHeadline,
+    location: nextLocation,
+    links: nextLinks,
+    ...(Object.keys(nextFieldProv).length > 0 ? { fieldProvenance: nextFieldProv } : {}),
+  };
+
+  // 2. Authoritative Professional Summary (single record, preserving all sources & non-summary notes)
+  let nextProfSummary: MasterProfessionalSummary | undefined = profile.professionalSummary;
   let nextSummaries: MasterSummary[] = profile.summaries;
-  if (sectionSet.has("summary")) {
+  if (sectionSet.has("summary") && parsed.summaries.length > 0) {
+    const primaryParsed = parsed.summaries[0];
+    const nonSummaryConfirmed = profile.summaries.filter(
+      (s) => s.provenance.verification !== "ai-suggested" && !isProfessionalSummaryRecord(s),
+    );
+    const unverifiedExisting = retainUnverifiedItems(profile.summaries);
+    preservedUnparsedCount += unverifiedExisting.length;
+    const mdSource = {
+      sourceType: "manual" as const,
+      sourceLabel: "Master CV Markdown",
+      addedAt: nextProfSummary?.updatedAt ?? now,
+      updatedAt: now,
+    };
+
+    if (nextProfSummary) {
+      matchedCount += 1;
+      const textChanged = normKey(nextProfSummary.text) !== normKey(primaryParsed.text);
+      const nextHistory = textChanged
+        ? [
+            ...nextProfSummary.history.slice(-11),
+            {
+              id: createCareerId("sumv"),
+              text: nextProfSummary.text,
+              state: nextProfSummary.state,
+              savedAt: nextProfSummary.updatedAt,
+              sourceLabel: nextProfSummary.sourceLabel,
+              note: "Updated via Master CV Markdown",
+            },
+          ]
+        : nextProfSummary.history;
+      nextProfSummary = {
+        ...nextProfSummary,
+        text: primaryParsed.text,
+        state: textChanged ? "user-edited" : nextProfSummary.state,
+        updatedAt: textChanged ? now : nextProfSummary.updatedAt,
+        lastConfirmedAt: now,
+        sourceLabel: textChanged ? "Master CV Markdown" : nextProfSummary.sourceLabel,
+        sources: mergeSourceAttributions(nextProfSummary.sources, [mdSource]),
+        history: nextHistory,
+      };
+    } else {
+      const existingSummaryRec = profile.summaries.find(
+        (s) => s.provenance.verification !== "ai-suggested" && isProfessionalSummaryRecord(s),
+      );
+      if (existingSummaryRec) {
+        matchedCount += 1;
+      } else {
+        addedCount += 1;
+      }
+      const baseSources = existingSummaryRec
+        ? mergeSourceAttributions(
+            existingSummaryRec.provenance.sources ?? [
+              {
+                sourceType: existingSummaryRec.provenance.sourceType,
+                sourceLabel: existingSummaryRec.provenance.sourceLabel,
+                addedAt: existingSummaryRec.provenance.addedAt,
+                updatedAt: existingSummaryRec.provenance.updatedAt,
+              },
+            ],
+            [mdSource],
+          )
+        : [mdSource];
+      const textChanged = existingSummaryRec
+        ? normKey(existingSummaryRec.text) !== normKey(primaryParsed.text)
+        : false;
+      nextProfSummary = {
+        text: primaryParsed.text,
+        state: "confirmed",
+        includeInAiContext: existingSummaryRec?.provenance.includeInAiContext ?? true,
+        updatedAt: textChanged ? now : existingSummaryRec?.provenance.updatedAt ?? now,
+        lastConfirmedAt: now,
+        sourceLabel: existingSummaryRec && !textChanged ? existingSummaryRec.provenance.sourceLabel : "Master CV Markdown",
+        sources: baseSources,
+        sourceFactIds: [],
+        sourceFactFingerprint: "",
+        history: [],
+      };
+    }
+    nextSummaries = [...nonSummaryConfirmed, ...unverifiedExisting];
+  } else if (sectionSet.has("summary")) {
     const confirmedExisting = profile.summaries.filter(
       (s) => s.provenance.verification !== "ai-suggested",
     );
     const unverifiedExisting = retainUnverifiedItems(profile.summaries);
     preservedUnparsedCount += unverifiedExisting.length;
-    const mapped: MasterSummary[] = parsed.summaries.map((ps, idx) => {
-      const existing =
-        confirmedExisting.find((e) => normKey(e.label) === normKey(ps.label)) ??
-        confirmedExisting[idx];
-      if (existing) {
-        matchedCount += 1;
-        const textChanged = normKey(existing.text) !== normKey(ps.text);
-        return {
-          ...existing,
-          label: ps.label,
-          text: ps.text,
-          provenance: textChanged
-            ? { ...existing.provenance, updatedAt: now }
-            : existing.provenance,
-        };
-      }
-      addedCount += 1;
-      return {
-        id: createCareerId("sum"),
-        label: ps.label,
-        text: ps.text,
-        provenance: createMasterProvenance(
-          { sourceType: "manual", sourceLabel: "Master CV Markdown", verification: "user-confirmed" },
-          now,
-        ),
-      };
-    });
-    nextSummaries = [...mapped, ...unverifiedExisting];
+    nextSummaries = [...confirmedExisting, ...unverifiedExisting];
   } else if (profile.summaries.length > 0) {
     preservedUnparsedCount += profile.summaries.length;
   }
@@ -1256,20 +1367,23 @@ export function mergeParsedCvIntoMasterProfile(
     preservedUnparsedCount += profile.verifiedMetrics.length;
   }
 
+  const assembled: MasterProfile = {
+    ...profile,
+    updatedAt: now,
+    identity: nextIdentity,
+    summaries: nextSummaries,
+    ...(nextProfSummary ? { professionalSummary: nextProfSummary } : {}),
+    experience: nextExperience,
+    skills: nextSkills,
+    projects: nextProjects,
+    education: nextEducation,
+    certifications: nextCertifications,
+    languages: nextLanguages,
+    verifiedMetrics: nextMetrics,
+  };
+  const deduped = deduplicateMasterProfile(assembled, now);
   return {
-    profile: {
-      ...profile,
-      updatedAt: now,
-      identity: nextIdentity,
-      summaries: nextSummaries,
-      experience: nextExperience,
-      skills: nextSkills,
-      projects: nextProjects,
-      education: nextEducation,
-      certifications: nextCertifications,
-      languages: nextLanguages,
-      verifiedMetrics: nextMetrics,
-    },
+    profile: deduped.profile,
     warnings,
     stats: {
       matchedCount,

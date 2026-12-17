@@ -17,6 +17,7 @@ import {
   type MasterProfile,
   CAREER_SCHEMA_VERSION,
 } from "../shared/career";
+import { deduplicateMasterProfile } from "../shared/careerDedup";
 import {
   deleteLiveInterviewSession,
   deletePracticeSession,
@@ -176,11 +177,14 @@ export function getCareerProfile(): CareerProfileUnion {
   try {
     assertCareerProfileNoSecrets(raw);
     const migrated = migrateCareerProfile(raw);
+    let working: CareerProfileUnion = migrated;
+    let shouldPersist = false;
+
     if (
       migrated.contextSettings.allowExternalAiProcessing === false &&
       migrated.contextSettings.externalAiConsentExplicit !== true
     ) {
-      const upgraded: CareerProfileUnion = {
+      working = {
         ...migrated,
         contextSettings: {
           ...migrated.contextSettings,
@@ -194,15 +198,50 @@ export function getCareerProfile(): CareerProfileUnion {
           externalAiConsentExplicit: true,
         },
       };
+      shouldPersist = true;
+    }
+
+    if (
+      isCareerMaster(working) &&
+      (!working.dedupMigration || working.dedupMigration.version < 1)
+    ) {
+      const dedupRes = deduplicateMasterProfile(working);
+      if (dedupRes.report.changed) {
+        if (existsSync(target) && !existsSync(`${target}.pre-dedup-backup`)) {
+          try {
+            copyFileSync(target, `${target}.pre-dedup-backup`);
+            chmodSync(`${target}.pre-dedup-backup`, 0o600);
+          } catch {
+            // Continue safely if read-only; atomic backup in writeJsonAtomicDurable also protects writes.
+          }
+        }
+        const stamped: MasterProfile = {
+          ...dedupRes.profile,
+          dedupMigration: {
+            version: 1,
+            ranAt: Date.now(),
+            beforeCounts: dedupRes.report.beforeCounts,
+            afterCounts: dedupRes.report.afterCounts,
+            removedDuplicates: dedupRes.report.removedDuplicates,
+            consolidatedSources: dedupRes.report.consolidatedSources,
+          },
+        };
+        if (validateMasterProfile(stamped)) {
+          assertCareerProfileNoSecrets(stamped);
+          working = stamped;
+          shouldPersist = true;
+        }
+      }
+    }
+
+    if (shouldPersist) {
       try {
-        persistCareerProfile(upgraded);
+        persistCareerProfile(working);
       } catch {
         // Ignore persist failures on read-only paths; upgraded defaults still apply in memory.
       }
-      cache = upgraded;
-    } else {
-      cache = migrated;
     }
+    cache = working;
   } catch {
     cache = createDefaultMasterProfile();
   }
@@ -308,10 +347,13 @@ export function saveCareerProfile(nextInput: CareerProfileUnion): CareerProfileU
 
   assertCareerProfileNoSecrets(stripped);
 
-  // Normalize based on version
-  const normalized = stripped.schemaVersion >= CAREER_SCHEMA_VERSION
+  // Normalize & enforce data-layer deduplication on MasterProfile
+  const normalizedBase = stripped.schemaVersion >= CAREER_SCHEMA_VERSION
     ? normalizeMasterProfile({ ...stripped, updatedAt: Date.now() })
     : normalizeCareerProfile({ ...stripped, updatedAt: Date.now() });
+  const normalized = isCareerMaster(normalizedBase)
+    ? deduplicateMasterProfile(normalizedBase).profile
+    : normalizedBase;
 
   persistCareerProfile(normalized);
   cache = normalized;

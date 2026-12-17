@@ -16,6 +16,7 @@ import {
   archiveCvDraftWithSelection,
   duplicateCvDraft,
   inspectCvDeletionImpact,
+  removeSourceDocumentCleanly,
   renameCvDraft,
   restoreCvDraftCleanly,
   selectFallbackCvAfterRemoval,
@@ -1134,9 +1135,12 @@ export function CareerWorkspace({
   const handleRemoveOriginalDocument = useCallback(
     async (doc: MasterSourceDocument) => {
       if (!career) return;
-      const nextDocs = career.sourceDocuments.filter((d) => d.id !== doc.id);
+      const nextCareer = isMasterProfile(career)
+        ? removeSourceDocumentCleanly(career, doc.id)
+        : { ...career, sourceDocuments: career.sourceDocuments.filter((d) => d.id !== doc.id) };
+      const nextDocs = nextCareer.sourceDocuments;
       const ok = await saveCareer(
-        { ...career, sourceDocuments: nextDocs } as CareerProfileUnion,
+        nextCareer as CareerProfileUnion,
         `Removed "${doc.fileName}"`,
       );
       if (!ok) return;
@@ -2778,9 +2782,11 @@ export function CareerWorkspace({
             <div className="w-full max-w-[1280px]">
               <CareerMemoryPanel
                 career={career}
+                settings={settings}
                 saving={saving}
                 onSaveCareer={saveCareer}
                 onResetCareer={onResetCareer}
+                onOpenCvStudio={() => setSection("cv")}
               />
             </div>
           </section>

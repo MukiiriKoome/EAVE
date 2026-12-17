@@ -1691,6 +1691,7 @@ export function LivePanel({
             }
             onConsentRetry={handleConsentRetry}
             onOpenSettings={(sec) => onOpenSettings(sec)}
+            onOpenCareer={onOpenCareer}
             onSwitchToLiveInterview={() => onSwitchWorkspace("live-interview")}
             onStartQuickPractice={() => setQuickInterviewPickerOpen(true)}
             sessionContext={sessionContext}

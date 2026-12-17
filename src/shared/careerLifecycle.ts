@@ -399,6 +399,33 @@ export function applyCvDeletion(
 }
 
 /**
+ * Removes an uploaded source document record cleanly while unlinking dangling `sourceDocumentId`
+ * references from CV drafts without destroying independent confirmed Career Memory records.
+ */
+export function removeSourceDocumentCleanly(
+  career: MasterProfile,
+  docId: string,
+  now = Date.now(),
+): MasterProfile {
+  const nextDocs = career.sourceDocuments.filter((d) => d.id !== docId);
+  const nextDrafts = career.cvDrafts.map((d) =>
+    d.sourceDocumentId === docId
+      ? {
+          ...d,
+          sourceDocumentId: undefined,
+          updatedAt: now,
+        }
+      : d,
+  );
+  return normalizeMasterProfile({
+    ...career,
+    updatedAt: now,
+    sourceDocuments: nextDocs,
+    cvDrafts: nextDrafts,
+  });
+}
+
+/**
  * Replaces an existing active CV draft's content in place (Master or Tailored) while preserving
  * its identity (`id`, `kind`, `name`, role metadata), recording previous content in `changeHistory`,
  * and optionally preserving the uploaded source document without disturbing other CVs or history.
