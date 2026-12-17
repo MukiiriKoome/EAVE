@@ -128,7 +128,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setTestResult(null);
     setKeyError(null);
     try {
-      const updated = await window.keet.settings.set({
+      const updated = await window.eave.settings.set({
         llm: { provider: next, model: LLM_DEFAULT_MODELS[next] },
       });
       setSettings(updated);
@@ -147,7 +147,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setSavingEndpoint(true);
     setBaseUrlError(null);
     try {
-      const updated = await window.keet.settings.set({
+      const updated = await window.eave.settings.set({
         endpoints:
           provider === "ollama"
             ? { ollamaBaseUrl: check.normalized }
@@ -173,7 +173,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setSavingKey(true);
     setKeyError(null);
     try {
-      const updated = await window.keet.settings.setApiKey(provider, apiKey.trim());
+      const updated = await window.eave.settings.setApiKey(provider, apiKey.trim());
       setSettings(updated);
       setApiKey("");
       feedback.toast("API key saved", { tone: "success", dedupeKey: "onboarding:key" });
@@ -188,7 +188,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await window.keet.llm.test(provider, settings.llm.model);
+      const res = await window.eave.llm.test(provider, settings.llm.model);
       if (res.provider !== provider) {
         setTestResult({
           ok: false,
@@ -212,10 +212,10 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setSampleError(null);
 
     const reqId = `onboarding-${Date.now()}`;
-    const offDelta = window.keet.llm.onToken((t) => {
+    const offDelta = window.eave.llm.onToken((t) => {
       if (t.requestId === reqId) setSampleAnswer((prev) => prev + t.delta);
     });
-    const offEnd = window.keet.llm.onEnd((e) => {
+    const offEnd = window.eave.llm.onEnd((e) => {
       if (e.requestId !== reqId) return;
       offDelta();
       offEnd();
@@ -224,7 +224,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     });
 
     try {
-      window.keet.llm.start({
+      window.eave.llm.start({
         requestId: reqId,
         focus: samplePrompt.trim(),
         history: [],
@@ -239,7 +239,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
 
   const handleSkip = async (): Promise<void> => {
     try {
-      const updated = await window.keet.settings.set({
+      const updated = await window.eave.settings.set({
         onboarding: { completed: true, skipped: true },
       });
       setSettings(updated);
@@ -253,7 +253,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setSttKeyError(null);
     setSttApiKey("");
     try {
-      const updated = await window.keet.settings.set({
+      const updated = await window.eave.settings.set({
         stt: { provider: next, model: STT_DEFAULT_MODELS[next] },
       });
       setSettings(updated);
@@ -297,7 +297,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
     setSavingSttKey(true);
     setSttKeyError(null);
     try {
-      const updated = await window.keet.settings.setApiKey(apiKeyProvider, sttApiKey.trim());
+      const updated = await window.eave.settings.setApiKey(apiKeyProvider, sttApiKey.trim());
       setSettings(updated);
       setSttApiKey("");
       feedback.toast(`${getSttProviderLabel(cloudProvider)} key saved`, {
@@ -313,7 +313,7 @@ export function OnboardingModal({ open, onClose }: Props): JSX.Element | null {
 
   const handleFinish = async (): Promise<void> => {
     try {
-      const updated = await window.keet.settings.set({
+      const updated = await window.eave.settings.set({
         onboarding: { completed: true, skipped: false },
       });
       setSettings(updated);

@@ -243,12 +243,12 @@ export function SettingsPanel({
   }, [initialSection]);
 
   useEffect(() => {
-    window.keet.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
-    window.keet.app.getPrivacyStatus?.().then(setPrivacyStatus).catch(() => undefined);
-    const offPrivacy = window.keet.app.onPrivacyStatusChanged?.(setPrivacyStatus);
-    window.keet.career?.get().then(setCareer).catch(() => undefined);
-    const offCareer = window.keet.career?.onChanged(setCareer);
-    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
+    window.eave.app.getPlatform().then(setPlatformInfo).catch(() => undefined);
+    window.eave.app.getPrivacyStatus?.().then(setPrivacyStatus).catch(() => undefined);
+    const offPrivacy = window.eave.app.onPrivacyStatusChanged?.(setPrivacyStatus);
+    window.eave.career?.get().then(setCareer).catch(() => undefined);
+    const offCareer = window.eave.career?.onChanged(setCareer);
+    window.eave.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
     return () => {
       offPrivacy?.();
       offCareer?.();
@@ -256,7 +256,7 @@ export function SettingsPanel({
   }, []);
 
   const refreshTtsStatus = (): void => {
-    window.keet.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
+    window.eave.tts?.getStatus?.().then(setTtsStatus).catch(() => undefined);
   };
 
   useEffect(() => {
@@ -282,7 +282,7 @@ export function SettingsPanel({
     opts?: { toast?: string; dedupeKey?: string; tone?: "success" | "info" },
   ): Promise<boolean> => {
     try {
-      const next = await window.keet.settings.set(patch);
+      const next = await window.eave.settings.set(patch);
       setSettings(next);
       feedback.resolveBanner("settings:save-failed");
       if (opts?.toast) {
@@ -322,7 +322,7 @@ export function SettingsPanel({
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const wav = createSyntheticTestWav(0.5, 16000);
-      const res = await window.keet.stt.transcribe({
+      const res = await window.eave.stt.transcribe({
         provider: activeProvider,
         model: settings.stt.model || STT_DEFAULT_MODELS[activeProvider],
         language: settings.stt.language || "auto",
@@ -359,7 +359,7 @@ export function SettingsPanel({
     if (!career) return;
     setSavingSttConsent(true);
     try {
-      const saved = await window.keet.career.save({
+      const saved = await window.eave.career.save({
         ...career,
         updatedAt: Date.now(),
         contextSettings: {
@@ -384,7 +384,7 @@ export function SettingsPanel({
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await window.keet.llm.test(settings.llm.provider, settings.llm.model);
+      const res = await window.eave.llm.test(settings.llm.provider, settings.llm.model);
       setTestResult(res);
       if (res.ok) {
         feedback.resolveBannersByPrefix("ai:");
@@ -405,7 +405,7 @@ export function SettingsPanel({
   const handleResetSettings = async (): Promise<void> => {
     setResetting(true);
     try {
-      const next = await window.keet.settings.reset();
+      const next = await window.eave.settings.reset();
       setSettings(next);
       setNotesDraft(null);
       setTestResult(null);
@@ -432,10 +432,10 @@ export function SettingsPanel({
       if (onResetCareer) {
         await onResetCareer();
       } else {
-        await window.keet.career.reset();
+        await window.eave.career.reset();
         feedback.info("Career data and original documents cleared", "career:reset");
       }
-      const updatedCareer = await window.keet.career.get().catch(() => null);
+      const updatedCareer = await window.eave.career.get().catch(() => null);
       if (updatedCareer) setCareer(updatedCareer);
       setResetCareerDialogOpen(false);
     } finally {
@@ -459,7 +459,7 @@ export function SettingsPanel({
   const handleClearLegacyCareer = async (): Promise<void> => {
     setClearingLegacy(true);
     try {
-      const next = await window.keet.settings.clearLegacyCareer();
+      const next = await window.eave.settings.clearLegacyCareer();
       setSettings(next);
       feedback.info("Cleared legacy Settings career fields (Career Memory preserved)", "profile:legacy-cleared");
     } catch (err) {
@@ -520,7 +520,7 @@ export function SettingsPanel({
     if (!career || savingCareerModes) return;
     setSavingCareerModes(true);
     try {
-      const updated = await window.keet.career.save({
+      const updated = await window.eave.career.save({
         ...career,
         contextSettings: {
           ...career.contextSettings,
@@ -844,7 +844,7 @@ export function SettingsPanel({
                     checked={settings.overlay.clickThrough}
                     onChange={(v) => {
                       void savePatch({ overlay: { clickThrough: v } });
-                      window.keet.overlay.setClickThrough(v);
+                      window.eave.overlay.setClickThrough(v);
                     }}
                   />
                 </SettingGroup>
@@ -954,7 +954,7 @@ export function SettingsPanel({
                     checked={settings.overlay.contentProtection}
                     onChange={async (v) => {
                       const ok = await savePatch({ overlay: { contentProtection: v } });
-                      if (ok) window.keet.overlay.setContentProtection(v);
+                      if (ok) window.eave.overlay.setContentProtection(v);
                     }}
                   />
                   <ToggleRow
@@ -965,7 +965,7 @@ export function SettingsPanel({
                       const ok = await savePatch({
                         overlay: { protectMainWindow: v, protectMainWindowUserSet: true },
                       });
-                      if (ok) window.keet.app.setMainContentProtection(v);
+                      if (ok) window.eave.app.setMainContentProtection(v);
                     }}
                   />
                   <ToggleRow
@@ -985,7 +985,7 @@ export function SettingsPanel({
                       checked={shouldOverlaySpanAllWorkspaces(settings.overlay, platformInfo)}
                       onChange={async (v) => {
                         const ok = await savePatch({ overlay: { visibleOnAllWorkspaces: v } });
-                        if (ok) window.keet.overlay.setVisibleOnAllWorkspaces?.(v);
+                        if (ok) window.eave.overlay.setVisibleOnAllWorkspaces?.(v);
                       }}
                     />
                   )}
@@ -1001,7 +1001,7 @@ export function SettingsPanel({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => window.keet.app.panicToggle()}
+                      onClick={() => window.eave.app.panicToggle()}
                     >
                       Hide all windows
                     </Button>
@@ -1013,7 +1013,7 @@ export function SettingsPanel({
                       checked={settings.overlay.neverStealFocus}
                       onChange={(v) => {
                         void savePatch({ overlay: { neverStealFocus: v } });
-                        window.keet.overlay.setFocusable(!v);
+                        window.eave.overlay.setFocusable(!v);
                       }}
                     />
                   ) : (
@@ -1029,7 +1029,7 @@ export function SettingsPanel({
                       checked={settings.overlay.hideFromDock}
                       onChange={(v) => {
                         void savePatch({ overlay: { hideFromDock: v } });
-                        window.keet.overlay.setHideFromDock(v);
+                        window.eave.overlay.setHideFromDock(v);
                       }}
                     />
                   )}
@@ -1540,7 +1540,7 @@ export function SettingsPanel({
                     onChange={(v) => {
                       void savePatch({ behavior: { retainConversationHistory: v } });
                       if (!v) {
-                        void window.keet.conversation?.clear().catch(() => undefined);
+                        void window.eave.conversation?.clear().catch(() => undefined);
                       }
                     }}
                   />
@@ -1552,7 +1552,7 @@ export function SettingsPanel({
                       variant="secondary"
                       size="xs"
                       onClick={() => {
-                        void window.keet.conversation
+                        void window.eave.conversation
                           ?.clear()
                           .then(() => {
                             const cur = useStore.getState();
@@ -2321,7 +2321,7 @@ export function SettingsPanel({
                 setErasingAllData(true);
                 const runErase = onEraseAllData
                   ? onEraseAllData()
-                  : window.keet.app.eraseAllData().then((fresh) => {
+                  : window.eave.app.eraseAllData().then((fresh) => {
                       setSettings(fresh);
                       feedback.success("All local Eave data erased from this device", "app:erased-all");
                     });

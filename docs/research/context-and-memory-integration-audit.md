@@ -1,6 +1,6 @@
 # Eave — Context, Memory, Profile, and Prompt Integration Audit
 
-**Audit scope:** Read-only code & architecture audit of Eave (`/home/starnex/Documents/keet`)  
+**Audit scope:** Read-only code & architecture audit of Eave (`/home/starnex/Documents/eave`)  
 **Status:** Audit complete — **zero application source files modified**
 
 ---
@@ -41,12 +41,12 @@ Every AI answer in Eave—whether triggered automatically from live speech, manu
    - Clicking `Shorter` on the latest answer calls `triggerAnswer(activeQuestionText, { shorter: true, regenerate: true })`.
    - Clicking `Regenerate` on the latest or a previous answer calls `triggerAnswer(question, { regenerate: true })`.
 5. **Onboarding Step 3 sample prompt (`OnboardingModal.tsx:119-149`):**
-   - `handleTrySample()` bypasses `Pipeline` and `useStore` and calls `window.keet.llm.start({ requestId, focus: samplePrompt.trim(), history: [] })` directly. Note that `streamAnswer()` still runs `buildPrompt()` with saved `settings.context`.
+   - `handleTrySample()` bypasses `Pipeline` and `useStore` and calls `window.eave.llm.start({ requestId, focus: samplePrompt.trim(), history: [] })` directly. Note that `streamAnswer()` still runs `buildPrompt()` with saved `settings.context`.
 
 ### IPC, Prompt Construction & Provider Execution (`Main Process`)
 
 1. `Pipeline.answer()` (`pipeline.ts:270-329`) cancels any in-flight stream (`this.answerSeq++`, `this.cancelAnswer?.()`), builds `LlmRequest` with `history: this.history.slice(-12)`, `focus`, and optional `shorter`, notifies `onAnswerStart`, and calls `requestAnswer()` (`src/renderer/src/lib/llm.ts`).
-2. `streamLlm()` passes `{ requestId, history, focus, shorter }` through preload `window.keet.llm.start` (`src/preload/index.ts`) over `IPC.llmStart`.
+2. `streamLlm()` passes `{ requestId, history, focus, shorter }` through preload `window.eave.llm.start` (`src/preload/index.ts`) over `IPC.llmStart`.
 3. `src/main/ipc.ts:238-308` verifies trusted `["control"]` sender, enforces `MAX_CONCURRENT_LLM_STREAMS = 2`, validates payload via `validateLlmRequest()` (`src/shared/ipcValidation.ts:369-399`), and invokes `streamAnswer(getSettings(), validReq, onDelta, controller.signal)`.
 4. `streamAnswer()` (`src/main/llm/index.ts:490-514`) reads active `provider` & `model`, calls `buildPrompt(settings, req)` (`src/main/llm/prompt.ts:54-108`), and executes `executeTimedStream()` (`MAX_TOKENS = 1024`, idle timeout `35s`, total timeout `120s`) targeting `streamAnthropic`, `streamGemini`, or `streamOpenAiCompatible`.
 5. Diagnostics (`src/main/diagnostics.ts`) record timestamps, latency breakdown, token usage, and error categories via `sanitizeRequestMetric()` — **never prompt text, transcript text, or answer text**.
@@ -606,7 +606,7 @@ Phase 3 introduced pre-flight context budgeting and intelligent history reductio
 
 ## 17. Phase 4 Status Summary (Session Lifecycle & Conversation Isolation)
 
-Phase 4 has been implemented on top of Phases 1–3; detailed architecture and verification notes are documented in [phase4-session-lifecycle-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-implementation.md).
+Phase 4 has been implemented on top of Phases 1–3; detailed architecture and verification notes are documented in [phase4-session-lifecycle-implementation.md](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-implementation.md).
 
 - **Explicit lifecycle state machine (`idle -> starting -> active -> stopping -> ended`):** Enforced in `Pipeline` (`src/renderer/src/lib/pipeline.ts`) with UUID `sessionId`, monotonic `sessionGeneration`, idempotent start/stop handling, failed-start cleanup to `ended`, and explicit pause/resume vs end/new-session separation.
 - **Cross-layer isolation & race protection:** Added `sessionId`/`sessionGeneration` checks across `Pipeline`, `useStore`, `IPC.llmInvalidateSession`, `main/ipc.ts` (`senderSessionGeneration`, `latestOverlayGeneration`), `executeWithContextBudgetRetry` (`isSessionValid`), `shouldAcceptOverlaySync` (`src/shared/sessionSync.ts`), and `OverlayApp` (plus `sourceSessionId` matching on `Shorter`/`Regenerate`).
@@ -617,7 +617,7 @@ Phase 4 has been implemented on top of Phases 1–3; detailed architecture and v
 
 ## 18. Phase 5 Status Summary (Persistent Profile vs Session Context)
 
-Phase 5 has been implemented on top of Phases 1–4; detailed schema, security, prompt, and UI notes are documented in [phase5-persistent-profile-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase5-persistent-profile-implementation.md).
+Phase 5 has been implemented on top of Phases 1–4; detailed schema, security, prompt, and UI notes are documented in [phase5-persistent-profile-implementation.md](file:///home/starnex/Documents/eave/docs/research/phase5-persistent-profile-implementation.md).
 
 - **Persistent profile model & migration (`src/shared/profile.ts`, `src/main/settings.ts`):** Added validated local `UserProfile` (`role`, `background`, `skills`, `ongoingContext`, `communicationStyle`, `notes`) with bounded field/total limits (`12,000` chars), secret detection, malformed-input recovery, and idempotent v1 migration from legacy `context.role`/`context.resume`.
 - **Ephemeral session context (`SessionContext`, `Pipeline`, `useStore`):** Added in-memory `focus` + `instructions` per active session that clear on session end/new-session/restart while surviving pause/resume and never mutating persistent profile fields.
@@ -629,7 +629,7 @@ Phase 5 has been implemented on top of Phases 1–4; detailed schema, security, 
 
 ## 19. Phase 6 Status Summary (Rolling Conversation Summaries)
 
-Phase 6 has been implemented on top of Phases 1–5; detailed architecture, safeguards, and verification notes are documented in [phase6-rolling-summary-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase6-rolling-summary-implementation.md).
+Phase 6 has been implemented on top of Phases 1–5; detailed architecture, safeguards, and verification notes are documented in [phase6-rolling-summary-implementation.md](file:///home/starnex/Documents/eave/docs/research/phase6-rolling-summary-implementation.md).
 
 - **Session-scoped summary model (`src/shared/summary.ts`, `src/shared/types.ts`):** Added validated `RollingConversationSummary` (`schemaVersion: 1`) with structured attributed sections (`objective`, `establishedFacts`, `decisions`, `openQuestions`, `constraints`, `importantEntities`, `nextSteps`), strict bounds, and secret filtering (`looksLikeSecretValue`), paired with monotonic `ConversationTurn.seq` tracking.
 - **Incremental non-recursive generation (`src/main/llm/summarizer.ts`, `src/main/llm/index.ts`, `src/main/ipc.ts`):** Runs asynchronously after completed answers via `IPC.llmSummarize` (`activeSummaries` map isolated from `activeLlm`) whenever `>= 4` unsummarized turns (or `>= 2` turns totaling `>= 2,400` chars) sit older than the verbatim trailing `6`-turn recent window, reusing all 7 provider adapters with configured active credentials.
@@ -641,7 +641,7 @@ Phase 6 has been implemented on top of Phases 1–5; detailed architecture, safe
 
 ## 20. Phase 7 Status Summary (End-to-End Integration, Reliability & Privacy Hardening)
 
-Phase 7 systematically audited and hardened Phases 1–6 across the renderer, preload, IPC, main process, prompt builder, token budgeter, summarizer, overlay boundaries, and Claude's UI/UX implementation (`bf1e377`, `5953232`); full findings and verification results are documented in [phase7-integration-reliability-implementation.md](file:///home/starnex/Documents/keet/docs/research/phase7-integration-reliability-implementation.md).
+Phase 7 systematically audited and hardened Phases 1–6 across the renderer, preload, IPC, main process, prompt builder, token budgeter, summarizer, overlay boundaries, and Claude's UI/UX implementation (`bf1e377`, `5953232`); full findings and verification results are documented in [phase7-integration-reliability-implementation.md](file:///home/starnex/Documents/eave/docs/research/phase7-integration-reliability-implementation.md).
 
 - **Hardening fixes applied:** Fixed mid-startup cancellation state sync, added `sourceSessionId` on banner `retry-answer`, and added zero-copy backward transcript scan in `ControlApp.tsx`; added `audioStartSeq` cancellation guards across `startSession()` and `resumeListening()` in `Pipeline`; triggered eligible rolling summaries in listen-only (`autoAnswer: false` / non-question) sessions, enforced exact `summaryVersion`/`lastSummarizedTurnSeq` validation, and prevented cancelled summary jobs from triggering failure cooldowns in `Pipeline`; added `AbortSignal` `Promise.race` protection in `generateRollingSummaryWithTransport`; reserved up to 35% of remaining context-block headroom for rolling summaries when competing against large profiles in `budgetConversation()`; unified `senderSessionGeneration` tracking and `destroyed` cleanup in `src/main/ipc.ts`.
 - **UI/UX integration fixes:** Restored missing accent/shadow CSS tokens (`--accent-hover`, `--accent-fg`, `--accent-tint`, `--accent-text`, `--shadow-{popover,dialog,toast,overlay}`) in `src/renderer/src/index.css` + `tailwind.config.cjs`, stabilized `Dialog` input focus on re-renders, fixed `Switch` `<button role="switch">` label duplication & disabled behavior, restored `Toast` `pointer-events-auto`, and fixed `Combobox`/`Disclosure` interaction edge cases.
@@ -651,7 +651,7 @@ Phase 7 systematically audited and hardened Phases 1–6 across the renderer, pr
 
 ## 21. CV Studio & T3 Live Career Context Lineage Summary
 
-Following the approved Career Workspace & CV Studio implementation (see [career-workspace-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/career-workspace-implementation-report.md)):
+Following the approved Career Workspace & CV Studio implementation (see [career-workspace-implementation-report.md](file:///home/starnex/Documents/eave/docs/research/career-workspace-implementation-report.md)):
 
 - **SessionContext CV Lineage (`src/shared/types.ts`, `src/shared/profile.ts`, `src/shared/ipcValidation.ts`):** Extended ephemeral `SessionContext` additively with bounded optional `sourceCvVersionId`, `sourceCvName`, and `sourcePrepId` fields. These fields are validated in `validateLlmRequest` (`ipcValidation.ts`), displayed as a subtle active `CV:` badge inside Control's `LivePanel.tsx`, and cleared automatically with session resets (`useStore.syncSession`).
 - **CV-Version-Aware Live Injection (`src/shared/careerContext.ts`, `src/main/llm/prompt.ts`, `src/main/llm/index.ts`, `src/shared/diagnostics.ts`):** When Career Memory injection is enabled and permitted for the active conversation mode (`lecture` remains excluded by default), `selectCareerContextBlocks` resolves `sessionContext.sourceCvVersionId` against active non-archived CV drafts in `MasterProfile.cvDrafts` (or v1 `resumeVersions`), uses that draft's target role/company for relevance ranking, injects a bounded excerpt of the selected approved CV version under anti-override system rules, and records content-free `sourceCvVersionId` on `RequestMetricRecord` diagnostics while preserving all Tier 1 `budgetConversation` protections for rolling summaries and reserved output tokens.

@@ -23,6 +23,7 @@ import {
   type InterviewSession,
 } from "@shared/interview";
 import type { RendererSettings } from "@shared/types";
+import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { useStore } from "../store";
 import {
   launchInterviewSession,
@@ -479,7 +480,7 @@ export function InterviewPrepWorkspace({
     setSavingConfig(true);
     try {
       const payload = buildDraftConfigPayload();
-      const updated = await window.keet.interview.saveConfig(payload);
+      const updated = await window.eave.interview.saveConfig(payload);
       onCareerUpdated?.(updated);
       if (isMasterProfile(updated) && updated.interviewConfigs?.[0]) {
         setEditingConfigId(updated.interviewConfigs[0].id);
@@ -1320,9 +1321,13 @@ export function InterviewPrepWorkspace({
                     compact
                   />
                 </div>
-                <p className="font-caption1 text-ink-secondary line-clamp-5 whitespace-pre-wrap leading-relaxed">
-                  {linkedPrepPack.contentMarkdown}
-                </p>
+                <div className="max-h-36 overflow-hidden">
+                  <AnswerMarkdown
+                    content={linkedPrepPack.contentMarkdown}
+                    compact
+                    className="font-caption1"
+                  />
+                </div>
               </Card>
             ) : (
               <Card variant="borderless" className="p-4 space-y-1.5">
@@ -1546,7 +1551,7 @@ export function InterviewPrepWorkspace({
                               aria-label={`Delete ${cfg.title}`}
                               className="p-1 rounded text-ink-muted hover:text-state-error"
                               onClick={() => {
-                                void window.keet.interview
+                                void window.eave.interview
                                   .deleteConfig(cfg.id)
                                   .then((updated) => onCareerUpdated?.(updated));
                               }}
@@ -1806,7 +1811,7 @@ export function InterviewPrepWorkspace({
                 if (!pendingDeleteSession) return;
                 const { id } = pendingDeleteSession;
                 setPendingDeleteSession(null);
-                void window.keet.interview.deleteSession(id).then((updated) => {
+                void window.eave.interview.deleteSession(id).then((updated) => {
                   onCareerUpdated?.(updated);
                   feedback.info("Deleted session from history", "session:deleted");
                 });

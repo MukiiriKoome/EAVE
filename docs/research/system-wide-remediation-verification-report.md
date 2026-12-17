@@ -1,13 +1,13 @@
 # Eave — System-Wide Audit Remediation Verification Report
 
-**Tracker:** [system-wide-remediation-tracker.md](file:///home/starnex/Documents/keet/docs/research/system-wide-remediation-tracker.md)  
-**Implementation Report:** [system-wide-remediation-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/system-wide-remediation-implementation-report.md)
+**Tracker:** [system-wide-remediation-tracker.md](file:///home/starnex/Documents/eave/docs/research/system-wide-remediation-tracker.md)  
+**Implementation Report:** [system-wide-remediation-implementation-report.md](file:///home/starnex/Documents/eave/docs/research/system-wide-remediation-implementation-report.md)
 
 ---
 
 ## 1. Automated Verification Matrix
 
-All checks below ran after implementing code changes on an isolated Linux workspace (using temporary `--user-data-dir` folders for Electron runs; `~/.config/keet` was never modified or accessed).
+All checks below ran after implementing code changes on an isolated Linux workspace (using temporary `--user-data-dir` folders for Electron runs; `~/.config/eave` was never modified or accessed).
 
 | Check / Suite | Command | Outcome | Key Observed Evidence |
 | :--- | :--- | :--- | :--- |

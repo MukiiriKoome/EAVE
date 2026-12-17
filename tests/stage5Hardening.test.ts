@@ -865,7 +865,7 @@ test("DEF-07: Cloud STT cancellation aborts pending requests cleanly and rejects
 test("DEF-08: settingsPersistence enforces 0600 modes, validates legacy migration, bounds file size, and shields .bak", () => {
   const root = mkdtempSync(join(tmpdir(), "eave-def08-"));
   try {
-    const legacyDir = join(root, "keet");
+    const legacyDir = join(root, "eave");
     const targetDir = join(root, "Eave");
     const legacyFile = join(legacyDir, "settings.json");
     const targetFile = join(targetDir, "settings.json");

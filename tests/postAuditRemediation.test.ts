@@ -669,7 +669,7 @@ test("Wave 1: IPv6/loopback/external-URL validation, zero outbound HTTP when unc
 });
 
 test("writeJsonAtomicDurable preserves .bak on corrupt primary and cleans temp file when validate fails", () => {
-  const dir = mkdtempSync(join(tmpdir(), "keet-atomic-durable-"));
+  const dir = mkdtempSync(join(tmpdir(), "eave-atomic-durable-"));
   const target = join(dir, "state.json");
   try {
     writeJsonAtomicDurable(target, { ok: 1, name: "good" });
@@ -702,7 +702,7 @@ test("writeJsonAtomicDurable preserves .bak on corrupt primary and cleans temp f
 });
 
 test("pauseActiveSessionsOnWindowClose pauses active sessions vs recoverActiveSessionsInStore interrupting them, and .bak notice tracks recovery", () => {
-  const dir = mkdtempSync(join(tmpdir(), "keet-lifecycle-pause-"));
+  const dir = mkdtempSync(join(tmpdir(), "eave-lifecycle-pause-"));
   const careerFile = join(dir, "career-profile.json");
   setCareerStorePathForTests(careerFile);
   try {
@@ -804,7 +804,7 @@ test("pauseActiveSessionsOnWindowClose pauses active sessions vs recoverActiveSe
 });
 
 test("conversationStore caps turns/answers, scrubs secrets, rejects interview persona, recovers from .bak, and clears cleanly", () => {
-  const dir = mkdtempSync(join(tmpdir(), "keet-conv-store-"));
+  const dir = mkdtempSync(join(tmpdir(), "eave-conv-store-"));
   const storeFile = join(dir, "conversation-history.json");
   setConversationStorePathForTests(storeFile);
   try {

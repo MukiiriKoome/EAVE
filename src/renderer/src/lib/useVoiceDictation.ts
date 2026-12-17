@@ -261,10 +261,10 @@ export function useVoiceDictation(opts: {
     if (
       curSettings.stt.provider === "local-whisper" &&
       typeof window !== "undefined" &&
-      window.keet?.whisper?.getStatus
+      window.eave?.whisper?.getStatus
     ) {
       try {
-        const whisperStatus = await window.keet.whisper.getStatus(curSettings.stt.model);
+        const whisperStatus = await window.eave.whisper.getStatus(curSettings.stt.model);
         if (whisperStatus.state !== "ready") {
           setError({
             message:

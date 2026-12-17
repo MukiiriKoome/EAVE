@@ -272,7 +272,7 @@ export function CareerWorkspace({
 
   useEffect(() => {
     let mounted = true;
-    window.keet.career
+    window.eave.career
       .get()
       .then((loaded) => {
         if (mounted) setCareer(loaded);
@@ -280,7 +280,7 @@ export function CareerWorkspace({
       .catch(() => {
         if (mounted) setCareer(createDefaultMasterProfile());
       });
-    const off = window.keet.career.onChanged((updated) => {
+    const off = window.eave.career.onChanged((updated) => {
       if (mounted) setCareer(updated);
     });
     return () => {
@@ -298,7 +298,7 @@ export function CareerWorkspace({
       setSaving(true);
       setSaveFailed(false);
       try {
-        const persisted = await window.keet.career.save(next);
+        const persisted = await window.eave.career.save(next);
         setCareer(persisted);
         setSaveFailed(false);
         if (toastMsg) {
@@ -342,7 +342,7 @@ export function CareerWorkspace({
       setRunning(true);
       setPendingConsent(false);
       try {
-        const res = await window.keet.career.runWorkflow({
+        const res = await window.eave.career.runWorkflow({
           ...reqWithoutId,
           requestId: reqId,
         });
@@ -375,7 +375,7 @@ export function CareerWorkspace({
 
   const cancelWorkflow = useCallback((): void => {
     if (activeReqIdRef.current) {
-      window.keet.career.cancelWorkflow(activeReqIdRef.current);
+      window.eave.career.cancelWorkflow(activeReqIdRef.current);
       activeReqIdRef.current = "";
     }
     setRunning(false);
@@ -663,7 +663,7 @@ export function CareerWorkspace({
     }
     setLoadingOriginalKey(cacheKey);
     try {
-      const res = await window.keet.documents.readOriginalPreview({
+      const res = await window.eave.documents.readOriginalPreview({
         storedFileId: doc.storedFileId,
         fileName: doc.fileName,
         format: doc.format,
@@ -1108,7 +1108,7 @@ export function CareerWorkspace({
   );
 
   const handlePopOutOriginalDocument = useCallback(async (doc: MasterSourceDocument) => {
-    const res = await window.keet.documents.openOriginal({
+    const res = await window.eave.documents.openOriginal({
       storedFileId: doc.storedFileId,
       fileName: doc.fileName,
       format: doc.format,
@@ -1149,7 +1149,7 @@ export function CareerWorkspace({
         !nextDocs.some((d) => d.storedFileId === doc.storedFileId)
       ) {
         try {
-          await window.keet.documents.deleteOriginal(doc.storedFileId);
+          await window.eave.documents.deleteOriginal(doc.storedFileId);
         } catch {
           // Best-effort file cleanup.
         }
@@ -1426,7 +1426,7 @@ export function CareerWorkspace({
         payloadContent = exportResumeToMarkdown(content);
       }
 
-      const res = await window.keet.career.exportFile({
+      const res = await window.eave.career.exportFile({
         suggestedName: baseName,
         content: payloadContent,
         format,
@@ -1449,7 +1449,7 @@ export function CareerWorkspace({
     const docName = currentTailoredDraft?.name || masterDraft?.name || "Master CV";
     const htmlContent = exportResumeToAtsHtml(docName, content);
 
-    const res = await window.keet.career.printCv(htmlContent);
+    const res = await window.eave.career.printCv(htmlContent);
     if (!res.ok && res.error) {
       feedback.toast(res.error, { tone: "error" });
     }

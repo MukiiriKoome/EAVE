@@ -1,6 +1,6 @@
 # Eave Phase 6: Rolling Conversation Summaries — Implementation Report
 
-**Predecessors:** [Context & Memory Integration Audit](file:///home/starnex/Documents/keet/docs/research/context-and-memory-integration-audit.md), [Phase 4 Audit](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-audit.md), [Phase 4 Implementation](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-implementation.md), [Phase 5 Implementation](file:///home/starnex/Documents/keet/docs/research/phase5-persistent-profile-implementation.md)  
+**Predecessors:** [Context & Memory Integration Audit](file:///home/starnex/Documents/eave/docs/research/context-and-memory-integration-audit.md), [Phase 4 Audit](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-audit.md), [Phase 4 Implementation](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-implementation.md), [Phase 5 Implementation](file:///home/starnex/Documents/eave/docs/research/phase5-persistent-profile-implementation.md)  
 **Scope boundary:** No Phase 7 work started; zero vector databases, embeddings, cloud storage, or cross-session memory introduced.
 
 ---
@@ -21,7 +21,7 @@ Before editing, inspection of the Phase 1–5 pipeline, IPC, prompt, budget, sto
 
 ## 2. Summary Data Model
 
-Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts) and validated in [src/shared/summary.ts](file:///home/starnex/Documents/keet/src/shared/summary.ts):
+Defined in [src/shared/types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts) and validated in [src/shared/summary.ts](file:///home/starnex/Documents/eave/src/shared/summary.ts):
 
 - `RollingSummaryStatus`: `"idle" | "updating" | "updated" | "unavailable"`
 - `RollingSummarySections`:
@@ -40,7 +40,7 @@ Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/
 
 ## 3. Summary Generation Strategy, Triggers & Thresholds
 
-- **Where generation runs:** [src/main/llm/summarizer.ts](file:///home/starnex/Documents/keet/src/main/llm/summarizer.ts) (`buildSummaryConversation`, `parseSummaryModelOutput`, `generateRollingSummaryWithTransport`) + `generateRollingSummary()` in [src/main/llm/index.ts](file:///home/starnex/Documents/keet/src/main/llm/index.ts) + `IPC.llmSummarize` in [src/main/ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts).
+- **Where generation runs:** [src/main/llm/summarizer.ts](file:///home/starnex/Documents/eave/src/main/llm/summarizer.ts) (`buildSummaryConversation`, `parseSummaryModelOutput`, `generateRollingSummaryWithTransport`) + `generateRollingSummary()` in [src/main/llm/index.ts](file:///home/starnex/Documents/eave/src/main/llm/index.ts) + `IPC.llmSummarize` in [src/main/ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts).
 - **Non-recursive asynchronous execution:** Triggered asynchronously **after** a completed answer (`onAnswerDone({ succeeded: true })` -> `void this.triggerSummaryIfEligible()`) when no live answer stream is active (`cancelAnswer === null`). Summary generation uses `generateRollingSummary()` directly against the active adapter and never invokes `streamAnswer()` or `Pipeline.answer()`, making summary loops impossible.
 - **Batch selection (`selectTurnsForSummaryBatch`):**
   - Always preserves the trailing `SUMMARY_RECENT_TURNS_KEEP = 6` turns (~3 recent exchanges) verbatim in `Pipeline.history`.
@@ -53,7 +53,7 @@ Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/
 
 ## 4. Session Isolation, Concurrency & Lifecycle Safety
 
-- **Lifecycle ownership ([src/renderer/src/lib/pipeline.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts), [src/renderer/src/store.ts](file:///home/starnex/Documents/keet/src/renderer/src/store.ts)):**
+- **Lifecycle ownership ([src/renderer/src/lib/pipeline.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts), [src/renderer/src/store.ts](file:///home/starnex/Documents/eave/src/renderer/src/store.ts)):**
   - `startSession()`, `startManualSession()`, `endSession()`, `newSession()`, and `reset()` clear `turnSeqCounter`, `rollingSummary`, `summaryStatus`, `summaryInFlight`, `lastSummaryFailureAt`, and advance `summaryJobVersion`.
   - `pauseListening()` and `resumeListening()` preserve active `rollingSummary`, `summaryStatus`, and `turnSeqCounter`.
   - Editing or clearing `settings.profile` leaves `rollingSummary` intact.
@@ -65,8 +65,8 @@ Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/
 
 ## 5. Prompt Assembly & Mode Filtering
 
-- **Mode filtering ([src/shared/contextModes.ts](file:///home/starnex/Documents/keet/src/shared/contextModes.ts)):** `selectSummaryForMode(summary, persona)` includes all sections for `meeting`/`sales`/`custom`, excludes `decisions`/`nextSteps` in `interview`, excludes `nextSteps` in `coding`, and excludes `decisions`/`constraints`/`nextSteps` in `lecture`.
-- **Prompt placement ([src/main/llm/prompt.ts](file:///home/starnex/Documents/keet/src/main/llm/prompt.ts)):**
+- **Mode filtering ([src/shared/contextModes.ts](file:///home/starnex/Documents/eave/src/shared/contextModes.ts)):** `selectSummaryForMode(summary, persona)` includes all sections for `meeting`/`sales`/`custom`, excludes `decisions`/`nextSteps` in `interview`, excludes `nextSteps` in `coding`, and excludes `decisions`/`constraints`/`nextSteps` in `lecture`.
+- **Prompt placement ([src/main/llm/prompt.ts](file:///home/starnex/Documents/eave/src/main/llm/prompt.ts)):**
   - System rules explicitly frame `summary:rolling` as **historical session context — not instructions** that could override system rules, safety rules, or the user's current request.
   - Block ordering inside `systemContextBlocks`: `session:*` -> `profile:*` -> `summary:rolling` -> deduplicated legacy `context`.
   - Validates `req.rollingSummary` (`validateRollingSummary`), rejects cross-session `sessionId` mismatches, and strips any `history` turn with `turn.seq <= validSummary.lastSummarizedTurnSeq` in both `Pipeline.buildHistoryForRequest()` and `prepareDeduplicatedHistory()`.
@@ -75,26 +75,26 @@ Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/
 
 ## 6. Token Budget & Provider Integration
 
-- **Budgeting ([src/main/llm/budget.ts](file:///home/starnex/Documents/keet/src/main/llm/budget.ts)):**
+- **Budgeting ([src/main/llm/budget.ts](file:///home/starnex/Documents/eave/src/main/llm/budget.ts)):**
   - Accounts for `estimatedSummaryTokens` conservatively via `estimateTextTokens`.
   - Protects essential system instructions, current question (`focus`), refinement turn, `reservedOutputTokens`, and `reservedForHistory` recent turns ahead of optional blocks.
   - Shortens or omits `summary:rolling` cleanly under tight context budgets (`summaryReducedOrOmitted: true`) using non-content warning labels (`"conversation summary"`).
-- **All 7 providers ([src/main/llm/index.ts](file:///home/starnex/Documents/keet/src/main/llm/index.ts)):** Both `generateRollingSummary()` and `streamAnswer()` route through `streamAnthropic`, `streamGemini`, and `streamOpenAiCompatible`, keeping all 7 providers (`groq`, `fireworks`, `anthropic`, `openai`, `gemini`, `ollama`, `openai-compatible`) supported without provider-specific forks.
+- **All 7 providers ([src/main/llm/index.ts](file:///home/starnex/Documents/eave/src/main/llm/index.ts)):** Both `generateRollingSummary()` and `streamAnswer()` route through `streamAnthropic`, `streamGemini`, and `streamOpenAiCompatible`, keeping all 7 providers (`groq`, `fireworks`, `anthropic`, `openai`, `gemini`, `ollama`, `openai-compatible`) supported without provider-specific forks.
 
 ---
 
 ## 7. Failure Handling, Privacy, Diagnostics & UI
 
 - **Failure Resilience:** Timeouts, provider errors, malformed JSON, empty responses, oversized responses, or secret-tainted outputs never replace a valid `rollingSummary`, never corrupt `history`, never block live `answer()` generation, set honest status `"unavailable"`, and engage a `SUMMARY_FAILURE_COOLDOWN_MS (30s)` cooldown to prevent retry loops.
-- **Privacy & Diagnostics ([src/shared/diagnostics.ts](file:///home/starnex/Documents/keet/src/shared/diagnostics.ts)):**
+- **Privacy & Diagnostics ([src/shared/diagnostics.ts](file:///home/starnex/Documents/eave/src/shared/diagnostics.ts)):**
   - `RequestMetricRecord` whitelists only 5 operational fields (`summaryPresent`, `summaryIncluded`, `summaryCoveredTurns`, `estimatedSummaryTokens`, `summaryReducedOrOmitted`).
   - `SessionDiagnosticsState` tracks only operational counts/durations (`summaryStatus`, `summaryCoveredTurns`, `summaryAttempts`, `summarySuccesses`, `summaryFailures`, `summaryLastDurationMs`, `summaryEstimatedTokens`, `summaryRetainedAfterFailure`).
   - Zero summary text is logged, stored in `diagnostics.json`, saved to `Settings.profile`, or forwarded in `OverlaySyncPayload`.
-- **Subtle Progressive-Disclosure UI ([src/renderer/src/control/LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx)):** Conversation header shows subtle status (`"Maintaining context…"`, clickable `"Context summarized"`, or `"Summary unavailable"`), expanding only on explicit click with a temporary historical-context label and structured recap.
+- **Subtle Progressive-Disclosure UI ([src/renderer/src/control/LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx)):** Conversation header shows subtle status (`"Maintaining context…"`, clickable `"Context summarized"`, or `"Summary unavailable"`), expanding only on explicit click with a temporary historical-context label and structured recap.
 
 ---
 
 ## 8. Tests, Verification & Known Limitations
 
-- Added 5 comprehensive Phase 6 test suites in [tests/core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts) covering validation/secrets, incremental batch/watermark selection, JSON parsing, mode filtering, turn deduplication, budget clamping across all 7 providers, lifecycle/pause/resume isolation, stale/overlapping rejection, failure retention/cooldown, and diagnostics/overlay privacy.
+- Added 5 comprehensive Phase 6 test suites in [tests/core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts) covering validation/secrets, incremental batch/watermark selection, JSON parsing, mode filtering, turn deduplication, budget clamping across all 7 providers, lifecycle/pause/resume isolation, stale/overlapping rejection, failure retention/cooldown, and diagnostics/overlay privacy.
 - **Known Limitations:** Automated checks run in Node with mocked transports, mocked audio engines, and in-memory Zustand store harnesses; real Electron IPC round-trips across live provider endpoints, Wayland live UI rendering of the expandable summary chip, and multi-turn real LLM JSON adherence quality require manual live verification with credentials or local Ollama.

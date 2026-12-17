@@ -246,7 +246,7 @@ const NAV_ITEMS = [
 
 | Section | Current | Issues | Fix |
 |---------|---------|--------|-----|
-| **General** | Status + Test + Reset | "Guided setup" button only if `onOpenOnboarding` prop passed | Always show; wire to `window.keet.app.openOnboarding()` |
+| **General** | Status + Test + Reset | "Guided setup" button only if `onOpenOnboarding` prop passed | Always show; wire to `window.eave.app.openOnboarding()` |
 | **Appearance** | Theme cards (3), Opacity/Font sliders, Click-through toggle | Theme cards = radio group but built as buttons | Use `<fieldset><legend>Theme</legend><RadioGroup>` |
 | **AI Providers** | Delegated to `AiProvidersPanel` | — | See §3.2 |
 | **Audio** | AudioCheck + toggles + VAD details | `details` element for advanced — native but unstyled | Replace with `Disclosure` component matching design system |

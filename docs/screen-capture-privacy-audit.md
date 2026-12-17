@@ -23,7 +23,7 @@ _Audit date: 2026-12-02 · Scope: Read-only technical audit (no code changes)_
 ## 2. Direct Answers to Core Audit Questions
 
 1. **Is Eave currently attempting to exclude its overlay from screen captures?**
-   **Yes.** `createOverlayWindow()` calls `overlayWindow.setContentProtection(settings.overlay.contentProtection)` (`src/main/windows.ts:110`), and Settings calls `window.keet.overlay.setContentProtection(v)` (`SettingsPanel.tsx:346`).
+   **Yes.** `createOverlayWindow()` calls `overlayWindow.setContentProtection(settings.overlay.contentProtection)` (`src/main/windows.ts:110`), and Settings calls `window.eave.overlay.setContentProtection(v)` (`SettingsPanel.tsx:346`).
 2. **Does protection apply to the floating overlay, main window, or both?**
    **Floating overlay only.** `createControlWindow()` (`src/main/windows.ts:32-66`) never calls `setContentProtection()`.
 3. **Does Eave remain visible locally when protection is enabled?**

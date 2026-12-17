@@ -47,11 +47,11 @@ export async function transcribeUtterance(
     const wav = encodeWav16(samples16k, 16000);
     const requestId = meta?.requestId?.trim() || crypto.randomUUID();
     const onAbort = (): void => {
-      window.keet?.stt?.cancel?.(requestId);
+      window.eave?.stt?.cancel?.(requestId);
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const res = await window.keet.stt.transcribe({
+      const res = await window.eave.stt.transcribe({
         provider,
         model,
         language,

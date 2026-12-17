@@ -1,7 +1,7 @@
 # Eave — Provider Connection-Test Routing & Reliability Verification
 
 **Date:** 2026-12-03  
-**Repository:** `/home/starnex/Documents/keet`  
+**Repository:** `/home/starnex/Documents/eave`  
 **Scope:** Cross-provider connection testing, independent health state, error attribution, model discovery isolation, and regression tests.
 
 ---
@@ -18,7 +18,7 @@ Tracing the full call chain from UI to main process revealed both a **live proce
 
 1. **Stale Preload & Main Process During `electron-vite dev`:**
    - Inspection (`ps aux`) showed an earlier `electron-vite dev` instance (`PID 80678` / Electron `PID 80700`) had been running since `16:49`—prior to the new provider/diagnostics code written between `17:09` and `17:20`.
-   - Vite HMR updated the renderer module (`AiProvidersPanel.tsx`) in place, calling `window.keet.llm.test(provider, model)` and `window.keet.diagnostics.get()`, while Electron kept the `16:49` `out/preload/index.js` (zero-arg `llm.test()`) and `out/main/index.js` (`testLlmConnection(getSettings())` testing only the active provider `gemini`, and `listProviderModels` returning static/fallback lists for non-Gemini providers).
+   - Vite HMR updated the renderer module (`AiProvidersPanel.tsx`) in place, calling `window.eave.llm.test(provider, model)` and `window.eave.diagnostics.get()`, while Electron kept the `16:49` `out/preload/index.js` (zero-arg `llm.test()`) and `out/main/index.js` (`testLlmConnection(getSettings())` testing only the active provider `gemini`, and `listProviderModels` returning static/fallback lists for non-Gemini providers).
    - `AiProvidersPanel` trusted the returned `TestConnectionResult` without verifying `res.provider === provider`, so Gemini's error rendered on Groq's card while Groq's health remained `Not tested`.
 2. **Silent Fallback on Invalid Override (`src/main/ipc.ts` & `src/main/llm/index.ts`):**
    - `IPC.llmTest` coerced any non-matching `provider` argument into `undefined`, causing `testLlmConnection` to silently test `settings.llm.provider` instead of failing loudly.
@@ -33,24 +33,24 @@ Tracing the full call chain from UI to main process revealed both a **live proce
 
 ## 2. Explicit Routing & State Isolation Guarantees
 
-- **Strict Target Resolution ([`resolveConnectionTestTarget`](file:///home/starnex/Documents/keet/src/shared/providers.ts)):**
+- **Strict Target Resolution ([`resolveConnectionTestTarget`](file:///home/starnex/Documents/eave/src/shared/providers.ts)):**
   - When `rawProvider` is omitted (`undefined`), defaults to the active provider.
   - When `rawProvider` is supplied, validates strictly against all 7 `LlmProviderId` values and rejects invalid values **without ever falling back to `settings.llm.provider`**.
-- **Independent Provider Adapter Execution ([`providerService.ts`](file:///home/starnex/Documents/keet/src/main/llm/providerService.ts)):**
+- **Independent Provider Adapter Execution ([`providerService.ts`](file:///home/starnex/Documents/eave/src/main/llm/providerService.ts)):**
   - Dedicated lightweight inference test (`max_tokens: 8`, `"Reply with OK."`, zero transcript/history/personal context) routed explicitly to the requested provider's client, endpoint URL, and key (`groq`, `fireworks`, `gemini`, `anthropic`, `openai`, `ollama`, `openai-compatible`).
-- **Dedicated Connection-Test Error Classification ([`formatConnectionTestError`](file:///home/starnex/Documents/keet/src/shared/feedback.ts)):**
+- **Dedicated Connection-Test Error Classification ([`formatConnectionTestError`](file:///home/starnex/Documents/eave/src/shared/feedback.ts)):**
   - Distinguishes 8 outcomes: `success`, `missing-credentials`, `auth-failed`, `unreachable`, `timeout`, `rate-limited`, `model-unavailable`, and `inference-failed`.
   - Always names the tested provider and scrubs all known keys/tokens.
-- **Independent Health & Model Discovery State ([`shared/diagnostics.ts`](file:///home/starnex/Documents/keet/src/shared/diagnostics.ts), [`main/diagnostics.ts`](file:///home/starnex/Documents/keet/src/main/diagnostics.ts)):**
+- **Independent Health & Model Discovery State ([`shared/diagnostics.ts`](file:///home/starnex/Documents/eave/src/shared/diagnostics.ts), [`main/diagnostics.ts`](file:///home/starnex/Documents/eave/src/main/diagnostics.ts)):**
   - Health states: `not-tested`, `testing`, `connected`, `auth-failed`, `unavailable`, `inference-failed`, plus `testedModelId`, `lastOutcome`, and independent `lastModelDiscoveryStatus` (`not-run` | `live` | `fallback` | `error`).
   - Per-provider sequence counters (`seqCounters` in main, `testSeqRef` in renderer) prevent out-of-order overwrites.
-- **Renderer Routing Mismatch Guard ([`AiProvidersPanel.tsx`](file:///home/starnex/Documents/keet/src/renderer/src/components/AiProvidersPanel.tsx), [`OnboardingModal.tsx`](file:///home/starnex/Documents/keet/src/renderer/src/components/OnboardingModal.tsx)):**
+- **Renderer Routing Mismatch Guard ([`AiProvidersPanel.tsx`](file:///home/starnex/Documents/eave/src/renderer/src/components/AiProvidersPanel.tsx), [`OnboardingModal.tsx`](file:///home/starnex/Documents/eave/src/renderer/src/components/OnboardingModal.tsx)):**
   - Verifies `res.provider === requestedProvider` before attributing any result, alerting clearly if an outdated main/preload runtime is loaded.
   - Clearing stale discovery on key save triggers live discovery immediately once a provider becomes configured.
 
 ---
 
-## 3. Regression Tests Added ([`tests/core.test.ts`](file:///home/starnex/Documents/keet/tests/core.test.ts))
+## 3. Regression Tests Added ([`tests/core.test.ts`](file:///home/starnex/Documents/eave/tests/core.test.ts))
 
 Added two comprehensive Stage 4 integration/unit test suites exercising `createProviderTestCoordinator()`, `createInMemoryHealthTracker()`, `resolveConnectionTestTarget()`, and `formatConnectionTestError()` with endpoint/HTTP interception:
 1. Gemini active → test Groq (asserts only `https://api.groq.com/openai/v1` and Groq key called; active stays Gemini; Groq health `connected`, Gemini stays `not-tested`).

@@ -171,7 +171,7 @@ export function VoiceSettingsPanel({
   const [kokoroBusy, setKokoroBusy] = useState(false);
 
   useEffect(() => {
-    const off = window.keet?.tts?.onKokoroProgress?.((p) => {
+    const off = window.eave?.tts?.onKokoroProgress?.((p) => {
       setKokoroProgress(p);
       if (p.state === "ready" || p.state === "cancelled" || p.state === "error") {
         setKokoroBusy(false);
@@ -251,7 +251,7 @@ export function VoiceSettingsPanel({
   };
 
   const handleInstallKokoro = async (): Promise<void> => {
-    if (!window.keet?.tts?.kokoroInstall) return;
+    if (!window.eave?.tts?.kokoroInstall) return;
     setKokoroBusy(true);
     setKokoroProgress({
       state: "downloading",
@@ -261,7 +261,7 @@ export function VoiceSettingsPanel({
       message: "Preparing Kokoro-82M neural voices (~92 MB)...",
     });
     try {
-      const res = await window.keet.tts.kokoroInstall();
+      const res = await window.eave.tts.kokoroInstall();
       if (res.ok) {
         feedback.success(
           `Kokoro neural voice pack installed (${res.smokeLatencyMs ? `${Math.round(res.smokeLatencyMs / 100) / 10}s check` : "verified"})`,
@@ -282,10 +282,10 @@ export function VoiceSettingsPanel({
   };
 
   const handleVerifyKokoro = async (): Promise<void> => {
-    if (!window.keet?.tts?.kokoroVerify) return;
+    if (!window.eave?.tts?.kokoroVerify) return;
     setKokoroBusy(true);
     try {
-      const res = await window.keet.tts.kokoroVerify();
+      const res = await window.eave.tts.kokoroVerify();
       if (res.ok) {
         feedback.success("Kokoro voice synthesis verified locally", "kokoro:verified");
       } else {
@@ -298,10 +298,10 @@ export function VoiceSettingsPanel({
   };
 
   const handleDeleteKokoro = async (): Promise<void> => {
-    if (!window.keet?.tts?.kokoroDeleteModel) return;
+    if (!window.eave?.tts?.kokoroDeleteModel) return;
     ttsController.stop();
     setKokoroProgress(null);
-    await window.keet.tts.kokoroDeleteModel();
+    await window.eave.tts.kokoroDeleteModel();
     onRefreshStatus();
     feedback.info("Kokoro voice pack removed", "kokoro:deleted");
   };
@@ -480,7 +480,7 @@ export function VoiceSettingsPanel({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => window.keet?.tts?.kokoroCancelInstall?.()}
+                    onClick={() => window.eave?.tts?.kokoroCancelInstall?.()}
                   >
                     <span>Cancel download</span>
                   </Button>

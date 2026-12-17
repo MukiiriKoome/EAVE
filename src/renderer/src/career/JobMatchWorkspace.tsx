@@ -73,7 +73,7 @@ export function JobMatchWorkspace({
   const handleImportJdFile = async (): Promise<void> => {
     setExtractError(null);
     try {
-      const picked = await window.keet.documents.pickAndExtract();
+      const picked = await window.eave.documents.pickAndExtract();
       if (picked.cancelled || !picked.result) return;
       if (!picked.result.ok) {
         setExtractError(picked.result.message);

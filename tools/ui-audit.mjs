@@ -263,7 +263,7 @@ const measure = () => {
   return { violations: V, metrics };
 };
 
-// Launch standalone Electron with isolated temp userData dir (never touches ~/.config/keet), or attach via --cdp
+// Launch standalone Electron with isolated temp userData dir (never touches ~/.config/Eave), or attach via --cdp
 let browser = null;
 let electronApp = null;
 let tempUserDataDir = null;
@@ -274,7 +274,7 @@ if (useCdp) {
   const context = browser.contexts()[0] || await browser.newContext();
   page = context.pages()[0] || await context.newPage();
 } else {
-  tempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keet-ui-audit-'));
+  tempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eave-ui-audit-'));
   fs.writeFileSync(
     path.join(tempUserDataDir, 'settings.json'),
     JSON.stringify({ onboarding: { completed: true, skipped: false } }, null, 2),

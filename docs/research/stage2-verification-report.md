@@ -1,10 +1,10 @@
 # Eave — Stage 1 Closeout & Stage 2 Verification Report
 
 **Date:** 2026-12-03  
-**Repository:** `/home/starnex/Documents/keet`  
+**Repository:** `/home/starnex/Documents/eave`  
 **Host Environment Verified On:** Ubuntu Linux (`x86_64`), GNOME on Wayland  
-**Prerequisite Review:** [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/keet/docs/research/security-reliability-review.md)  
-**Reconciliation Matrix:** [`docs/research/security-review-reconciliation.md`](file:///home/starnex/Documents/keet/docs/research/security-review-reconciliation.md)
+**Prerequisite Review:** [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/eave/docs/research/security-reliability-review.md)  
+**Reconciliation Matrix:** [`docs/research/security-review-reconciliation.md`](file:///home/starnex/Documents/eave/docs/research/security-review-reconciliation.md)
 
 ---
 
@@ -13,61 +13,61 @@
 ### Verification & Working Tree Audit
 - **Git hygiene:** `git diff --check` passed with zero whitespace or conflict-marker errors.
 - **Stage 1 automated baseline:** `npm run typecheck`, `npm run lint`, `npm test` (`23/23` passed), and `npm run build` all exited `0` prior to Stage 2 edits.
-- **Unfinished tasks:** Zero background tasks active; Stage 1 report [`docs/research/stage1-verification-report.md`](file:///home/starnex/Documents/keet/docs/research/stage1-verification-report.md) verified consistent with final Stage 1 edits.
+- **Unfinished tasks:** Zero background tasks active; Stage 1 report [`docs/research/stage1-verification-report.md`](file:///home/starnex/Documents/eave/docs/research/stage1-verification-report.md) verified consistent with final Stage 1 edits.
 - **Decision on `smoke_stage1_wayland.mjs`:** Kept temporary in agent scratch (`/home/starnex/.gemini/antigravity/brain/6f10510b-f510-4cc6-af31-5535a85302b2/scratch/smoke_stage1_wayland.mjs`) and **not** promoted into the repository because it registers stub IPC handlers rather than exercising the compiled `out/main/index.js` entry point.
 
 ---
 
 ## PART B — Stage 2 Security & Reliability Remediation
 
-Every finding in [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/keet/docs/research/security-reliability-review.md) was audited against actual code before editing (see [`docs/research/security-review-reconciliation.md`](file:///home/starnex/Documents/keet/docs/research/security-review-reconciliation.md)). Confirmed and worthwhile remediations were implemented in four focused batches:
+Every finding in [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/eave/docs/research/security-reliability-review.md) was audited against actual code before editing (see [`docs/research/security-review-reconciliation.md`](file:///home/starnex/Documents/eave/docs/research/security-review-reconciliation.md)). Confirmed and worthwhile remediations were implemented in four focused batches:
 
 ### Batch 1 — IPC Payload Validation, Sender/Frame Checks & Content Security Policy
-- **Created [`src/shared/ipcValidation.ts`](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts):**
+- **Created [`src/shared/ipcValidation.ts`](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts):**
   - Zero-dependency runtime guards: `isPlainObject`, `stripDangerousKeys`, `safeDeepMerge`, `sanitizeSettingsPatch`, `validateBooleanArg`, `validateLlmRequest`, `validateSttRequest`, `validateOverlaySyncPayload`, `isAllowedExternalUrl`, and `buildContentSecurityPolicy`.
   - Strips `__proto__`, `constructor`, `prototype`, and any injected `apiKeys`/`encryptedApiKeys` properties; enforces bounds on `overlay.opacity` (`0.3..1`), `overlay.fontSize` (`10..28`), `overlay.bounds`, `capture.vadThreshold` (`0.001..0.5`), `capture.silenceMs` (`100..10000`), and STT WAV buffer size (`<= 25 MB`).
-- **Updated [`src/main/ipc.ts`](file:///home/starnex/Documents/keet/src/main/ipc.ts):**
+- **Updated [`src/main/ipc.ts`](file:///home/starnex/Documents/eave/src/main/ipc.ts):**
   - Added `isTrustedSender(e, allowedRoles)` and `assertTrustedSender(e, allowedRoles)` validating `e.sender` identity (`control` / `overlay` `WebContents`) and `e.senderFrame === e.sender.mainFrame` across all IPC handlers.
   - Restricted privileged operations (`settingsSetApiKey`, `settingsReset`, `sttTranscribe`, `llmTest`, `llmListModels`, `llmStart`, `llmCancel`, `overlayPush`) to `["control"]`.
   - **FIXED (IPC-011):** `settingsSet` handler now filters overlay-sent patches to only allow `overlay.opacity`, `overlay.clickThrough`, and `overlay.fontSize`. Privacy-sensitive `protectMainWindow` and `protectMainWindowUserSet` are stripped when the sender is the overlay window.
-- **Updated [`src/main/index.ts`](file:///home/starnex/Documents/keet/src/main/index.ts):**
+- **Updated [`src/main/index.ts`](file:///home/starnex/Documents/eave/src/main/index.ts):**
   - Attached `session.defaultSession.webRequest.onHeadersReceived` in `setupSession()` to inject `buildContentSecurityPolicy(isDev, devOrigin)` on app document responses (`file://` / dev server origin). Production CSP enables `'wasm-unsafe-eval'`, `blob:` workers, and HuggingFace model downloads while excluding `'unsafe-eval'`.
   - Hardened `setPermissionRequestHandler` to allow `media` / `display-capture` only when requested by Eave's `control` or `overlay` `WebContents`.
 
 ### Batch 2 — Settings Integrity, Backup Recovery & OS Keychain Warning
-- **Updated [`src/shared/types.ts`](file:///home/starnex/Documents/keet/src/shared/types.ts):**
+- **Updated [`src/shared/types.ts`](file:///home/starnex/Documents/eave/src/shared/types.ts):**
   - Added optional `keyStorageEncrypted?: boolean` on `RendererSettings`.
-- **Updated [`src/main/settings.ts`](file:///home/starnex/Documents/keet/src/main/settings.ts):**
+- **Updated [`src/main/settings.ts`](file:///home/starnex/Documents/eave/src/main/settings.ts):**
   - Replaced local recursive `merge()` with `safeDeepMerge()` (`__proto__`/`constructor`/`prototype` protection). Did **not** add an unnecessary async mutex because `getSettings()`, `persist()`, `cache`, and `broadcast()` execute synchronously without `await`.
   - Added pre-overwrite `.bak` backup copy in `persist()` (`copyFileSync(target, "${target}.bak")`) and corrupt-file snapshot (`settings.json.corrupt`) + `.bak` fallback recovery in `getSettings()`.
   - Exposed `keyStorageEncrypted: canEncrypt()` in `toRendererSettings()`.
-- **Updated [`src/renderer/src/control/SettingsPanel.tsx`](file:///home/starnex/Documents/keet/src/renderer/src/control/SettingsPanel.tsx):**
+- **Updated [`src/renderer/src/control/SettingsPanel.tsx`](file:///home/starnex/Documents/eave/src/renderer/src/control/SettingsPanel.tsx):**
   - When `settings.keyStorageEncrypted === false`, displays honest warning `Notice` banners in `Settings → Privacy`, `Settings → API keys`, and `Settings → AI providers` (when cloud/compatible provider selected) plus accurate Reset dialog text instead of claiming local plaintext keys are encrypted.
 
 ### Batch 3 — LLM Total Request Deadlines, Concurrency Cap & Multi-Key Redaction
-- **Updated [`src/main/llm/index.ts`](file:///home/starnex/Documents/keet/src/main/llm/index.ts):**
+- **Updated [`src/main/llm/index.ts`](file:///home/starnex/Documents/eave/src/main/llm/index.ts):**
   - Added `STREAM_TOTAL_TIMEOUT_MS = 120_000` absolute request deadline alongside the existing 35s idle timeout in `streamAnswer()`.
   - Added `collectKnownSecrets(settings)` so `streamAnswer()`, `testLlmConnection()`, and `listProviderModels()` scrub all configured keys in `settings.apiKeys`.
-- **Updated [`src/main/stt/index.ts`](file:///home/starnex/Documents/keet/src/main/stt/index.ts):**
+- **Updated [`src/main/stt/index.ts`](file:///home/starnex/Documents/eave/src/main/stt/index.ts):**
   - Updated error logging/formatting in `transcribeCloud()` to scrub all keys configured at start and finish (`getAllSecrets()`).
-- **Updated [`src/main/ipc.ts`](file:///home/starnex/Documents/keet/src/main/ipc.ts):**
+- **Updated [`src/main/ipc.ts`](file:///home/starnex/Documents/eave/src/main/ipc.ts):**
   - Enforced sender-scoped stream superseding on `IPC.llmStart` (aborts prior active stream from the same sender) plus global cap `MAX_CONCURRENT_LLM_STREAMS = 2` and sender check on `IPC.llmCancel`.
-- **Updated [`src/renderer/src/lib/pipeline.ts`](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts):**
+- **Updated [`src/renderer/src/lib/pipeline.ts`](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts):**
   - Added monotonic `answerSeq` generation guard in `Pipeline.answer()`, `stop()`, and `reset()` so stale callbacks cannot mutate UI state after cancellation or superseding requests.
 
 ### Batch 4 — Audio Lifecycle Cleanup, Pipeline Race Guards & Whisper Worker Teardown
-- **Updated [`src/renderer/src/lib/audio.ts`](file:///home/starnex/Documents/keet/src/renderer/src/lib/audio.ts):**
+- **Updated [`src/renderer/src/lib/audio.ts`](file:///home/starnex/Documents/eave/src/renderer/src/lib/audio.ts):**
   - Wrapped both `AudioProbe.start()` and `AudioEngine.start()` in `try/catch { this.stop(); throw err; }` so `MediaStream` tracks and `AudioContext` instances never leak on partial start failures.
   - Added `AudioContext.onstatechange` auto-resume watchdog when unexpectedly suspended while active, `navigator.mediaDevices` `devicechange` ended-track detection (deduped via `ch.reportedEnded` and removed cleanly on `stop()`), and `MAX_BUFFER_SAMPLES` upper bound in `onaudioprocess`.
   - **FIXED (AUD-011):** `AudioProbe.stop()` now explicitly clears `trackRef.onended = null` before stopping tracks. `AudioEngine.stop()` does the same for each channel's `trackRef`. Prevents listener accumulation over repeated start/stop cycles and ensures cleanup is safe when startup partially fails.
-- **Updated [`src/renderer/src/lib/pipeline.ts`](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts):**
+- **Updated [`src/renderer/src/lib/pipeline.ts`](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts):**
   - Added monotonic `sessionId` counter across `start()`, `stop()`, `warmupLocalWhisper()`, and `handleUtterance()`, plus optional dependency injection (`PipelineDeps`) for deterministic testing while preserving 1-arg construction in `ControlApp.tsx`.
   - **FIXED (AUD-012):** `handleUtterance()` now tracks in-flight transcriptions via `AbortController` array (`transcriptionControllers`). `Pipeline.stop()` aborts all in-flight transcriptions and waits briefly (5s timeout) for promises to settle before clearing state. Uses `Promise.race` with abort signal so transcriptions can be cleanly cancelled. Prevents outstanding operations from affecting stopped or newly started sessions.
-- **Updated [`src/renderer/src/lib/localWhisperClient.ts`](file:///home/starnex/Documents/keet/src/renderer/src/lib/localWhisperClient.ts):**
+- **Updated [`src/renderer/src/lib/localWhisperClient.ts`](file:///home/starnex/Documents/eave/src/renderer/src/lib/localWhisperClient.ts):**
   - Added `onmessageerror` handling, exported `terminateLocalWhisper()`, and attached guarded `window.addEventListener("beforeunload", terminateLocalWhisper)`.
 
 ### Batch 5 — Automated Regression Tests & Build Verification
-Added 4 Stage 2 regression tests in [`tests/core.test.ts`](file:///home/starnex/Documents/keet/tests/core.test.ts):
+Added 4 Stage 2 regression tests in [`tests/core.test.ts`](file:///home/starnex/Documents/eave/tests/core.test.ts):
 1. `Stage 2 ipcValidation strips prototype pollution, enforces bounds, and blocks secrets`
 2. `Stage 2 IPC payload validators and CSP builder enforce strict shapes and policies`
 3. `Stage 2 Pipeline suppresses stale answers and tears down races on stop()`

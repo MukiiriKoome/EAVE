@@ -56,7 +56,7 @@ export function SetupPopover({
 
   useEffect(() => {
     if (!open || settings?.stt.provider !== "local-whisper") return;
-    window.keet?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
+    window.eave?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
   }, [open, settings?.stt.provider, settings?.stt.model]);
 
   const stopAllProbes = (): void => {

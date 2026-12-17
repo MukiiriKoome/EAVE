@@ -175,12 +175,12 @@ export function LiveInterviewSetupPanel({
       setWhisperStatus(null);
       return;
     }
-    window.keet?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
+    window.eave?.whisper?.getStatus?.(settings.stt.model).then(setWhisperStatus).catch(() => undefined);
   }, [settings.stt.provider, settings.stt.model, step]);
 
   useEffect(() => {
     let mounted = true;
-    void window.keet.career
+    void window.eave.career
       .get()
       .then((c) => {
         if (!mounted) return;
@@ -191,7 +191,7 @@ export function LiveInterviewSetupPanel({
         if (mounted) setLoading(false);
       });
 
-    const off = window.keet.career.onChanged((next) => {
+    const off = window.eave.career.onChanged((next) => {
       if (!mounted) return;
       setCareer(next);
     });
@@ -383,7 +383,7 @@ export function LiveInterviewSetupPanel({
   ): Promise<boolean> => {
     setSavingCareer(true);
     try {
-      const saved = await window.keet.career.save(next);
+      const saved = await window.eave.career.save(next);
       setCareer(saved);
       if (toastMsg) feedback.success(toastMsg, "live-interview:cv-imported");
       return true;
@@ -755,7 +755,7 @@ export function LiveInterviewSetupPanel({
                   if (!pendingDeleteLive) return;
                   const id = pendingDeleteLive.id;
                   setPendingDeleteLive(null);
-                  void window.keet.liveInterview.deleteSession(id).then((updated) => {
+                  void window.eave.liveInterview.deleteSession(id).then((updated) => {
                     setCareer(updated);
                     if (reviewingRecordId === id) setReviewingRecordId(null);
                     feedback.info("Deleted Live Interview record", "live-interview:deleted");

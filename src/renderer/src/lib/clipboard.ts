@@ -5,8 +5,8 @@
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
   try {
-    if (window.keet?.app?.copyText) {
-      window.keet.app.copyText(text);
+    if (window.eave?.app?.copyText) {
+      window.eave.app.copyText(text);
       return true;
     }
   } catch {

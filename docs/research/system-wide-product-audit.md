@@ -2,7 +2,7 @@
 
 **Audit Date:** 2026-12-07
 **Repository / Commit Audited:** `b-aragu/EAVE` (`main` at `596b0fa`)
-**Audit Mode:** Strictly Read-Only (no `src/`, `tests/`, packaging, or `~/.config/keet` user data modified)
+**Audit Mode:** Strictly Read-Only (no `src/`, `tests/`, packaging, or `~/.config/eave` user data modified)
 **Methodology:** Static source inspection across main, preload, shared, and renderer processes; full-app Impeccable static UI audit; `npm test` (130/130 tests); and controlled headless Electron + Playwright tests against disposable temporary profiles (`xvfb-run -a`).
 
 ---
@@ -217,7 +217,7 @@ The Phase C.1 redesign (live `MM:SS` clock, `InterviewProgressRail` grouped by F
   - **[P1]** `isAllowedExternalUrl` allows any `http:`/`https:` host (`ipcValidation.ts:1010`), without domain restriction or HTTPS preference.
   - **[P2]** Linux plaintext `apiKeys` fallback when OS Secret Service/keyring is unavailable (`settings.ts:159-169`), plus legacy plaintext keys persisting temporarily in `settings.json.bak`.
   - **[P2]** Overlay WebContents permitted to call `overlaySetContentProtection` / `appSetMainContentProtection` (`ipc.ts:617, 1496`).
-  - **[P3]** Shared `preload/index.ts` exposes full `window.keet` API to overlay renderer; `careerLlm.ts` secret redaction threshold `>= 8` vs `>= 6`.
+  - **[P3]** Shared `preload/index.ts` exposes full `window.eave` API to overlay renderer; `careerLlm.ts` secret redaction threshold `>= 8` vs `>= 6`.
 
 ---
 

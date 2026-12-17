@@ -1,6 +1,6 @@
-# Keet Roadmap
+# Eave Roadmap
 
-This is where Keet is headed. The v0.1 MVP (see the [README](./README.md) for the full "available today" list) already ships the core loop: dual-channel capture, VAD, pluggable local-first STT, pluggable bring-your-own-key streaming LLMs, personas, context injection, and a stealth overlay excluded from screen share.
+This is where Eave is headed. The v0.1 MVP (see the [README](./README.md) for the full "available today" list) already ships the core loop: dual-channel capture, VAD, pluggable local-first STT, pluggable bring-your-own-key streaming LLMs, personas, context injection, and a stealth overlay excluded from screen share.
 
 The items below are drawn deliberately from the best of the existing open-source ecosystem: the strongest ideas from **NexQ**, **Natively**, and **Meetily**, merged into one clean, local-first, MIT-licensed app. None of them are built yet. **Contributions are welcome on any of them**, see [CONTRIBUTING.md](./CONTRIBUTING.md) and open an issue before starting something large so we can align on the approach.
 
@@ -64,10 +64,10 @@ electron-builder pipelines producing signed installers with auto-update for Wind
 
 ## Where these ideas come from
 
-Keet is not a clone of any one product. The roadmap is a merged superset:
+Eave is not a clone of any one product. The roadmap is a merged superset:
 
 - **NexQ** and **Natively** inform the interview-copilot direction: live answers, profile-aware routing, and coding-screen support.
 - **Meetily** informs the meeting-assistant direction: local-first transcription and post-call notes and summaries.
-- **NVIDIA Parakeet** is the flagship local STT engine and the origin of the name (a *keet* is a baby parakeet).
+- **NVIDIA Parakeet** is an inspiring local ASR engine target for future streaming speech improvements.
 
 If you maintain or use one of these projects and see something represented unfairly here, please open an issue; the goal is to credit the ecosystem accurately, not to compete with it dishonestly.

@@ -313,7 +313,7 @@ export function ApplicationsWorkspace({
                           variant="ghost"
                           size="sm"
                           onClick={async () => {
-                            const res = await window.keet.career.exportFile({
+                            const res = await window.eave.career.exportFile({
                               suggestedName: ver.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
                               content: exportResumeToMarkdown(ver.contentMarkdown),
                               format: "md",
@@ -330,7 +330,7 @@ export function ApplicationsWorkspace({
                           variant="ghost"
                           size="sm"
                           onClick={async () => {
-                            const res = await window.keet.career.exportFile({
+                            const res = await window.eave.career.exportFile({
                               suggestedName: ver.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
                               content: exportResumeToAtsHtml(ver.name, ver.contentMarkdown),
                               format: "html",
@@ -347,7 +347,7 @@ export function ApplicationsWorkspace({
                           variant="ghost"
                           size="sm"
                           onClick={async () => {
-                            const res = await window.keet.career.exportFile({
+                            const res = await window.eave.career.exportFile({
                               suggestedName: ver.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
                               content: exportResumeToAtsHtml(ver.name, ver.contentMarkdown),
                               format: "pdf",

@@ -2,13 +2,13 @@
 
 **Date:** 2026-12-06  
 **Branch:** `main` (all uncommitted changes preserved; nothing staged, committed, or pushed)  
-**Companion Audit Report:** [career-experience-streamlining-audit.md](file:///home/starnex/Documents/keet/docs/research/career-experience-streamlining-audit.md)
+**Companion Audit Report:** [career-experience-streamlining-audit.md](file:///home/starnex/Documents/eave/docs/research/career-experience-streamlining-audit.md)
 
 ---
 
 ## 1. What Was Wrong
 
-Phase A read-only inspection identified 12 verified usability, data-integrity, and visual/performance gaps (documented with line numbers and reproduction steps in [career-experience-streamlining-audit.md](file:///home/starnex/Documents/keet/docs/research/career-experience-streamlining-audit.md)):
+Phase A read-only inspection identified 12 verified usability, data-integrity, and visual/performance gaps (documented with line numbers and reproduction steps in [career-experience-streamlining-audit.md](file:///home/starnex/Documents/eave/docs/research/career-experience-streamlining-audit.md)):
 
 1. **`saveCareer` swallowed persistence errors** (`Promise<void>`), causing callers in `CareerWorkspace.tsx`, `EditCVPanel.tsx`, `CvImportModal.tsx`, `CvAiImport.tsx`, `CreateVersionPanel.tsx`, `ImproveWithAIPanel.tsx`, `SyncFromMasterModal.tsx`, and `BackupSyncPanel.tsx` to clear dirty flags, delete local unsaved drafts, switch documents, or close modals even if writing to disk failed, and lacked an in-flight guard against double-click duplicate saves.
 2. **Inconsistent multi-CV default in Interview Prep:** `InterviewPrepWorkspace.tsx` silently defaulted to Master CV even when 2+ usable CVs existed, contradicting `LiveInterviewSetupPanel.tsx`.
@@ -80,39 +80,39 @@ The underlying Career & Session architecture was preserved intact:
 ## 7. Files Modified or Added in This Polish Effort
 
 - **Docs:**
-  - [career-experience-streamlining-audit.md](file:///home/starnex/Documents/keet/docs/research/career-experience-streamlining-audit.md)
-  - [career-experience-streamlining-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/career-experience-streamlining-implementation-report.md)
+  - [career-experience-streamlining-audit.md](file:///home/starnex/Documents/eave/docs/research/career-experience-streamlining-audit.md)
+  - [career-experience-streamlining-implementation-report.md](file:///home/starnex/Documents/eave/docs/research/career-experience-streamlining-implementation-report.md)
 - **Main Process:**
-  - [careerArchive.ts](file:///home/starnex/Documents/keet/src/main/documents/careerArchive.ts)
+  - [careerArchive.ts](file:///home/starnex/Documents/eave/src/main/documents/careerArchive.ts)
 - **Renderer / Career & Control UI:**
-  - [unsavedCvDraft.ts](file:///home/starnex/Documents/keet/src/renderer/src/career/unsavedCvDraft.ts)
-  - [CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx)
-  - [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewPrepWorkspace.tsx)
-  - [InterviewReportView.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewReportView.tsx)
-  - [CvImportModal.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CvImportModal.tsx)
-  - [CvAiImport.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CvAiImport.tsx)
-  - [CreateVersionPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CreateVersionPanel.tsx)
-  - [ImproveWithAIPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/ImproveWithAIPanel.tsx)
-  - [EditCVPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/EditCVPanel.tsx)
-  - [SyncFromMasterModal.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/SyncFromMasterModal.tsx)
-  - [CareerMemoryPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerMemoryPanel.tsx)
-  - [BackupSyncPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/BackupSyncPanel.tsx)
-  - [StartupRecoveryBanner.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/StartupRecoveryBanner.tsx)
-  - [LiveInterviewSetupPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LiveInterviewSetupPanel.tsx)
-  - [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx)
-  - [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx)
-  - [OverlayApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/overlay/OverlayApp.tsx)
-  - [ui.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/ui.tsx)
-  - [index.css](file:///home/starnex/Documents/keet/src/renderer/src/index.css)
+  - [unsavedCvDraft.ts](file:///home/starnex/Documents/eave/src/renderer/src/career/unsavedCvDraft.ts)
+  - [CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx)
+  - [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewPrepWorkspace.tsx)
+  - [InterviewReportView.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewReportView.tsx)
+  - [CvImportModal.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CvImportModal.tsx)
+  - [CvAiImport.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CvAiImport.tsx)
+  - [CreateVersionPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CreateVersionPanel.tsx)
+  - [ImproveWithAIPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/ImproveWithAIPanel.tsx)
+  - [EditCVPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/EditCVPanel.tsx)
+  - [SyncFromMasterModal.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/SyncFromMasterModal.tsx)
+  - [CareerMemoryPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerMemoryPanel.tsx)
+  - [BackupSyncPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/BackupSyncPanel.tsx)
+  - [StartupRecoveryBanner.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/StartupRecoveryBanner.tsx)
+  - [LiveInterviewSetupPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LiveInterviewSetupPanel.tsx)
+  - [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx)
+  - [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx)
+  - [OverlayApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/overlay/OverlayApp.tsx)
+  - [ui.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/ui.tsx)
+  - [index.css](file:///home/starnex/Documents/eave/src/renderer/src/index.css)
 - **Automated Tests & E2E Verification Scripts:**
-  - [careerExperiencePolish.test.ts](file:///home/starnex/Documents/keet/tests/careerExperiencePolish.test.ts) (registered in [core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts))
+  - [careerExperiencePolish.test.ts](file:///home/starnex/Documents/eave/tests/careerExperiencePolish.test.ts) (registered in [core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts))
   - Scratch E2E scripts in `/home/starnex/.gemini/antigravity/brain/6f10510b-f510-4cc6-af31-5535a85302b2/scratch/`: `verify-career-experience-matrix.mjs` (new) and `verify-complete-lifecycle.mjs` (updated for `More CV actions` menu & updated copy).
 
 ---
 
 ## 8. Tests Added
 
-1. **[careerExperiencePolish.test.ts](file:///home/starnex/Documents/keet/tests/careerExperiencePolish.test.ts)** (3 comprehensive `node:test` suites):
+1. **[careerExperiencePolish.test.ts](file:///home/starnex/Documents/eave/tests/careerExperiencePolish.test.ts)** (3 comprehensive `node:test` suites):
    - **11-pattern Synthetic CV Matrix:** Tests `parseResumeText` + `assessCvExtractionQuality` across clean single-column, multipage with repeated page headers, multi-column interleaved skills, nested bullets & certifications, ligature/symbol noise, scanned minimal PDF (`poor`), broken `\uFFFD` encoding (`poor`), duplicate section headings, undated experience roles, out-of-order sections, and full email/phone/GitHub/LinkedIn links.
    - **Version History & Multi-CV Selection:** Tests non-destructive `changeHistory` append/restore and `resolveDefaultCvSelection` across 0, 1, and 2+ usable CVs.
    - **Backup/Archive & Deletion Invariants:** Tests `buildCompleteCareerArchive`, `inspectAndStageCareerBackup`, and `commitStagedBackupRestore` across empty restore, conflict warning + idempotent existing restore, corrupt `.zip`, unsupported `schemaVersion`, plus `applyCvDeletion`, `clearCareerMemoryOnly`, and `clearInterviewHistory`.
@@ -126,7 +126,7 @@ The underlying Career & Session architecture was preserved intact:
 
 ## 9. Exact Verification Results
 
-All checks below ran cleanly after the final source code edit (without modifying or accessing `~/.config/keet`):
+All checks below ran cleanly after the final source code edit (without modifying or accessing `~/.config/eave`):
 
 | Check | Command | Observed Result |
 |---|---|---|

@@ -229,7 +229,7 @@ export function ControlApp(): JSX.Element {
 
   // Load & subscribe to settings + diagnostics.
   useEffect(() => {
-    window.keet.settings
+    window.eave.settings
       .get()
       .then(setSettings)
       .catch((err) => {
@@ -240,19 +240,19 @@ export function ControlApp(): JSX.Element {
           message: `${sanitizeErrorText(err) || "Eave couldn't read saved preferences."} Defaults are active for this session.`,
         });
       });
-    const offSettings = window.keet.settings.onChanged(setSettings);
+    const offSettings = window.eave.settings.onChanged(setSettings);
 
-    window.keet.diagnostics
+    window.eave.diagnostics
       ?.get()
       .then(setDiagnostics)
       .catch(() => undefined);
-    const offDiag = window.keet.diagnostics?.onUpdated(setDiagnostics);
+    const offDiag = window.eave.diagnostics?.onUpdated(setDiagnostics);
 
-    window.keet.career
+    window.eave.career
       ?.get()
       .then(setCareerProfile)
       .catch(() => undefined);
-    const offCareer = window.keet.career?.onChanged(setCareerProfile);
+    const offCareer = window.eave.career?.onChanged(setCareerProfile);
 
     return () => {
       offSettings();
@@ -265,7 +265,7 @@ export function ControlApp(): JSX.Element {
     activeThreadId: string | null;
     threads: ReturnType<typeof useStore.getState>["conversationThreads"];
   } | null> => {
-    const res = await window.keet.conversation?.list?.().catch(() => null);
+    const res = await window.eave.conversation?.list?.().catch(() => null);
     if (!res) return null;
     useStore.getState().setConversationThreads(res.threads);
     return res;
@@ -369,11 +369,11 @@ export function ControlApp(): JSX.Element {
 
     let thread: ConversationThread | null = null;
     const targetId = listRes?.activeThreadId ?? listRes?.threads[0]?.id ?? null;
-    if (targetId && window.keet.conversation?.getThread) {
-      thread = await window.keet.conversation.getThread(targetId).catch(() => null);
+    if (targetId && window.eave.conversation?.getThread) {
+      thread = await window.eave.conversation.getThread(targetId).catch(() => null);
     }
     if (!thread) {
-      const legacySnap = await window.keet.conversation?.get().catch(() => null);
+      const legacySnap = await window.eave.conversation?.get().catch(() => null);
       if (legacySnap) {
         thread = migrateV1SnapshotToThread(legacySnap);
       }
@@ -394,8 +394,8 @@ export function ControlApp(): JSX.Element {
   const flushConversationSave = useCallback(async (): Promise<void> => {
     const thread = buildCurrentConversationThread();
     if (!thread) return;
-    if (window.keet.conversation?.saveThread) {
-      await window.keet.conversation
+    if (window.eave.conversation?.saveThread) {
+      await window.eave.conversation
         .saveThread(thread, { setActive: true })
         .then((saved) => {
           const cur = useStore.getState();
@@ -413,7 +413,7 @@ export function ControlApp(): JSX.Element {
         .catch(() => undefined);
       return;
     }
-    await window.keet.conversation
+    await window.eave.conversation
       ?.save({
         version: 1,
         updatedAt: thread.updatedAt,
@@ -574,8 +574,8 @@ export function ControlApp(): JSX.Element {
 
   // Track window visibility events for overlay button state & subtle feedback.
   useEffect(() => {
-    if (!window.keet.app.onWindowEvent) return;
-    return window.keet.app.onWindowEvent((event) => {
+    if (!window.eave.app.onWindowEvent) return;
+    return window.eave.app.onWindowEvent((event) => {
       if (event === "overlay-hidden") {
         setOverlayVisible(false);
         feedback.info("Floating overlay hidden", "window:overlay");
@@ -697,7 +697,7 @@ export function ControlApp(): JSX.Element {
   // Global "answer now" hotkey (Ctrl/Cmd+Enter) — disabled during Interview Practice Mode.
   useEffect(
     () =>
-      window.keet.hotkeys.onAnswer(() => {
+      window.eave.hotkeys.onAnswer(() => {
         if (useStore.getState().activeInterviewSession) return;
         pipelineRef.current?.answerLatest();
       }),
@@ -712,7 +712,7 @@ export function ControlApp(): JSX.Element {
       const st = useStore.getState();
       const s = st.settings;
       if (st.activeInterviewSession) {
-        window.keet.overlay.push({
+        window.eave.overlay.push({
           listening: false,
           transcribing: false,
           status: "Practice interview in main window",
@@ -736,7 +736,7 @@ export function ControlApp(): JSX.Element {
           break;
         }
       }
-      window.keet.overlay.push({
+      window.eave.overlay.push({
         listening: st.listening,
         transcribing: st.transcribing,
         status: st.status,
@@ -824,7 +824,7 @@ export function ControlApp(): JSX.Element {
     });
 
     try {
-      const res = await window.keet.llm.test(provider, model);
+      const res = await window.eave.llm.test(provider, model);
       if (testSeqRef.current !== seq) return;
       if (res.provider && res.provider !== provider) {
         const returnedName = PROVIDER_CATALOG[res.provider]?.name ?? res.provider;
@@ -898,9 +898,9 @@ export function ControlApp(): JSX.Element {
       if (pipelineRef.current?.running) {
         setListening(true);
         setOverlayVisible(true);
-        window.keet.overlay.setVisible(true);
+        window.eave.overlay.setVisible(true);
         if (useStore.getState().settings?.overlay.autoHideMainOnListen) {
-          window.keet.app.hideControl();
+          window.eave.app.hideControl();
         }
       } else {
         setListening(false);
@@ -948,7 +948,7 @@ export function ControlApp(): JSX.Element {
   const handleModeChange = async (persona: ConversationPersonaId): Promise<void> => {
     setModeMenuOpen(false);
     try {
-      const next = await window.keet.settings.set({
+      const next = await window.eave.settings.set({
         context: { persona },
         workspace: {
           active: "conversation",
@@ -987,7 +987,7 @@ export function ControlApp(): JSX.Element {
         if (target === currentWorkspace && !opts?.pendingLiveRecord) {
           setView("session");
           if (curSettings && !curSettings.workspace?.experienceChosen) {
-            const saved = await window.keet.settings
+            const saved = await window.eave.settings
               .set({
                 workspace: {
                   active: currentWorkspace,
@@ -1027,7 +1027,7 @@ export function ControlApp(): JSX.Element {
             afterEnd.setPendingContinueLiveSession(null);
           }
 
-          const saved = await window.keet.settings.set({
+          const saved = await window.eave.settings.set({
             context: { persona: "interview" },
             workspace: {
               active: "live-interview",
@@ -1060,7 +1060,7 @@ export function ControlApp(): JSX.Element {
         afterEnd.clearConversation();
 
         const targetPersona = resolveConversationPersona(curSettings);
-        const saved = await window.keet.settings.set({
+        const saved = await window.eave.settings.set({
           context: { persona: targetPersona },
           workspace: {
             active: "conversation",
@@ -1124,9 +1124,9 @@ export function ControlApp(): JSX.Element {
   );
 
   const disableClickThrough = async (): Promise<void> => {
-    window.keet.overlay.setClickThrough(false);
+    window.eave.overlay.setClickThrough(false);
     try {
-      const next = await window.keet.settings.set({ overlay: { clickThrough: false } });
+      const next = await window.eave.settings.set({ overlay: { clickThrough: false } });
       setSettings(next);
       feedback.info("Overlay unlocked", "overlay:unlock");
     } catch (err) {
@@ -1179,7 +1179,7 @@ export function ControlApp(): JSX.Element {
     const latest = useStore.getState();
     latest.clearConversation();
     latest.setTemporaryChat(false);
-    await window.keet.conversation?.setActive?.(null).catch(() => undefined);
+    await window.eave.conversation?.setActive?.(null).catch(() => undefined);
     await refreshConversationThreads();
   }, [flushConversationSave, refreshConversationThreads]);
 
@@ -1190,9 +1190,9 @@ export function ControlApp(): JSX.Element {
       if (!st.temporaryChat && st.activeThreadId === threadId) return;
       ttsController.stop();
       await flushConversationSave();
-      const loaded = await window.keet.conversation?.getThread?.(threadId).catch(() => null);
+      const loaded = await window.eave.conversation?.getThread?.(threadId).catch(() => null);
       if (!loaded) return;
-      await window.keet.conversation?.setActive?.(threadId).catch(() => undefined);
+      await window.eave.conversation?.setActive?.(threadId).catch(() => undefined);
       pipelineRef.current?.endSession("clear-session");
       setLastFocus(loaded.lastQuestion || "");
       const p = pipelineRef.current;
@@ -1209,7 +1209,7 @@ export function ControlApp(): JSX.Element {
 
   const handleRenameConversationThread = useCallback(
     async (threadId: string, newTitle: string): Promise<void> => {
-      const updated = await window.keet.conversation
+      const updated = await window.eave.conversation
         ?.renameThread?.(threadId, newTitle)
         .catch(() => null);
       if (!updated) return;
@@ -1227,7 +1227,7 @@ export function ControlApp(): JSX.Element {
 
   const handleTogglePinConversationThread = useCallback(
     async (threadId: string, pinned: boolean): Promise<void> => {
-      const updated = await window.keet.conversation
+      const updated = await window.eave.conversation
         ?.pinThread?.(threadId, pinned)
         .catch(() => null);
       if (!updated) return;
@@ -1242,7 +1242,7 @@ export function ControlApp(): JSX.Element {
 
   const handleDeleteConversationThread = useCallback(
     async (threadId: string): Promise<void> => {
-      const res = await window.keet.conversation?.deleteThread?.(threadId).catch(() => null);
+      const res = await window.eave.conversation?.deleteThread?.(threadId).catch(() => null);
       if (!res) return;
       useStore.getState().setConversationThreads(res.threads);
       if (useStore.getState().activeThreadId === threadId) {
@@ -1251,7 +1251,7 @@ export function ControlApp(): JSX.Element {
         setLastFocus("");
         useStore.getState().clearConversation();
         if (res.activeThreadId) {
-          const next = await window.keet.conversation
+          const next = await window.eave.conversation
             ?.getThread?.(res.activeThreadId)
             .catch(() => null);
           if (next && pipelineRef.current) {
@@ -1284,7 +1284,7 @@ export function ControlApp(): JSX.Element {
     const nextTemporary = !st.temporaryChat;
     latest.setTemporaryChat(nextTemporary);
     if (!nextTemporary) {
-      await window.keet.conversation?.setActive?.(null).catch(() => undefined);
+      await window.eave.conversation?.setActive?.(null).catch(() => undefined);
     }
   }, [flushConversationSave]);
 
@@ -1368,7 +1368,7 @@ export function ControlApp(): JSX.Element {
 
   const resetCareer = useCallback(async (): Promise<void> => {
     try {
-      const fresh = await window.keet.career.reset();
+      const fresh = await window.eave.career.reset();
       setCareerProfile(fresh);
       clearUnsavedCvDraft();
       clearPendingCvImport();
@@ -1402,7 +1402,7 @@ export function ControlApp(): JSX.Element {
       pipelineRef.current?.endSession("clear-session");
       setLastFocus("");
       setListening(false);
-      const freshSettings = await window.keet.app.eraseAllData();
+      const freshSettings = await window.eave.app.eraseAllData();
       clearUnsavedCvDraft();
       clearPendingCvImport();
       clearSelectedCvVersionId();
@@ -1414,7 +1414,7 @@ export function ControlApp(): JSX.Element {
       st.setInterviewConsentRequired(false);
       st.setPendingContinueLiveSession(null);
       st.setActiveLiveSessionRecordId(null);
-      const freshCareer = await window.keet.career?.get().catch(() => null);
+      const freshCareer = await window.eave.career?.get().catch(() => null);
       if (freshCareer) setCareerProfile(freshCareer);
       feedback.resolveBannersByPrefix("ai:");
       feedback.resolveBanner("settings:save-failed");
@@ -1812,7 +1812,7 @@ export function ControlApp(): JSX.Element {
                 size="sm"
                 variant="bordered"
                 onClick={() => {
-                  window.keet.overlay.toggle();
+                  window.eave.overlay.toggle();
                   setOverlayVisible((v) => !v);
                 }}
                 aria-label="Toggle floating assistant"
@@ -1866,7 +1866,7 @@ export function ControlApp(): JSX.Element {
                 role="menuitem"
                 onClick={() => {
                   setOverflowOpen(false);
-                  window.keet.overlay.toggle();
+                  window.eave.overlay.toggle();
                   setOverlayVisible((v) => !v);
                 }}
                 className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left font-body text-ink-primary hover:bg-bg-hover ${FOCUS_RING}`}
@@ -2074,7 +2074,7 @@ export function ControlApp(): JSX.Element {
           onClose={() => {
             setExperienceSelectionOpen(false);
             const cur = useStore.getState().settings;
-            void window.keet.settings
+            void window.eave.settings
               .set({
                 workspace: {
                   active: resolveActiveWorkspace(cur),

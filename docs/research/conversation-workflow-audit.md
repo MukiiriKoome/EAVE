@@ -171,7 +171,7 @@ useEffect(() => {
     const st = useStore.getState();
     if (st.activeInterviewSession) {
       // Interview mode: suppressed overlay
-      window.keet.overlay.push({ listening: false, transcribing: false, status: "Practice interview in main window", ... });
+      window.eave.overlay.push({ listening: false, transcribing: false, status: "Practice interview in main window", ... });
       return;
     }
     // Build payload with latest state
@@ -179,7 +179,7 @@ useEffect(() => {
     for (let i = st.transcript.length - 1; i >= 0; i--) {
       if (st.transcript[i].speaker === "them") { lastThem = st.transcript[i].text; break; }
     }
-    window.keet.overlay.push({
+    window.eave.overlay.push({
       listening: st.listening,
       transcribing: st.transcribing,
       status: st.status,
@@ -221,7 +221,7 @@ ipcMain.on(IPC.overlayRequestSync, (e) => {
 ```typescript
 // OverlayApp.tsx lines 89-106
 useEffect(() => {
-  const off = window.keet.overlay.onSync((incoming) => {
+  const off = window.eave.overlay.onSync((incoming) => {
     if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current)) return;
     const nextGen = incoming.sessionGeneration ?? lastGenerationRef.current;
     const sessionChanged = nextGen > lastGenerationRef.current;
@@ -233,7 +233,7 @@ useEffect(() => {
     }
     setState(incoming);  // Triggers re-render with new answer
   });
-  window.keet.overlay.requestSync();
+  window.eave.overlay.requestSync();
   return off;
 }, []);
 ```
@@ -342,7 +342,7 @@ Pipeline.askManual(text)
     │                                              ControlApp useEffect detects change
     │                                                              │
     │                                                              ▼
-    │                                                      window.keet.overlay.push()
+    │                                                      window.eave.overlay.push()
     │                                                              │
     │                                                              ▼
     │                                                      ipcMain.on(overlay:push)

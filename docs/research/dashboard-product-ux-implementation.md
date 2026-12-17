@@ -1,7 +1,7 @@
 # Eave — Approved Dashboard Product, UX & Information Architecture Implementation Record
 
 **Date:** 2026-12-05  
-**Scope:** Implementation of the approved findings from [dashboard-product-ux-audit.md](file:///home/starnex/Documents/keet/docs/research/dashboard-product-ux-audit.md) directly on `main` (unstaged/uncommitted as requested), while preserving concurrent Career workspace changes in [CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx) and [CVRenderer.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CVRenderer.tsx).
+**Scope:** Implementation of the approved findings from [dashboard-product-ux-audit.md](file:///home/starnex/Documents/eave/docs/research/dashboard-product-ux-audit.md) directly on `main` (unstaged/uncommitted as requested), while preserving concurrent Career workspace changes in [CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx) and [CVRenderer.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CVRenderer.tsx).
 
 ---
 
@@ -11,7 +11,7 @@
 - Fixed portal positioning for `Popover` so header menus and dialogs never clip inside `<header>`, fixed `<Input>` / `<Textarea>` child rendering (resolving a React #137 crash in `AiProvidersPanel` when opening AI Settings), and fixed `Cmd/Ctrl+Enter` + `Answer now` blocking on subsequent questions.
 - Replaced ambiguous `Stop` with honest session transport controls (`Start listening` → `Pause` + `End session` → `Resume` + `End session`), added `Stop generating` during AI streaming, and added a real current-question anchor in the answer pane.
 - Unified CSS typography scalar tokens (`--text-*` + valid `.font-*` rules) and complete light-theme `--color-*` overrides across Live, Settings, and Career workspaces.
-- Replaced broken no-op Career callbacks in [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx), wired `Cmd/Ctrl+K` Career navigation, eliminated header collisions across `1120×760`, `900×700`, `760×700`, and `640×700`, and isolated high-frequency re-renders (`micLevel`/`systemLevel`, per-token overlay pushes, memoized markdown).
+- Replaced broken no-op Career callbacks in [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx), wired `Cmd/Ctrl+K` Career navigation, eliminated header collisions across `1120×760`, `900×700`, `760×700`, and `640×700`, and isolated high-frequency re-renders (`micLevel`/`systemLevel`, per-token overlay pushes, memoized markdown).
 
 ---
 
@@ -20,28 +20,28 @@
 - **Collapsed typography tokens:** Confirmed dark mode lacked `--font-*` tokens and light mode used invalid CSS `font:` shorthands with tracking, collapsing `Eave`, headings, labels, and buttons to `16px / weight 400`.
 - **Light theme mismatch:** Confirmed `CareerWorkspace` remained `rgb(16, 18, 24)` inside a light window (`rgb(246, 246, 250)`) because `--color-bg-*` / `--color-text-*` were omitted from `[data-theme="light"]`.
 - **Subsequent-question hotkey block & empty failure state:** Confirmed `!answer` prevented `Cmd/Ctrl+Enter` and `Answer now` after the first answer; live verification also caught an additional defect where `Input` spread `<FieldMessage>` children onto `<input>` (`AiProvidersPanel.tsx:710,735,805`) and where failed answer requests without archived answers reverted to the empty-state screen.
-- **Note on Career double header:** Commit `a85eb15` (landed concurrently on `main`) had already removed `CareerWorkspace`'s duplicate internal `<header>`, so no duplicate-header edits inside [CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx) were required.
+- **Note on Career double header:** Commit `a85eb15` (landed concurrently on `main`) had already removed `CareerWorkspace`'s duplicate internal `<header>`, so no duplicate-header edits inside [CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx) were required.
 
 ---
 
 ## 3. Files Modified
-- [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx) — Top-level `Live | Career` switcher, single actionable `#eave-readiness-chip`, truthful `Start listening` / `Pause` / `Resume` / `End session` transport, diagnostics subscription & genuine connection test handler, responsive `< 720px` overflow menu + flex sizing, decoupled `useStore.subscribe` overlay push, `React.lazy` splits for `CareerWorkspace` / `SettingsPanel`, conditional modal mounting, and real `onLoadIntoSessionContext` / `onResetCareer` callbacks.
-- [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx) — Removed `EXAMPLE_QUESTIONS` & empty-state pill stack, added calm empty copy, fixed `Cmd/Ctrl+Enter` + `Answer now` subsequent-question logic, added `Stop generating` + inline failure recovery + real current-question anchor, wired `onOpenCareer`, added `< 720px` responsive pane tabs (`Answer` / `Conversation`), isolated `micLevel`/`systemLevel` into `AudioChannelDots`, memoized `TranscriptRow` & `PreviousAnswerItem`.
-- [readiness.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/readiness.ts) — Added `deriveDashboardReadiness`, `DerivedDashboardReadiness`, `ConnectionTestState`, and `HeaderStatusKind` preserving `isAiReady` and `formatProviderLabel`.
-- [SetupPopover.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/SetupPopover.tsx) — Repurposed into an actionable `System readiness` popover (AI connection verification, explicit `Test connection` / `Configure AI` actions, enabled-only `AudioProbe` mic/call checks, no onboarding counters or window-hide clutter).
-- [ui.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/ui.tsx) — Portal-based viewport-clamped `Popover` (`createPortal` + resize/scroll tracking + outside click + Escape focus return), safe `children` rendering on `Input` / `Textarea`, removed circular runtime `Combobox` re-export.
-- [OnboardingModal.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/OnboardingModal.tsx) / [AiProvidersPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/AiProvidersPanel.tsx) / [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewPrepWorkspace.tsx) — Updated `Combobox` imports directly to `Combobox` across chunks, and removed raw `<strong>` markup from `InterviewPrepWorkspace` empty-state description.
-- [pipeline.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts) & [store.ts](file:///home/starnex/Documents/keet/src/renderer/src/store.ts) — Exposed `cancelAnswerGeneration()`, `isAnswering()`, `onAnswerCancel`, and `answerCancelled` without interrupting live audio capture.
-- [OverlayApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/overlay/OverlayApp.tsx) — Displays `Paused` honestly when `sessionState === "active" && !listening`.
-- [icons.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/icons.tsx) — Exported `Pause`, `Play`, and `MoreHorizontal`.
-- [AnswerMarkdown.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/AnswerMarkdown.tsx) — Memoized `parseMarkdownBlocks` with `useMemo` + `React.memo`.
-- [index.css](file:///home/starnex/Documents/keet/src/renderer/src/index.css) & [tailwind.config.cjs](file:///home/starnex/Documents/keet/tailwind.config.cjs) — Unified scalar typography tokens (`--text-*`), valid `.font-*` rules, shared structural `:root` tokens, complete light-mode `--color-*` / `--shadow-*` parity, consistent radii, and missing `ui.tsx` utility classes.
-- [core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts) — Added unit/integration tests for `deriveDashboardReadiness` states and `Pipeline.cancelAnswerGeneration` + subsequent manual questions + pause/resume/end lifecycle.
+- [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx) — Top-level `Live | Career` switcher, single actionable `#eave-readiness-chip`, truthful `Start listening` / `Pause` / `Resume` / `End session` transport, diagnostics subscription & genuine connection test handler, responsive `< 720px` overflow menu + flex sizing, decoupled `useStore.subscribe` overlay push, `React.lazy` splits for `CareerWorkspace` / `SettingsPanel`, conditional modal mounting, and real `onLoadIntoSessionContext` / `onResetCareer` callbacks.
+- [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx) — Removed `EXAMPLE_QUESTIONS` & empty-state pill stack, added calm empty copy, fixed `Cmd/Ctrl+Enter` + `Answer now` subsequent-question logic, added `Stop generating` + inline failure recovery + real current-question anchor, wired `onOpenCareer`, added `< 720px` responsive pane tabs (`Answer` / `Conversation`), isolated `micLevel`/`systemLevel` into `AudioChannelDots`, memoized `TranscriptRow` & `PreviousAnswerItem`.
+- [readiness.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/readiness.ts) — Added `deriveDashboardReadiness`, `DerivedDashboardReadiness`, `ConnectionTestState`, and `HeaderStatusKind` preserving `isAiReady` and `formatProviderLabel`.
+- [SetupPopover.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/SetupPopover.tsx) — Repurposed into an actionable `System readiness` popover (AI connection verification, explicit `Test connection` / `Configure AI` actions, enabled-only `AudioProbe` mic/call checks, no onboarding counters or window-hide clutter).
+- [ui.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/ui.tsx) — Portal-based viewport-clamped `Popover` (`createPortal` + resize/scroll tracking + outside click + Escape focus return), safe `children` rendering on `Input` / `Textarea`, removed circular runtime `Combobox` re-export.
+- [OnboardingModal.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/OnboardingModal.tsx) / [AiProvidersPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/AiProvidersPanel.tsx) / [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewPrepWorkspace.tsx) — Updated `Combobox` imports directly to `Combobox` across chunks, and removed raw `<strong>` markup from `InterviewPrepWorkspace` empty-state description.
+- [pipeline.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts) & [store.ts](file:///home/starnex/Documents/eave/src/renderer/src/store.ts) — Exposed `cancelAnswerGeneration()`, `isAnswering()`, `onAnswerCancel`, and `answerCancelled` without interrupting live audio capture.
+- [OverlayApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/overlay/OverlayApp.tsx) — Displays `Paused` honestly when `sessionState === "active" && !listening`.
+- [icons.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/icons.tsx) — Exported `Pause`, `Play`, and `MoreHorizontal`.
+- [AnswerMarkdown.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/AnswerMarkdown.tsx) — Memoized `parseMarkdownBlocks` with `useMemo` + `React.memo`.
+- [index.css](file:///home/starnex/Documents/eave/src/renderer/src/index.css) & [tailwind.config.cjs](file:///home/starnex/Documents/eave/tailwind.config.cjs) — Unified scalar typography tokens (`--text-*`), valid `.font-*` rules, shared structural `:root` tokens, complete light-mode `--color-*` / `--shadow-*` parity, consistent radii, and missing `ui.tsx` utility classes.
+- [core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts) — Added unit/integration tests for `deriveDashboardReadiness` states and `Pipeline.cancelAnswerGeneration` + subsequent manual questions + pause/resume/end lifecycle.
 
 ---
 
 ## 4. Hardcoded Dashboard Content Removed
-- Deleted `EXAMPLE_QUESTIONS` array (`Help me introduce myself in a job interview`, `Explain how REST APIs work in simple terms`, `How should I respond to a client who says our price is too high?`), `handleExampleClick`, and starter question button cards from [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx).
+- Deleted `EXAMPLE_QUESTIONS` array (`Help me introduce myself in a job interview`, `Explain how REST APIs work in simple terms`, `How should I respond to a client who says our price is too high?`), `handleExampleClick`, and starter question button cards from [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx).
 - Deleted the 3 stacked empty-state status badges (`Idle`, `AI provider connected`, `Mic: Enabled | Call: Enabled`) and removed `"• Ready"` from `Suggested answer`'s idle header.
 - Verified via `rg` and live DOM check that zero production references to `EXAMPLE_QUESTIONS` remain.
 
@@ -49,7 +49,7 @@
 
 ## 5. Status and Readiness Behaviour
 - **Single header status control (`#eave-readiness-chip`):** Driven by `deriveDashboardReadiness` across real priority states: `Connection failed` / `Attention needed` (`error`/red), `Checking connection` (`accent`/spinner), `AI not configured` (`warning`/amber), `Generating` (`accent`), `Transcribing` (`accent`), `Listening` (`success`/green), `Paused` (`neutral`), `Audio needs attention` (`warning`/amber), `AI connected` (`success`/green — **only** when `diagnostics.health[provider].status === "connected"` or a live `llm.test()` succeeded), and `Check readiness` (`neutral` — when credentials are saved on disk but not yet verified reachable).
-- **Actionable click behavior:** Clicking when unconfigured navigates straight to `Settings -> AI providers`. Clicking when configured opens the `System readiness` popover where users can run an authentic `window.keet.llm.test()` connection check (no model/provider fallback) or explicitly run `Microphone` / `Call audio` probes (never auto-capturing on open).
+- **Actionable click behavior:** Clicking when unconfigured navigates straight to `Settings -> AI providers`. Clicking when configured opens the `System readiness` popover where users can run an authentic `window.eave.llm.test()` connection check (no model/provider fallback) or explicitly run `Microphone` / `Call audio` probes (never auto-capturing on open).
 
 ---
 
@@ -71,9 +71,9 @@
 ---
 
 ## 8. Career Navigation Fixes
-- Replaced ad-hoc `"Career"` pill + back button with a clean segmented `Live | Career` workspace switcher in [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx) (`Settings` remains a utility button returning to whichever workspace opened it).
+- Replaced ad-hoc `"Career"` pill + back button with a clean segmented `Live | Career` workspace switcher in [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx) (`Settings` remains a utility button returning to whichever workspace opened it).
 - Wired `onOpenCareer={() => setView("career")}` so `Cmd/Ctrl+K` `"Open Career workspace"` switches directly to Career.
-- Replaced no-op stubs `onLoadIntoSessionContext` and `onResetCareer` in [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx) with live `pipelineRef.current?.setSessionContext` + `window.keet.career.reset()`.
+- Replaced no-op stubs `onLoadIntoSessionContext` and `onResetCareer` in [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx) with live `pipelineRef.current?.setSessionContext` + `window.eave.career.reset()`.
 
 ---
 
@@ -84,17 +84,17 @@
 ---
 
 ## 10. Performance Optimizations
-- Isolated `micLevel` / `systemLevel` subscriptions inside `AudioChannelDots`, eliminating ~23Hz full-tree re-renders of [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx).
-- Decoupled overlay state synchronization into a `useStore.subscribe` effect in [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx) with ~28ms delta batching, removing `answer`, `transcript`, and `previousAnswers` subscriptions from root `ControlApp`.
+- Isolated `micLevel` / `systemLevel` subscriptions inside `AudioChannelDots`, eliminating ~23Hz full-tree re-renders of [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx).
+- Decoupled overlay state synchronization into a `useStore.subscribe` effect in [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx) with ~28ms delta batching, removing `answer`, `transcript`, and `previousAnswers` subscriptions from root `ControlApp`.
 - Memoized `AnswerMarkdown` (`useMemo` + `React.memo`), `TranscriptRow`, and `PreviousAnswerItem`; conditionalized closed modals/popovers; split `CareerWorkspace` (`284.5 kB`) and `SettingsPanel` (`214.7 kB`) via `React.lazy`.
 
 ---
 
 ## 11. Tests Executed and Exact Results
 Final run after all edits:
-- `npm test`: **93 passed, 0 failed** (includes new `Dashboard readiness` and `Dashboard session & cancellation` tests in [core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts)).
+- `npm test`: **93 passed, 0 failed** (includes new `Dashboard readiness` and `Dashboard session & cancellation` tests in [core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts)).
 - `npm run typecheck:node`: **0 errors**.
-- `npm run typecheck:web`: 0 errors across all files modified by this task; 4 pre-existing `TS6133` unused-symbol errors remain in concurrent uncommitted [CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx) (`formatShortDate`, `onBackToSession`, `masterDraft`, `getVersionNote`).
+- `npm run typecheck:web`: 0 errors across all files modified by this task; 4 pre-existing `TS6133` unused-symbol errors remain in concurrent uncommitted [CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx) (`formatShortDate`, `onBackToSession`, `masterDraft`, `getVersionNote`).
 - `npm run lint`: **0 errors** (same 4 unused-var warnings solely in concurrent `CareerWorkspace.tsx`).
 - `npm run build`: **Passed** cleanly with zero circular-chunk warnings.
 - `git diff --check`: **Passed** cleanly.

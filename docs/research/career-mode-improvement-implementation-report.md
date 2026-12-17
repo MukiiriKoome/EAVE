@@ -1,7 +1,7 @@
 # Eave Career Mode Deep Audit & Transformation — Implementation Report
 
 **Date:** 2026-12-07
-**Workspace:** `/home/starnex/Documents/keet`
+**Workspace:** `/home/starnex/Documents/eave`
 **Companion Audit:** `docs/research/career-mode-deep-audit.md`
 
 ---
@@ -28,7 +28,7 @@ The core bugs diagnosed in the audit were fixed at the architectural root:
 
 Before modifying UI components, the installed **Apple Design** guidance and **Impeccable** craft skills were read and applied:
 - `/home/starnex/.agents/skills/apple-design/SKILL.md` & HIG references (`design-principles.md`, `designing-for-macos.md`, `layout.md`, `typography.md`, `accessibility.md`, `color.md`, `generative-ai.md`)
-- `/home/starnex/.claude/skills/impeccable/SKILL.md` (`craft-floor.md`, `operate.md`, `distill.md`) & `/home/starnex/Documents/keet/.agents/skills/web-design-guidelines/SKILL.md`
+- `/home/starnex/.claude/skills/impeccable/SKILL.md` (`craft-floor.md`, `operate.md`, `distill.md`) & `/home/starnex/Documents/eave/.agents/skills/web-design-guidelines/SKILL.md`
 
 Executed static detector:
 ```bash

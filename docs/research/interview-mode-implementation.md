@@ -11,18 +11,18 @@
 Interview Practice Mode runs as a hybrid architecture inside Eave with zero duplicate chat windows:
 
 1. **Configuration, History & Results (`InterviewPrepWorkspace`, `InterviewReportView`)**
-   - [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewPrepWorkspace.tsx) owns interview configuration creation, editing, deletion, attempt history, paused/interrupted session resumption, optional prep pack linking, and direct launch into Conversations (**Start Interview**).
-   - [InterviewReportView.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewReportView.tsx) renders persisted end-of-interview reports inside both Career → Interview Prep and Conversations (upon completion).
+   - [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewPrepWorkspace.tsx) owns interview configuration creation, editing, deletion, attempt history, paused/interrupted session resumption, optional prep pack linking, and direct launch into Conversations (**Start Interview**).
+   - [InterviewReportView.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewReportView.tsx) renders persisted end-of-interview reports inside both Career → Interview Prep and Conversations (upon completion).
 2. **Domain Model, Scoring, Grounding & Prompt Specification (`src/shared/`)**
-   - [interview.ts](file:///home/starnex/Documents/keet/src/shared/interview.ts) defines `InterviewConfig`, `InterviewSession`, `InterviewQuestionRecord`, `InterviewAnswerRecord`, `InterviewEvaluationRecord`, `InterviewClarificationRecord`, `InterviewMessageRecord`, `InterviewFinalReport`, pacing estimation (`computeInterviewPacingPlan`), focus-area-weighted report aggregation (`computeDeterministicInterviewAssessment`), background snapshot construction (`buildInterviewBackgroundSnapshot`), and strict JSON parsers (`parseInterviewerOpeningJson`, `parseInterviewerTurnJson`, `parseInterviewerFinalNarrativeJson`).
-   - [interviewPrompt.ts](file:///home/starnex/Documents/keet/src/shared/interviewPrompt.ts) stores the canonical parameterized interviewer specification (`buildCanonicalInterviewerSystemRules`) and budgeted payload builders (`buildInterviewContextBlocks`, `buildInterviewOpeningPayload`, `buildInterviewTurnPayload`, `buildInterviewFinalSynthesisPayload`) separating `systemEssential` from trimmable `systemContextBlocks` (`session`, `context`, `career`, `summary`) so tight context windows (including 4K-token local models) remain functional without dropping core rules or the active question/answer.
-   - [career.ts](file:///home/starnex/Documents/keet/src/shared/career.ts) persists `interviewConfigs` and `interviewSessions` on `MasterProfile` (`career-profile.json` and Complete Career Archives).
+   - [interview.ts](file:///home/starnex/Documents/eave/src/shared/interview.ts) defines `InterviewConfig`, `InterviewSession`, `InterviewQuestionRecord`, `InterviewAnswerRecord`, `InterviewEvaluationRecord`, `InterviewClarificationRecord`, `InterviewMessageRecord`, `InterviewFinalReport`, pacing estimation (`computeInterviewPacingPlan`), focus-area-weighted report aggregation (`computeDeterministicInterviewAssessment`), background snapshot construction (`buildInterviewBackgroundSnapshot`), and strict JSON parsers (`parseInterviewerOpeningJson`, `parseInterviewerTurnJson`, `parseInterviewerFinalNarrativeJson`).
+   - [interviewPrompt.ts](file:///home/starnex/Documents/eave/src/shared/interviewPrompt.ts) stores the canonical parameterized interviewer specification (`buildCanonicalInterviewerSystemRules`) and budgeted payload builders (`buildInterviewContextBlocks`, `buildInterviewOpeningPayload`, `buildInterviewTurnPayload`, `buildInterviewFinalSynthesisPayload`) separating `systemEssential` from trimmable `systemContextBlocks` (`session`, `context`, `career`, `summary`) so tight context windows (including 4K-token local models) remain functional without dropping core rules or the active question/answer.
+   - [career.ts](file:///home/starnex/Documents/eave/src/shared/career.ts) persists `interviewConfigs` and `interviewSessions` on `MasterProfile` (`career-profile.json` and Complete Career Archives).
 3. **Stateful Engine & IPC Layer (`src/main/`, `src/preload/`)**
-   - [interviewEngine.ts](file:///home/starnex/Documents/keet/src/main/interviewEngine.ts) implements `startInterviewSessionWithTransport`, `submitInterviewAnswerWithTransport`, `pauseInterviewSessionInCareer`, `resumeInterviewSessionInCareer`, `finishInterviewSessionWithTransport`, and `recoverInterruptedInterviewSessions` using `budgetConversation` and existing multi-provider routing.
-   - [ipc.ts](file:///home/starnex/Documents/keet/src/shared/ipc.ts), [api.ts](file:///home/starnex/Documents/keet/src/shared/api.ts), [ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts), [index.ts](file:///home/starnex/Documents/keet/src/preload/index.ts), and [ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts) expose control-window-only `window.keet.interview` channels and validate/persist every mutation in the main process.
+   - [interviewEngine.ts](file:///home/starnex/Documents/eave/src/main/interviewEngine.ts) implements `startInterviewSessionWithTransport`, `submitInterviewAnswerWithTransport`, `pauseInterviewSessionInCareer`, `resumeInterviewSessionInCareer`, `finishInterviewSessionWithTransport`, and `recoverInterruptedInterviewSessions` using `budgetConversation` and existing multi-provider routing.
+   - [ipc.ts](file:///home/starnex/Documents/eave/src/shared/ipc.ts), [api.ts](file:///home/starnex/Documents/eave/src/shared/api.ts), [ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts), [index.ts](file:///home/starnex/Documents/eave/src/preload/index.ts), and [ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts) expose control-window-only `window.eave.interview` channels and validate/persist every mutation in the main process.
 4. **Conversations Interview Experience & Coexistence (`src/renderer/src/control/`, `store.ts`)**
-   - [store.ts](file:///home/starnex/Documents/keet/src/renderer/src/store.ts) and [interviewSessionController.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/interviewSessionController.ts) manage `activeInterviewSession`, `interviewBusy`, `interviewError`, and `interviewConsentRequired`.
-   - [InterviewRoomPanes.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/InterviewRoomPanes.tsx) and [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx) integrate Interview Mode directly into the existing two-pane Conversations view (`InterviewHeaderBar`, `InterviewEvaluatorPane`, `QuickInterviewPickerDialog`, conversation feed, manual composer, plus `Ask for clarification` and `Skip question` actions).
+   - [store.ts](file:///home/starnex/Documents/eave/src/renderer/src/store.ts) and [interviewSessionController.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/interviewSessionController.ts) manage `activeInterviewSession`, `interviewBusy`, `interviewError`, and `interviewConsentRequired`.
+   - [InterviewRoomPanes.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/InterviewRoomPanes.tsx) and [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx) integrate Interview Mode directly into the existing two-pane Conversations view (`InterviewHeaderBar`, `InterviewEvaluatorPane`, `QuickInterviewPickerDialog`, conversation feed, manual composer, plus `Ask for clarification` and `Skip question` actions).
 
 ---
 
@@ -30,8 +30,8 @@ Interview Practice Mode runs as a hybrid architecture inside Eave with zero dupl
 
 - **Coexistence inside `LivePanel`:** When `activeInterviewSession` is null, Conversations and `LivePanel` operate identically to standard copilot mode (live transcription, suggested answer generation, Shorter/Regenerate controls, keyboard shortcuts, and overlay output).
 - **Isolation while Interview Mode is active:**
-  - `generateAnswer` keyboard shortcuts and live copilot action buttons (`Generate answer`, etc.) are disabled/hidden in [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx).
-  - [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx) suppresses Interview Mode data from `overlay.push` so the floating overlay never receives interviewer questions, feedback, scores, Career Memory, or CV snapshots.
+  - `generateAnswer` keyboard shortcuts and live copilot action buttons (`Generate answer`, etc.) are disabled/hidden in [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx).
+  - [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx) suppresses Interview Mode data from `overlay.push` so the floating overlay never receives interviewer questions, feedback, scores, Career Memory, or CV snapshots.
 - **Career Memory, CV Snapshots & Consent:**
   - `buildInterviewBackgroundSnapshot` enforces `career.contextSettings.enabled` and `career.contextSettings.allowedModes.interview`, excludes unapproved `ai-suggested` suggestions, and snapshots the selected CV version (`master` or tailored draft) onto the session so later CV edits cannot alter an active or completed interview record.
   - External providers require explicit user consent (`externalAiConsented` / `userConfirmedExternalSend`) before dispatching answers or starting sessions when cloud processing is not pre-approved.
@@ -56,28 +56,28 @@ Interview Practice Mode runs as a hybrid architecture inside Eave with zero dupl
 ## 4. Files Created & Modified for Interview Mode
 
 ### Created
-- [src/shared/interview.ts](file:///home/starnex/Documents/keet/src/shared/interview.ts)
-- [src/shared/interviewPrompt.ts](file:///home/starnex/Documents/keet/src/shared/interviewPrompt.ts)
-- [src/main/interviewEngine.ts](file:///home/starnex/Documents/keet/src/main/interviewEngine.ts)
-- [src/renderer/src/lib/interviewSessionController.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/interviewSessionController.ts)
-- [src/renderer/src/control/InterviewRoomPanes.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/InterviewRoomPanes.tsx)
-- [src/renderer/src/career/InterviewReportView.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewReportView.tsx)
-- [tests/interviewMode.test.ts](file:///home/starnex/Documents/keet/tests/interviewMode.test.ts)
-- [docs/research/interview-mode-implementation.md](file:///home/starnex/Documents/keet/docs/research/interview-mode-implementation.md)
+- [src/shared/interview.ts](file:///home/starnex/Documents/eave/src/shared/interview.ts)
+- [src/shared/interviewPrompt.ts](file:///home/starnex/Documents/eave/src/shared/interviewPrompt.ts)
+- [src/main/interviewEngine.ts](file:///home/starnex/Documents/eave/src/main/interviewEngine.ts)
+- [src/renderer/src/lib/interviewSessionController.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/interviewSessionController.ts)
+- [src/renderer/src/control/InterviewRoomPanes.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/InterviewRoomPanes.tsx)
+- [src/renderer/src/career/InterviewReportView.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewReportView.tsx)
+- [tests/interviewMode.test.ts](file:///home/starnex/Documents/eave/tests/interviewMode.test.ts)
+- [docs/research/interview-mode-implementation.md](file:///home/starnex/Documents/eave/docs/research/interview-mode-implementation.md)
 
 ### Modified
-- [src/shared/career.ts](file:///home/starnex/Documents/keet/src/shared/career.ts)
-- [src/shared/ipc.ts](file:///home/starnex/Documents/keet/src/shared/ipc.ts)
-- [src/shared/api.ts](file:///home/starnex/Documents/keet/src/shared/api.ts)
-- [src/shared/ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts)
-- [src/preload/index.ts](file:///home/starnex/Documents/keet/src/preload/index.ts)
-- [src/main/ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts)
-- [src/renderer/src/store.ts](file:///home/starnex/Documents/keet/src/renderer/src/store.ts)
-- [src/renderer/src/control/ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx)
-- [src/renderer/src/control/LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx)
-- [src/renderer/src/career/InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewPrepWorkspace.tsx)
-- [src/renderer/src/career/CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx)
-- [tests/core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts)
+- [src/shared/career.ts](file:///home/starnex/Documents/eave/src/shared/career.ts)
+- [src/shared/ipc.ts](file:///home/starnex/Documents/eave/src/shared/ipc.ts)
+- [src/shared/api.ts](file:///home/starnex/Documents/eave/src/shared/api.ts)
+- [src/shared/ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts)
+- [src/preload/index.ts](file:///home/starnex/Documents/eave/src/preload/index.ts)
+- [src/main/ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts)
+- [src/renderer/src/store.ts](file:///home/starnex/Documents/eave/src/renderer/src/store.ts)
+- [src/renderer/src/control/ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx)
+- [src/renderer/src/control/LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx)
+- [src/renderer/src/career/InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewPrepWorkspace.tsx)
+- [src/renderer/src/career/CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx)
+- [tests/core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts)
 
 ---
 

@@ -517,58 +517,64 @@ h3 {
   }
 }
 
-/* Refined Markdown typography for suggested answers (inspired by Eave reading spec) */
+/* Refined Markdown typography across Conversation, Live Overlay, and compact cards */
 .answer-body {
   color: var(--text-secondary);
-  line-height: 1.7;
-  letter-spacing: 0.005em;
+  line-height: 1.68;
+  letter-spacing: 0.004em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .answer-body > p:first-child {
   color: var(--text-primary);
-  font-size: 1.12em;
-  line-height: 1.5;
-  font-weight: 500;
-  margin-bottom: 0.9rem;
+  font-size: 1.04em;
+  line-height: 1.6;
+  font-weight: 450;
+  margin-bottom: 0.85rem;
 }
 .answer-body > p:only-child {
   font-size: 1em;
   font-weight: 400;
-  line-height: 1.7;
-}
-.answer-body-compact {
-  content-visibility: auto;
-  contain-intrinsic-size: 120px;
-}
-.answer-body-compact > p:first-child {
-  font-size: 1em;
-  font-weight: 500;
-  line-height: 1.55;
-  margin-bottom: 0.55rem;
+  line-height: 1.68;
+  margin-bottom: 0;
 }
 .answer-body h1,
 .answer-body h2,
-.answer-body h3 {
+.answer-body h3,
+.answer-body h4,
+.answer-body h5,
+.answer-body h6 {
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-primary);
-  margin: 1.2rem 0 0.5rem;
+  margin: 1.15rem 0 0.45rem;
 }
 .answer-body h1:first-child,
 .answer-body h2:first-child,
-.answer-body h3:first-child {
+.answer-body h3:first-child,
+.answer-body h4:first-child,
+.answer-body h5:first-child,
+.answer-body h6:first-child {
   margin-top: 0;
 }
 .answer-body h1 {
-  font-size: 1.18em;
-  line-height: 1.35;
+  font-size: 1.24em;
+  line-height: 1.32;
 }
 .answer-body h2 {
-  font-size: 1.08em;
-  line-height: 1.4;
+  font-size: 1.12em;
+  line-height: 1.38;
 }
 .answer-body h3 {
-  font-size: 1em;
+  font-size: 1.03em;
+  line-height: 1.44;
+}
+.answer-body h4,
+.answer-body h5,
+.answer-body h6 {
+  font-size: 0.96em;
   line-height: 1.45;
+  color: var(--text-secondary);
 }
 .answer-body p {
   margin: 0 0 0.8rem;
@@ -578,19 +584,26 @@ h3 {
 }
 .answer-body ul,
 .answer-body ol {
-  margin: 0 0 0.9rem;
+  margin: 0.3rem 0 0.85rem;
   padding-left: 1.4rem;
+}
+.answer-body li > ul,
+.answer-body li > ol {
+  margin: 0.3rem 0 0.25rem;
 }
 .answer-body ul {
   list-style: disc;
+}
+.answer-body ul ul {
+  list-style: circle;
 }
 .answer-body ol {
   list-style: decimal;
 }
 .answer-body li {
-  margin-bottom: 0.45rem;
-  padding-left: 0.2rem;
-  line-height: 1.65;
+  margin-bottom: 0.4rem;
+  padding-left: 0.18rem;
+  line-height: 1.62;
 }
 .answer-body li:last-child {
   margin-bottom: 0;
@@ -603,6 +616,32 @@ h3 {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
+.answer-body ul.md-task-list {
+  list-style: none;
+  padding-left: 0.2rem;
+}
+.answer-body li.md-task-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding-left: 0;
+  list-style: none;
+}
+.answer-body ul:not(.md-task-list) > li.md-task-item {
+  margin-left: -1.15rem;
+}
+.answer-body li.md-task-item > ul,
+.answer-body li.md-task-item > ol {
+  flex-basis: 100%;
+  margin-left: 1.3rem;
+}
+.answer-body .md-task-checkbox {
+  width: 13px;
+  height: 13px;
+  transform: translateY(1.5px);
+  pointer-events: none;
+}
 .answer-body strong {
   font-weight: 600;
   color: var(--text-primary);
@@ -611,46 +650,225 @@ h3 {
   color: var(--text-primary);
   font-style: italic;
 }
+.answer-body .md-del {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+.answer-body .md-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-border);
+  text-underline-offset: 2.5px;
+  transition: color var(--motion-fast) ease, text-decoration-color var(--motion-fast) ease;
+}
+.answer-body .md-link:hover {
+  color: var(--accent-hover);
+  text-decoration-color: var(--accent);
+}
+.answer-body .md-blockquote {
+  margin: 0.8rem 0;
+  padding: 0.45rem 0.9rem;
+  border-left: 2.5px solid var(--accent-border);
+  background: var(--bg-subtle);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+}
+.answer-body .md-blockquote > p:first-child {
+  font-size: 1em;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.answer-body .md-hr {
+  border: 0;
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 1rem 0;
+}
 .answer-body code {
   font-family: theme("fontFamily.mono");
   font-size: 0.85em;
   color: var(--text-primary);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  padding: 0.12em 0.38em;
+  padding: 0.1em 0.36em;
   border-radius: var(--radius-sm);
+  word-break: break-word;
 }
-.answer-body pre {
+.answer-body .md-code-block {
+  max-width: 100%;
+}
+.answer-body .md-code-pre {
+  margin: 0;
+  padding: 0.78rem 0.95rem;
+  overflow-x: auto;
+  background: var(--bg-surface);
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+.answer-body .md-code-pre:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.answer-body .md-code-pre code {
+  display: block;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 0.84em;
+  line-height: 1.58;
+  color: var(--text-primary);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+/* Fallback styling if <pre><code> appears outside .md-code-block */
+.answer-body > pre {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  padding: 1rem 1.1rem;
+  padding: 0.9rem 1rem;
   border-radius: var(--radius-md);
   overflow-x: auto;
   margin: 0.8rem 0 1rem;
   box-shadow: var(--shadow-surface);
 }
-.answer-body pre code {
+.answer-body > pre code {
   background: transparent;
   border: none;
   padding: 0;
   font-size: 0.84em;
-  line-height: 1.62;
+  line-height: 1.6;
   color: var(--text-primary);
+  white-space: pre;
+  word-break: normal;
 }
+
+/* Tables — always horizontally scrollable inside their wrapper, never widening parent */
+.answer-body .md-table-wrap {
+  margin: 0.85rem 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.answer-body .md-table-wrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.answer-body .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.91em;
+  line-height: 1.48;
+  text-align: left;
+}
+.answer-body .md-table th,
+.answer-body .md-table td {
+  padding: 0.5rem 0.72rem;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+.answer-body .md-table th {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.answer-body .md-table tr:last-child td {
+  border-bottom: none;
+}
+.answer-body .md-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+
+/* Math expressions */
+.answer-body .md-math-inline {
+  display: inline-flex;
+  align-items: baseline;
+  font-family: "STIX Two Math", "Cambria Math", "Times New Roman", serif;
+  color: var(--text-primary);
+  padding: 0 0.14em;
+  font-size: 1.03em;
+}
+.answer-body .md-math-block {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.2em;
+  margin: 0.85rem 0;
+  padding: 0.72rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-family: "STIX Two Math", "Cambria Math", "Times New Roman", serif;
+  font-size: 1.08em;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+.answer-body .md-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18em;
+  line-height: 1.15;
+  font-size: 0.88em;
+}
+.answer-body .md-math-num {
+  padding: 0 0.22em 0.08em;
+  border-bottom: 1px solid currentColor;
+}
+.answer-body .md-math-den {
+  padding: 0.08em 0.22em 0;
+}
+.answer-body .md-math-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+}
+.answer-body .md-math-radicand {
+  border-top: 1px solid currentColor;
+  padding: 0 0.14em 0 0.08em;
+}
+
+/* Syntax highlighting tokens (WCAG readable in dark & light modes) */
+.md-tok-keyword { color: #c084fc; font-weight: 500; }
+.md-tok-string { color: #6ee7b7; }
+.md-tok-comment { color: var(--text-muted); font-style: italic; }
+.md-tok-number { color: #f5b84a; }
+.md-tok-type { color: #7dd3fc; }
+.md-tok-function { color: #93c5fd; }
+.md-tok-operator { color: var(--text-secondary); }
+.md-tok-punct { color: var(--text-muted); }
+.md-tok-property { color: #a99cff; }
+.md-tok-variable { color: #fda4af; }
+.md-tok-diff-add { color: #4ade80; }
+.md-tok-diff-del { color: #f27474; }
+.md-tok-diff-meta { color: #7aa8ff; font-weight: 500; }
+
+[data-theme="light"] .md-tok-keyword { color: #7c3aed; }
+[data-theme="light"] .md-tok-string { color: #047857; }
+[data-theme="light"] .md-tok-number { color: #b45309; }
+[data-theme="light"] .md-tok-type { color: #0369a1; }
+[data-theme="light"] .md-tok-function { color: #1d4ed8; }
+[data-theme="light"] .md-tok-property { color: #5b21b6; }
+[data-theme="light"] .md-tok-variable { color: #be123c; }
+[data-theme="light"] .md-tok-diff-add { color: #15803d; }
+[data-theme="light"] .md-tok-diff-del { color: #b91c1c; }
+[data-theme="light"] .md-tok-diff-meta { color: #1d4ed8; }
 
 /* High contrast mode: strengthen borders and text */
 @media (prefers-contrast: more) {
-  .answer-body {
-    color: var(--text-primary);
-  }
+  .answer-body,
   .answer-body > p:first-child,
   .answer-body > p:only-child {
     color: var(--text-primary);
   }
-  .answer-body code {
-    border-width: 2px;
-  }
-  .answer-body pre {
+  .answer-body code,
+  .answer-body .md-code-block,
+  .answer-body .md-table-wrap {
     border-width: 2px;
   }
   .answer-body ul li::marker,
@@ -659,36 +877,100 @@ h3 {
   }
 }
 
-/* Inline code in compact mode */
-.answer-body-compact code {
-  font-size: 0.8em;
-  padding: 0.1em 0.3em;
+/* Live Interview Overlay surface (space-conscious headings & lists without shrinking prose) */
+.answer-body-overlay {
+  line-height: 1.58;
+}
+.answer-body-overlay > p:first-child {
+  font-size: 1.02em;
+  line-height: 1.52;
+  margin-bottom: 0.65rem;
+}
+.answer-body-overlay h1 {
+  font-size: 1.12em;
+  margin: 0.85rem 0 0.35rem;
+}
+.answer-body-overlay h2 {
+  font-size: 1.05em;
+  margin: 0.78rem 0 0.3rem;
+}
+.answer-body-overlay h3,
+.answer-body-overlay h4,
+.answer-body-overlay h5,
+.answer-body-overlay h6 {
+  font-size: 0.98em;
+  margin: 0.65rem 0 0.25rem;
+}
+.answer-body-overlay p {
+  margin: 0 0 0.6rem;
+}
+.answer-body-overlay ul,
+.answer-body-overlay ol {
+  margin: 0.25rem 0 0.65rem;
+  padding-left: 1.25rem;
+}
+.answer-body-overlay li {
+  margin-bottom: 0.28rem;
+  line-height: 1.54;
+}
+.answer-body-overlay .md-code-pre {
+  padding: 0.65rem 0.8rem;
+}
+.answer-body-overlay .md-table {
+  font-size: 0.88em;
+}
+.answer-body-overlay .md-table th,
+.answer-body-overlay .md-table td {
+  padding: 0.38rem 0.56rem;
+}
+.answer-body-overlay .md-blockquote {
+  margin: 0.6rem 0;
+  padding: 0.35rem 0.75rem;
+}
+.answer-body-overlay .md-hr {
+  margin: 0.7rem 0;
 }
 
-/* Answer body compact mode */
+/* Answer body compact mode (for tight report cards / prep previews) */
 .answer-body-compact {
-  line-height: 1.6;
+  content-visibility: auto;
+  contain-intrinsic-size: 120px;
+  line-height: 1.55;
+}
+.answer-body-compact > p:first-child {
+  font-size: 1em;
+  font-weight: 450;
+  line-height: 1.52;
+  margin-bottom: 0.45rem;
+}
+.answer-body-compact code {
+  font-size: 0.82em;
+  padding: 0.08em 0.3em;
 }
 .answer-body-compact p {
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.45rem;
 }
 .answer-body-compact ul,
 .answer-body-compact ol {
-  margin: 0 0 0.6rem;
+  margin: 0.2rem 0 0.5rem;
   padding-left: 1.2rem;
 }
 .answer-body-compact li {
-  margin-bottom: 0.3rem;
-  line-height: 1.55;
+  margin-bottom: 0.25rem;
+  line-height: 1.5;
 }
 .answer-body-compact h1,
 .answer-body-compact h2,
 .answer-body-compact h3 {
-  margin: 0.8rem 0 0.35rem;
+  font-size: 1em;
+  margin: 0.7rem 0 0.3rem;
 }
-.answer-body-compact pre {
-  padding: 0.7rem 0.9rem;
-  margin: 0.6rem 0 0.8rem;
+.answer-body-compact .md-code-pre {
+  padding: 0.55rem 0.75rem;
+}
+.answer-body-compact .md-table th,
+.answer-body-compact .md-table td {
+  padding: 0.35rem 0.5rem;
 }
 
 /* Custom range sliders & checkboxes */

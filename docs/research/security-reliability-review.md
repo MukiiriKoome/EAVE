@@ -4,7 +4,7 @@
 **Reviewer:** Independent read-only analysis  
 **Scope:** Complete codebase review of Eave (Electron 33, React 18, TypeScript 5.7)  
 **Mode:** Evidence-driven discovery only — **no modifications, no fixes, no implementation**  
-**Repository:** `/home/starnex/Documents/keet` (git commit `d3161ba` with uncommitted privacy changes)  
+**Repository:** `/home/starnex/Documents/eave` (git commit `d3161ba` with uncommitted privacy changes)  
 **Parallel Work:** Another agent is implementing screen-capture privacy improvements (uncommitted changes in 13 files)
 
 ---
@@ -120,7 +120,7 @@ This review identifies **19 findings** across security, reliability, performance
 ### REL-006: IPC Listener Leak in ControlApp Hotkeys
 **Severity:** Medium  
 **Location:** `src/renderer/src/control/ControlApp.tsx:206`  
-**Evidence:** `window.keet.hotkeys.onAnswer(...)` subscription **not cleaned up** (missing return in useEffect)
+**Evidence:** `window.eave.hotkeys.onAnswer(...)` subscription **not cleaned up** (missing return in useEffect)
 **Reproduction:** Hot reload or component unmount/remount → duplicate handlers accumulate
 **Impact:** Multiple `answerLatest()` calls per hotkey press; memory leak
 **Remediation:** Return cleanup function from useEffect
@@ -251,7 +251,7 @@ This review identifies **19 findings** across security, reliability, performance
 **Severity:** Low  
 **Location:** `src/main/ipc.ts:159-160` (`openExternal`)  
 **Evidence:** Validates `^https?://` regex but allows any domain. No allowlist, no user confirmation for sensitive URLs.
-**Reproduction:** Compromised renderer → `window.keet.app.openExternal("https://evil.com/phishing")`
+**Reproduction:** Compromised renderer → `window.eave.app.openExternal("https://evil.com/phishing")`
 **Impact:** Phishing via trusted app context
 **Remediation:** Allowlist known safe domains (docs, GitHub); show confirmation dialog for external links
 **Regression Risk:** Low
@@ -259,7 +259,7 @@ This review identifies **19 findings** across security, reliability, performance
 ### SEC-003: Preload API Surface — No Capability Restrictions
 **Severity:** Low  
 **Location:** `src/preload/index.ts`  
-**Evidence:** `KeetApi` exposes all operations (settings, STT, LLM, overlay, hotkeys, app). No principle of least privilege — renderer gets full API regardless of need.
+**Evidence:** `EaveApi` exposes all operations (settings, STT, LLM, overlay, hotkeys, app). No principle of least privilege — renderer gets full API regardless of need.
 **Reproduction:** N/A — architectural
 **Impact:** Larger attack surface if renderer compromised
 **Remediation:** Consider splitting API by renderer (control vs overlay) if they diverge
@@ -587,6 +587,6 @@ This review identifies **19 findings** across security, reliability, performance
 
 ---
 
-**Report Location:** `/home/starnex/Documents/keet/docs/research/security-reliability-review.md`  
+**Report Location:** `/home/starnex/Documents/eave/docs/research/security-reliability-review.md`  
 **Git Status:** Clean working tree (no modifications made by this review) — only untracked files and privacy implementation changes by parallel agent  
 **Review Completed:** 2026-12-03

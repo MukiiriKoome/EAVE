@@ -63,7 +63,7 @@ export function BackupSyncPanel({
 
   const handleExportJson = async (): Promise<void> => {
     const json = exportCareerProfileJson(career);
-    const res = await window.keet.career.exportFile({
+    const res = await window.eave.career.exportFile({
       suggestedName: "eave-career-backup",
       content: json,
       format: "json",
@@ -78,7 +78,7 @@ export function BackupSyncPanel({
   const handleExportArchive = async (): Promise<void> => {
     setExportingArchive(true);
     try {
-      const res = await window.keet.career.exportArchive();
+      const res = await window.eave.career.exportArchive();
       if (res.cancelled) return;
       if (res.error) {
         feedback.toast(res.error, { tone: "error" });
@@ -106,7 +106,7 @@ export function BackupSyncPanel({
     setInspecting(true);
     setRestoreError(null);
     try {
-      const res = await window.keet.career.inspectBackupFile();
+      const res = await window.eave.career.inspectBackupFile();
       if (res.cancelled || !res.inspection) return;
       if (!res.inspection.ok || !res.inspectionId) {
         setStagedBackup(null);
@@ -133,7 +133,7 @@ export function BackupSyncPanel({
     setRestoreError(null);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const res = await window.keet.career.inspectBackupBuffer({
+      const res = await window.eave.career.inspectBackupBuffer({
         fileName: file.name,
         data: bytes,
       });
@@ -160,7 +160,7 @@ export function BackupSyncPanel({
     setRestoring(true);
     setRestoreError(null);
     try {
-      const restored = await window.keet.career.confirmRestore(stagedBackup.inspectionId);
+      const restored = await window.eave.career.confirmRestore(stagedBackup.inspectionId);
       onBackupRestored(
         restored,
         `Restored ${stagedBackup.inspection.kind === "archive" ? "Complete Career Archive" : "Portable JSON backup"} from ${stagedBackup.inspection.fileName || "backup"}`,

@@ -405,7 +405,7 @@ src/
 │   ├── careerLocalAnalysis.ts # 21K — ATS, quantifier, JD analysis, offer compare, exports
 │   ├── careerContext.ts    # 7.6K — context selection for LLM
 │   ├── cvImport.ts         # 28.7K — parsing, profile proposal, apply
-│   ├── api.ts              # 4.9K — IPC types (KeetApi)
+│   ├── api.ts              # 4.9K — IPC types (EaveApi)
 │   ├── ipc.ts              # 3.4K — IPC channel names
 │   └── ipcValidation.ts    # 40K — Zod-like validation for all IPC
 ├── main/
@@ -414,7 +414,7 @@ src/
 │   ├── documents/extractDocument.ts # PDF/DOCX/TXT extraction
 │   └── ipc.ts              # Main process handlers
 ├── preload/
-│   └── index.ts            # contextBridge exposure (window.keet)
+│   └── index.ts            # contextBridge exposure (window.eave)
 └── renderer/src/career/
     ├── CareerWorkspace.tsx     # Main 5-tab workspace
     ├── CVRenderer.tsx          # Document renderer
@@ -882,7 +882,7 @@ User edits in Editor → onSave:
 
 **Proposed:**
 - CV Studio sidebar: "Original Documents" section
-- Click → `window.keet.documents.openOriginal(fileName)` → opens in system PDF viewer or Electron `BrowserWindow` with `webPreferences: { plugins: true }`
+- Click → `window.eave.documents.openOriginal(fileName)` → opens in system PDF viewer or Electron `BrowserWindow` with `webPreferences: { plugins: true }`
 - Original files stored in `userData/career/originals/` with metadata JSON (importedAt, fileName, charCount)
 - Never modified; editable CV is separate
 

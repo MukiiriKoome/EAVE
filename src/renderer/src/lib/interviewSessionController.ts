@@ -36,7 +36,7 @@ export async function launchInterviewSession(opts: {
 
   try {
     const convId = `conv-${Date.now().toString(36)}`;
-    const res = await window.keet.interview.start({
+    const res = await window.eave.interview.start({
       requestId,
       ...(opts.configId ? { configId: opts.configId } : {}),
       ...(opts.inlineConfig ? { inlineConfig: opts.inlineConfig } : {}),
@@ -111,7 +111,7 @@ export async function submitCandidateInterviewResponse(opts: {
   st.setInterviewConsentRequired(false);
 
   try {
-    const res = await window.keet.interview.submitAnswer({
+    const res = await window.eave.interview.submitAnswer({
       requestId,
       sessionId: session.id,
       answerText: clean,
@@ -185,7 +185,7 @@ export async function pauseActiveInterview(): Promise<void> {
   if (!session || session.status !== "active") return;
   const sessionGeneration = st.sessionGeneration;
   try {
-    const res = await window.keet.interview.pause({
+    const res = await window.eave.interview.pause({
       sessionId: session.id,
       sessionGeneration,
     });
@@ -211,7 +211,7 @@ export async function resumeActiveInterview(sessionId?: string): Promise<boolean
   const sessionGeneration = st.sessionGeneration;
   st.setInterviewBusy(true);
   try {
-    const res = await window.keet.interview.resume({
+    const res = await window.eave.interview.resume({
       sessionId: id,
       sessionGeneration,
     });
@@ -252,7 +252,7 @@ export async function endActiveInterview(): Promise<void> {
   st.setInterviewError(null);
 
   try {
-    const res = await window.keet.interview.end({
+    const res = await window.eave.interview.end({
       requestId,
       sessionId: session.id,
       sessionGeneration,
@@ -287,7 +287,7 @@ export async function endActiveInterview(): Promise<void> {
 
 export function cancelInFlightInterviewRequest(): void {
   if (!activeRequestId) return;
-  window.keet.interview.cancel(activeRequestId);
+  window.eave.interview.cancel(activeRequestId);
   activeRequestId = "";
   useStore.getState().setInterviewBusy(false);
 }

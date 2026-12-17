@@ -1,7 +1,7 @@
 # Eave — Critical Remediation Implementation Report
 
-**Audit Reference:** [system-wide-product-audit.md](file:///home/starnex/Documents/keet/docs/research/system-wide-product-audit.md)  
-**Roadmap Reference:** [system-wide-audit-improvement-roadmap.md](file:///home/starnex/Documents/keet/docs/research/system-wide-audit-improvement-roadmap.md)  
+**Audit Reference:** [system-wide-product-audit.md](file:///home/starnex/Documents/eave/docs/research/system-wide-product-audit.md)  
+**Roadmap Reference:** [system-wide-audit-improvement-roadmap.md](file:///home/starnex/Documents/eave/docs/research/system-wide-audit-improvement-roadmap.md)  
 **Target Baseline:** `596b0fa` (`main`)
 
 ---
@@ -77,7 +77,7 @@ All unit tests (`npm test` -> **135/135** passing, including new regression suit
   - Removed the printable-key `e.preventDefault()` handler blocking typing in `Combobox` and rendered the dropdown via `createPortal(..., document.body)` at `z-[var(--z-tooltip)]` so it renders cleanly above modals.
   - Added editable/validated Base URL configuration for `ollama` and `openai-compatible` in `OnboardingModal`, fixed `handleSkip` to persist `onboarding: { completed: true, skipped: true }`, and made the Step 3 toggle shortcut OS-aware.
 - **Career, Prompt, Interview & Markdown Fixes (`src/renderer/src/career/CareerWorkspace.tsx`, `src/renderer/src/career/MasterCV.tsx`, `src/renderer/src/career/CvAiImport.tsx`, `src/renderer/src/career/CreateVersionPanel.tsx`, `src/renderer/src/career/SyncFromMasterModal.tsx`, `src/main/llm/prompt.ts`, `src/shared/interview.ts`, `src/shared/cvMarkdown.ts`):**
-  - Replaced `window.open` print popups with `window.keet.career.printCv`.
+  - Replaced `window.open` print popups with `window.eave.career.printCv`.
   - Replaced `window.prompt()` in `CvAiImport` with an accessible inline `<Dialog>`.
   - Added `useEffect` state resets when `CreateVersionPanel` or `SyncFromMasterModal` opens/switches targets.
   - Fixed `prompt.ts` so `sessionCtx.focus` and `sessionCtx.instructions` remain attached in non-interview modes even if an inactive `liveInterviewContext` object exists.

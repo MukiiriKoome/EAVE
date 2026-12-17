@@ -1,6 +1,6 @@
 # Eave — Independent Full-Application Engineering, Architecture, Functionality & Quality Audit
 
-**Repository:** `/home/starnex/Documents/keet` (`main` @ `9dfbbeb`)  
+**Repository:** `/home/starnex/Documents/eave` (`main` @ `9dfbbeb`)  
 **Audit Date / Snapshot Window:** `2026-12-04T08:02:13+03:00` – `2026-12-04T08:15:37+03:00`  
 **Audit Mode:** Strictly read-only inspection & non-destructive verification (`0` implementation or test edits)  
 **Target Platform:** Ubuntu Linux / GNOME Wayland (secondary references to Windows / macOS where APIs differ)
@@ -41,7 +41,7 @@ While Eave's Electron main-process backend (`9dfbbeb`), token budgeter, local CV
    - `src/renderer/src/career/CareerWorkspace.tsx:353` passes `onSaveCareer={saveCarey}` (typo for `saveCareer`), causing a fatal TS error and a runtime `ReferenceError` when opening **Career → Job Match**.
    - Unused local variables in `src/renderer/src/control/LivePanel.tsx:417` (`transcriptionState`) and `src/renderer/src/overlay/OverlayApp.tsx:391-392` (`opacitySliderId`, `fontSizeSliderId`).
    - *Important tooling observation:* `out/` was built at `08:10` without error because `electron-vite build` / Vite / esbuild does **not** run `tsc` before bundling (`package.json:33,37`), allowing broken TSX types (and runtime bugs like `saveCarey`) into `out/`.
-2. **[Defect / P0 Data Loss] Unvalidated `career:save` Payload Silently Wipes `career-profile.json` [Code-inspected]:** Calling `window.keet.career.save(null as any)` or a non-object passes `null` through `ipc.ts:645-648` -> `careerStore.ts:138-149` -> `normalizeCareerProfile` (`career.ts:475-477`), silently resetting and persisting an empty `CareerProfile` over valid saved user records; `saveCareerProfile` also lacks a raw payload byte-size cap prior to normalization.
+2. **[Defect / P0 Data Loss] Unvalidated `career:save` Payload Silently Wipes `career-profile.json` [Code-inspected]:** Calling `window.eave.career.save(null as any)` or a non-object passes `null` through `ipc.ts:645-648` -> `careerStore.ts:138-149` -> `normalizeCareerProfile` (`career.ts:475-477`), silently resetting and persisting an empty `CareerProfile` over valid saved user records; `saveCareerProfile` also lacks a raw payload byte-size cap prior to normalization.
 3. **[Defect / P1 UX] Overlay Visual Drag Handle Still Ignores Pointer Drag [Code-inspected]:** In `OverlayApp.tsx:274-296,416-426`, `onHeaderPointerDown` aborts whenever `target.closest("button, ...")`, which matches the `<button aria-label="Drag handle for floating assistant position">` itself. Dragging the grip icon with a mouse does nothing (empty header space works; keyboard arrow keys on the focused button work).
 4. **[Defect / P1 Reliability] Hanging External Calls & Missing Cancellation Paths [Code-inspected]:**
    - `listGeminiModels` (`providerService.ts:527-567`, `llm/index.ts:128-131`) lacks any timeout or `AbortSignal` (unlike Groq/Fireworks/OpenAI/Ollama's `10_000 ms` timeout).
@@ -76,7 +76,7 @@ Captured directly during the audit window (`2026-12-04T08:11:40+03:00` – `08:1
 |---|---|---|---|---|
 | `src/shared/api.ts` | `M` | `06:58:59` | Shared / Frontend-Backend | Adds `overlay.dragBy` interface |
 | `src/shared/ipc.ts` | `M` | `06:59:10` | Shared / Frontend-Backend | Adds `IPC.overlayDragBy` channel |
-| `src/preload/index.ts` | `M` | `06:59:34` | Preload / Shared | Exposes `window.keet.overlay.dragBy` |
+| `src/preload/index.ts` | `M` | `06:59:34` | Preload / Shared | Exposes `window.eave.overlay.dragBy` |
 | `src/shared/ipcValidation.ts` | `M` | `07:38:48` | Stage 5 Integration / Backend | Adds `validateOverlayDragDelta` (`±200 px`) |
 | `src/main/overlayBoundsPersistence.ts` | `??` | `07:38:55` | Stage 5 Integration / Backend | `350 ms` debounced bounds saver + `dispatchOverlayDragBy` |
 | `src/main/windows.ts` | `M` | `07:39:45` | Stage 5 Integration / Backend | `moveOverlayBy`, debounce/flush hooks |
@@ -120,7 +120,7 @@ flowchart LR
     Pipe <--> Store
   end
 
-  subgraph Preload["Preload Bridge (contextBridge window.keet)"]
+  subgraph Preload["Preload Bridge (contextBridge window.eave)"]
     API["Strict channel & callback wrappers (src/preload/index.ts)"]
   end
 
@@ -239,7 +239,7 @@ flowchart LR
 #### `DEF-08` — `settings.ts` Persistence Lacks `careerStore` Guard Parity (`0o600` Legacy Migration, File Size Cap, Pre-Backup Parse Check) `[Code-inspected]` `[Defect]`
 - **Location:** `src/main/settings.ts:126-139, 151-159, 200-206`
 - **Root Cause:**
-  1. Legacy `keet`/`Keet` `settings.json` migration (`L132`) calls `writeFileSync(target, ...)` without `{ mode: 0o600 }`.
+  1. Legacy `eave`/`Eave` `settings.json` migration (`L132`) calls `writeFileSync(target, ...)` without `{ mode: 0o600 }`.
   2. `readPersistedJson` (`L154`) calls `JSON.parse(readFileSync(...))` without a file-size cap.
   3. `persist()` (`L202`) blindly copies `target` to `${target}.bak` even if `target` was corrupt JSON on disk prior to write (already noted as non-blocking observation in `stage5-backend-reliability-audit.md:96`, distinct from `careerStore.ts` which checks primary validity first).
 - **Impact:** Upgraded legacy settings files can remain world-readable (`0o644` under default umask) until the next settings write, and corrupt primary files could overwrite a valid `.bak` if a save happens after corruption.
@@ -310,7 +310,7 @@ flowchart LR
 | **Overlay Data Isolation** | `toOverlayRendererSettings` runs `stripProfileForOverlay` (`src/main/settings.ts:244-246`); `OverlayApp.tsx` never imports `career`/`cv`/`llm` IPCs; `validateOverlaySyncPayload` strips sensitive data | `[Code-inspected]`; `[Verified on unit tests]` | **Strong** |
 
 ### 2. Credentials, Filesystem & Data Handling
-- **API Keys & `safeStorage` (`src/main/settings.ts:143-242`):** Main process never returns raw keys to renderers (`toRendererSettings` masks to `••••last4`), encrypts via Electron `safeStorage` when available, and writes `settings.json` atomically with `0o600` (`chmodSync` + write mode). **Weakness (`DEF-08`):** Legacy `keet`/`Keet` settings migration (`settings.ts:132`) writes without explicit `0o600`.
+- **API Keys & `safeStorage` (`src/main/settings.ts:143-242`):** Main process never returns raw keys to renderers (`toRendererSettings` masks to `••••last4`), encrypts via Electron `safeStorage` when available, and writes `settings.json` atomically with `0o600` (`chmodSync` + write mode). **Weakness (`DEF-08`):** Legacy `eave`/`Eave` settings migration (`settings.ts:132`) writes without explicit `0o600`.
 - **Cross-Provider Key Leakage Fixed (`providerService.ts`):** `resolveOpenAiCompatibleTarget` no longer falls back to `settings.apiKeys.openai` (`[Verified]` in `stage5Hardening.test.ts:189`).
 - **Prompt Injection & Anti-Fabrication (`src/shared/careerWorkflows.ts`):** Untrusted job descriptions and CV excerpts are wrapped with `wrapUntrustedDocument`, stripping forged `</UNTRUSTED_DOCUMENT>` delimiters, alongside strict truthfulness rules verified across all 20 workflows (`tests/careerLlm.test.ts:47`).
 - **Local Document Parsing (`src/main/documents/*`):** `10 MB` upload cap (`MAX_CV_FILE_BYTES`), `500` ZIP entries cap, `25 MB` `maxOutputLength` inflate cap, DOCTYPE/ENTITY regex strip before XML tag stripping, and safe `spawn("pdftotext", ["-enc", "UTF-8", "-layout", "-", "-"])` (`3 s` timeout, `10 MB` stdout cap, no shell). Minor gap: cumulative multi-entry DOCX inflation (`DEF-13`).

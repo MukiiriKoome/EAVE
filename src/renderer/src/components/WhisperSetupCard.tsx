@@ -61,12 +61,12 @@ export function WhisperSetupCard({
 
   const refreshStatus = useCallback(
     async (modelToCheck?: string): Promise<void> => {
-      if (!window.keet?.whisper?.getStatus) {
+      if (!window.eave?.whisper?.getStatus) {
         setLoadingStatus(false);
         return;
       }
       try {
-        const res = await window.keet.whisper.getStatus(modelToCheck ?? selectedModelId);
+        const res = await window.eave.whisper.getStatus(modelToCheck ?? selectedModelId);
         setStatus(res);
         onStatusChange?.(res);
       } catch {
@@ -83,7 +83,7 @@ export function WhisperSetupCard({
   }, [selectedModelId, refreshStatus]);
 
   useEffect(() => {
-    const off = window.keet?.whisper?.onProgress?.((prog) => {
+    const off = window.eave?.whisper?.onProgress?.((prog) => {
       setProgress(prog);
     });
     return () => {
@@ -105,7 +105,7 @@ export function WhisperSetupCard({
     setActionError(null);
     if (settings.stt.provider === "local-whisper" && settings.stt.model !== nextModelId) {
       try {
-        const next = await window.keet.settings.set({
+        const next = await window.eave.settings.set({
           stt: { provider: "local-whisper", model: nextModelId },
         });
         onSettingsUpdated?.(next);
@@ -116,7 +116,7 @@ export function WhisperSetupCard({
   };
 
   const handleInstall = async (): Promise<void> => {
-    if (!window.keet?.whisper?.install || installing) return;
+    if (!window.eave?.whisper?.install || installing) return;
     setActionError(null);
     setInstalling(true);
     setProgress({
@@ -131,13 +131,13 @@ export function WhisperSetupCard({
     try {
       // Save model preference immediately so selected model matches active Local Whisper model.
       if (settings.stt.provider === "local-whisper" && settings.stt.model !== currentSpec.id) {
-        const updated = await window.keet.settings
+        const updated = await window.eave.settings
           .set({ stt: { provider: "local-whisper", model: currentSpec.id } })
           .catch(() => null);
         if (updated) onSettingsUpdated?.(updated);
       }
 
-      const res = await window.keet.whisper.install(currentSpec.id);
+      const res = await window.eave.whisper.install(currentSpec.id);
       setStatus(res.status);
       onStatusChange?.(res.status);
       if (res.ok) {
@@ -159,15 +159,15 @@ export function WhisperSetupCard({
   };
 
   const handleCancelInstall = (): void => {
-    window.keet?.whisper?.cancelInstall?.();
+    window.eave?.whisper?.cancelInstall?.();
   };
 
   const handleVerify = async (): Promise<void> => {
-    if (!window.keet?.whisper?.verify || verifying) return;
+    if (!window.eave?.whisper?.verify || verifying) return;
     setActionError(null);
     setVerifying(true);
     try {
-      const res = await window.keet.whisper.verify(currentSpec.id);
+      const res = await window.eave.whisper.verify(currentSpec.id);
       setStatus(res.status);
       onStatusChange?.(res.status);
       if (res.ok) {
@@ -183,11 +183,11 @@ export function WhisperSetupCard({
   };
 
   const handleDelete = async (): Promise<void> => {
-    if (!window.keet?.whisper?.deleteModel || removing) return;
+    if (!window.eave?.whisper?.deleteModel || removing) return;
     setActionError(null);
     setRemoving(true);
     try {
-      const res = await window.keet.whisper.deleteModel(currentSpec.id);
+      const res = await window.eave.whisper.deleteModel(currentSpec.id);
       setStatus(res.status);
       onStatusChange?.(res.status);
       feedback.info(`Removed ${currentSpec.label}`, "whisper:removed");

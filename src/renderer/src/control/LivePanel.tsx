@@ -631,7 +631,7 @@ export function LivePanel({
           if (!answer || proposingInsightRef.current) return;
           proposingInsightRef.current = true;
           try {
-            const current = await window.keet.career.get();
+            const current = await window.eave.career.get();
             const proposed = proposeCareerMemorySuggestion(current as CareerProfileUnion, {
               category: "achievement",
               title: activeQuestionText.slice(0, 120),
@@ -640,7 +640,7 @@ export function LivePanel({
               sourceLabel: `Session answer (${new Date().toLocaleDateString()})`,
             });
             if (proposed.suggestion) {
-              const saved = await window.keet.career.save(proposed.profile);
+              const saved = await window.eave.career.save(proposed.profile);
               onCareerProfileUpdated?.(saved);
               feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
             } else {
@@ -1169,7 +1169,7 @@ export function LivePanel({
   const handleResumeInterruptedPractice = useCallback(
     async (sessionId: string): Promise<void> => {
       const gen = useStore.getState().sessionGeneration;
-      const res = await window.keet.interview.resume({
+      const res = await window.eave.interview.resume({
         sessionId,
         sessionGeneration: gen,
       });
@@ -2494,7 +2494,7 @@ export function LivePanel({
                                 if (proposingInsightRef.current) return;
                                 proposingInsightRef.current = true;
                                 try {
-                                  const current = await window.keet.career.get();
+                                  const current = await window.eave.career.get();
                                   const proposed = proposeCareerMemorySuggestion(
                                     current as CareerProfileUnion,
                                     {
@@ -2506,7 +2506,7 @@ export function LivePanel({
                                     },
                                   );
                                   if (proposed.suggestion) {
-                                    const saved = await window.keet.career.save(proposed.profile);
+                                    const saved = await window.eave.career.save(proposed.profile);
                                     onCareerProfileUpdated?.(saved);
                                     feedback.toast("Proposed for Career Memory review (not auto-saved)", {
                                       tone: "info",

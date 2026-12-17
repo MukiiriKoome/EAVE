@@ -1,4 +1,13 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { isCareerProfile, proposeCareerMemorySuggestion, type CareerProfileUnion } from "@shared/career";
 import { inspectCareerContextSelection } from "@shared/careerContext";
 import { isExternalProviderDestination } from "@shared/providers";
@@ -8,6 +17,7 @@ import { EaveMark } from "../components/EaveBrand";
 import { SpeakControls } from "../components/SpeakControls";
 import {
   AlignLeft,
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
@@ -27,6 +37,7 @@ import { Button, FOCUS_RING, IconButton, Kbd, Notice, Popover, Tooltip } from ".
 import type { AnswerOptions } from "../lib/pipeline";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
+import { truncateMarkdownSafely } from "../lib/md";
 import { isActiveRecordingPhase, type DictationPhase } from "../lib/useVoiceDictation";
 import { useStore } from "../store";
 
@@ -142,16 +153,34 @@ export function ConversationChatView({
   const [careerProfile, setCareerProfile] = useState<CareerProfileUnion | null>(null);
   const proposingRef = useRef(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const userScrolledUpRef = useRef(false);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+
+  const handleFeedScroll = useCallback((): void => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom < 48;
+    userScrolledUpRef.current = !isNearBottom;
+    setShowJumpLatest(!isNearBottom);
+  }, []);
+
+  const jumpToLatest = useCallback((): void => {
+    userScrolledUpRef.current = false;
+    setShowJumpLatest(false);
+    feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    void window.keet.career
+    void window.eave.career
       .get()
       .then((c) => {
         if (!cancelled) setCareerProfile(c);
       })
       .catch(() => undefined);
-    const unsub = window.keet.career.onChanged((c) => {
+    const unsub = window.eave.career.onChanged((c) => {
       if (!cancelled) setCareerProfile(c);
     });
     return () => {
@@ -185,10 +214,14 @@ export function ConversationChatView({
   useEffect(() => {
     setEditingTitle(false);
     setEditingMsgIndex(null);
+    userScrolledUpRef.current = false;
+    setShowJumpLatest(false);
   }, [activeThreadId, temporaryChat]);
 
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ block: "end" });
+    if (!userScrolledUpRef.current) {
+      feedEndRef.current?.scrollIntoView({ block: "end" });
+    }
   }, [messages.length, answering, answer.length]);
 
   const copyText = async (txt: string, toastMsg: string): Promise<void> => {
@@ -207,7 +240,7 @@ export function ConversationChatView({
     if (proposingRef.current) return;
     proposingRef.current = true;
     try {
-      const current = await window.keet.career.get();
+      const current = await window.eave.career.get();
       const proposed = proposeCareerMemorySuggestion(current as CareerProfileUnion, {
         category: "achievement",
         title: questionText.slice(0, 120),
@@ -216,7 +249,7 @@ export function ConversationChatView({
         sourceLabel: `Conversation (${new Date().toLocaleDateString()})`,
       });
       if (proposed.suggestion) {
-        const saved = await window.keet.career.save(proposed.profile);
+        const saved = await window.eave.career.save(proposed.profile);
         onCareerProfileUpdated?.(saved);
         feedback.toast("Proposed for Career Memory review (not auto-saved)", { tone: "info" });
       } else {
@@ -331,9 +364,9 @@ export function ConversationChatView({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex max-w-[82%] flex-col items-end gap-1">
-                    <div className="max-w-full break-words [overflow-wrap:anywhere] rounded-2xl rounded-tr-sm border border-line-subtle bg-bg-surface px-4 py-2.5 font-body leading-relaxed text-ink-primary whitespace-pre-wrap">
-                      {msg.text}
+                  <div className="flex max-w-[82%] min-w-0 flex-col items-end gap-1">
+                    <div className="max-w-full min-w-0 rounded-2xl rounded-tr-sm border border-line-subtle bg-bg-surface px-4 py-2.5 font-body text-ink-primary">
+                      <AnswerMarkdown content={msg.text} compact className="font-body" />
                     </div>
                     <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                       <button
@@ -379,7 +412,7 @@ export function ConversationChatView({
           const isExpanded = Boolean(expandedLongIds[msg.id]);
           const shownContent =
             isLong && !isExpanded
-              ? `${displayText.slice(0, LONG_RESPONSE_COLLAPSE_CHARS).trimEnd()}…`
+              ? truncateMarkdownSafely(displayText, LONG_RESPONSE_COLLAPSE_CHARS)
               : displayText;
 
           return (
@@ -395,8 +428,12 @@ export function ConversationChatView({
                 )}
               </div>
 
-              <div className="pl-7 space-y-3">
-                <AnswerMarkdown content={shownContent} className="font-body" />
+              <div className="pl-7 min-w-0 space-y-3">
+                <AnswerMarkdown
+                  content={shownContent}
+                  streaming={Boolean(answering && idx === lastAssistantIdx)}
+                  className="font-body"
+                />
 
                 {isLong && (
                   <button
@@ -540,7 +577,7 @@ export function ConversationChatView({
                 <span>{answer ? "Generating…" : "Thinking…"}</span>
               </span>
             </div>
-            <div className="pl-7">
+            <div className="pl-7 min-w-0">
               {answer ? (
                 <AnswerMarkdown content={answer} streaming className="font-body" />
               ) : (
@@ -920,7 +957,12 @@ export function ConversationChatView({
       </div>
 
       {/* Main scrollable conversation canvas */}
-      <div className="scroll-panel min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={feedScrollRef}
+          onScroll={handleFeedScroll}
+          className="scroll-panel h-full overflow-y-auto overflow-x-hidden"
+        >
         {isEmpty ? (
           <div className="mx-auto flex h-full w-full max-w-[660px] flex-col justify-center px-5 py-8">
             <div className="space-y-2">
@@ -1010,6 +1052,18 @@ export function ConversationChatView({
           </div>
         ) : (
           renderMessageStream()
+        )}
+        </div>
+        {showJumpLatest && !isEmpty && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            data-testid="conversation-jump-latest"
+            className={`animate-entry absolute bottom-4 right-5 inline-flex items-center gap-1 rounded-full border border-line bg-bg-popover px-3 py-1.5 font-caption1 font-medium text-ink-primary shadow-toast hover:border-line-strong ${FOCUS_RING}`}
+          >
+            <ArrowDown size={12} aria-hidden="true" />
+            <span>Latest</span>
+          </button>
         )}
       </div>
 

@@ -295,7 +295,7 @@ export function MasterCV({
           ? exportResumeToPlainText(draftText)
           : exportResumeToMarkdown(draftText);
 
-    const res = await window.keet.career.exportFile({
+    const res = await window.eave.career.exportFile({
       suggestedName: baseName,
       content,
       format,
@@ -309,7 +309,7 @@ export function MasterCV({
 
   const handlePrint = async (): Promise<void> => {
     const htmlContent = exportResumeToAtsHtml(selectedVersion?.name || "Master CV", draftText);
-    const res = await window.keet.career.printCv(htmlContent);
+    const res = await window.eave.career.printCv(htmlContent);
     if (!res.ok && res.error) {
       feedback.toast(res.error, { tone: "error" });
     }
@@ -384,7 +384,7 @@ export function MasterCV({
             The Master CV is your single source of truth — verified facts only, never AI fabrications.
           </p>
           <div className="flex gap-2">
-            <Button variant="primary" size="md" onClick={() => window.keet.career.get()}>
+            <Button variant="primary" size="md" onClick={() => window.eave.career.get()}>
               Import CV
             </Button>
           </div>

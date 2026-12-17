@@ -28,9 +28,9 @@ The Career Intelligence Workspace extends Eave into a local-first career compani
 
 ## 3. Conversation Context Injection & Token Budgeting
 
-- `selectCareerContextBlocks()` ([src/shared/careerContext.ts](file:///home/starnex/Documents/keet/src/shared/careerContext.ts)) filters verified, `includeInAiContext`-enabled records by relevance to the active question, session context, and recent history within `contextSettings.maxContextTokens` (default `600`).
+- `selectCareerContextBlocks()` ([src/shared/careerContext.ts](file:///home/starnex/Documents/eave/src/shared/careerContext.ts)) filters verified, `includeInAiContext`-enabled records by relevance to the active question, session context, and recent history within `contextSettings.maxContextTokens` (default `600`).
 - **Mode controls:** Enabled by default for `interview`, `coding`, `meeting`, `sales`, and `custom`; disabled by default for `lecture`.
-- **Budget priority** in [src/main/llm/budget.ts](file:///home/starnex/Documents/keet/src/main/llm/budget.ts): Essential system rules & current question > temporary Session Context > rolling conversation summary reserve > Persistent Profile > Career Memory (`category: "career"`) > legacy context > older turns.
+- **Budget priority** in [src/main/llm/budget.ts](file:///home/starnex/Documents/eave/src/main/llm/budget.ts): Essential system rules & current question > temporary Session Context > rolling conversation summary reserve > Persistent Profile > Career Memory (`category: "career"`) > legacy context > older turns.
 - Items marked `"user-estimate"` are tagged `[User estimate]` when included.
 
 ---
@@ -66,7 +66,7 @@ Inspired by and adapted for Eave from [`Paramchoudhary/ResumeSkills`](https://gi
 
 ## 5. Provider Architecture & Security Boundaries
 
-- **All 7 Eave Providers Supported:** `runCareerWorkflowWithTransport()` in [src/main/llm/careerLlm.ts](file:///home/starnex/Documents/keet/src/main/llm/careerLlm.ts) delegates to `runProviderCompletion()` in [src/main/llm/index.ts](file:///home/starnex/Documents/keet/src/main/llm/index.ts) across `openai`, `anthropic`, `gemini`, `groq`, `fireworks`, `ollama`, and `openai-compatible` using the user's configured provider, model, encrypted keys, context budgeting (`budgetConversation()`), cancellation (`AbortController`), timeouts, and secret redaction.
+- **All 7 Eave Providers Supported:** `runCareerWorkflowWithTransport()` in [src/main/llm/careerLlm.ts](file:///home/starnex/Documents/eave/src/main/llm/careerLlm.ts) delegates to `runProviderCompletion()` in [src/main/llm/index.ts](file:///home/starnex/Documents/eave/src/main/llm/index.ts) across `openai`, `anthropic`, `gemini`, `groq`, `fireworks`, `ollama`, and `openai-compatible` using the user's configured provider, model, encrypted keys, context budgeting (`budgetConversation()`), cancellation (`AbortController`), timeouts, and secret redaction.
 - **Explicit Consent Before External Cloud Send:** Unless `contextSettings.allowExternalAiProcessing` is enabled or `userConfirmedExternalSend` is passed for that request, cloud workflows return `consent-required` and prompt the user transparently before transmitting data.
 - **Prompt Injection Defense:** External CVs, resume drafts, and pasted job descriptions are wrapped via `wrapUntrustedDocument()` inside sanitized `<UNTRUSTED_DOCUMENT>` boundaries, stripping nested closing tags and instructing the model to treat them purely as passive data.
 - **Control-Window Only & Zero Overlay Leakage:** `IPC.careerGet`, `IPC.careerSave`, `IPC.careerReset`, `IPC.careerRunWorkflow`, `IPC.careerCancelWorkflow`, and `IPC.careerExportFile` reject non-control senders (`assertTrustedSender(e, ["control"])`). Overlay IPC (`getOverlayRendererSettings`, `OverlaySyncPayload`) contains zero Career Intelligence records.
@@ -76,7 +76,7 @@ Inspired by and adapted for Eave from [`Paramchoudhary/ResumeSkills`](https://gi
 
 ## 6. Verification & Known Limitations
 
-- **Verified Automated Suites:** [tests/cvImport.test.ts](file:///home/starnex/Documents/keet/tests/cvImport.test.ts), [tests/career.test.ts](file:///home/starnex/Documents/keet/tests/career.test.ts), and [tests/careerLlm.test.ts](file:///home/starnex/Documents/keet/tests/careerLlm.test.ts) verify document extraction (valid, encrypted, scanned, oversized, malformed), Career schema & prototype-pollution sanitization, `.bak` corrupt recovery, conflict preservation on CV re-import, Career Memory approval/rejection/conflict/deletion, relevance-scored mode-filtered context budgeting under tight windows, all 20 workflow definitions, prompt-injection fencing, consent gating, all 7 mocked provider transports, cancellation/timeout/rate-limit/stale races, and overlay privacy isolation.
+- **Verified Automated Suites:** [tests/cvImport.test.ts](file:///home/starnex/Documents/eave/tests/cvImport.test.ts), [tests/career.test.ts](file:///home/starnex/Documents/eave/tests/career.test.ts), and [tests/careerLlm.test.ts](file:///home/starnex/Documents/eave/tests/careerLlm.test.ts) verify document extraction (valid, encrypted, scanned, oversized, malformed), Career schema & prototype-pollution sanitization, `.bak` corrupt recovery, conflict preservation on CV re-import, Career Memory approval/rejection/conflict/deletion, relevance-scored mode-filtered context budgeting under tight windows, all 20 workflow definitions, prompt-injection fencing, consent gating, all 7 mocked provider transports, cancellation/timeout/rate-limit/stale races, and overlay privacy isolation.
 - **Limitations & Manual Verification Remaining:**
   - Scanned/image-only PDFs are detected cleanly (`isLikelyScanned`) without local OCR; users are guided to supply text-based PDFs, DOCX, or TXT files.
   - AI workflow runs in automated tests use mocked transports (`CareerWorkflowTransport`); live end-to-end provider generation, OS save/open file pickers, and interactive visual inspection with real API credentials require manual verification.

@@ -1,13 +1,13 @@
 # Eave Phase 4: Session Lifecycle and Conversation Isolation — Implementation Report
 
 **Status:** Implemented and verified against automated unit/integration tests, TypeScript check, ESLint, and production build.  
-**Predecessor:** [Phase 4 Audit](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-audit.md), [Context & Memory Integration Audit](file:///home/starnex/Documents/keet/docs/research/context-and-memory-integration-audit.md)
+**Predecessor:** [Phase 4 Audit](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-audit.md), [Context & Memory Integration Audit](file:///home/starnex/Documents/eave/docs/research/context-and-memory-integration-audit.md)
 
 ---
 
 ## 1. Explicit Session State Model & Transition Rules
 
-Phase 4 formalizes Eave's conversation lifecycle in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts) and enforces it in [Pipeline](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts):
+Phase 4 formalizes Eave's conversation lifecycle in [src/shared/types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts) and enforces it in [Pipeline](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts):
 
 - **States (`SessionLifecycleState`):**
   - `idle`: Initial pre-session state (`activeSessionId === null`, `audioActive === false`).
@@ -87,8 +87,8 @@ Phase 4 enforces both active cancellation and post-completion isolation, and kee
 
 ## 7. Overlay Sync, IPC Validation & Bounded Diagnostics
 
-- **Overlay Sync ([src/shared/sessionSync.ts](file:///home/starnex/Documents/keet/src/shared/sessionSync.ts), [OverlayApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/overlay/OverlayApp.tsx)):** `shouldAcceptOverlaySync(incoming, lastAcceptedGeneration)` drops stale packets from older generations; session change or `"ended"` closes expandable previous-answer drawers (`historyOpen`, `expandedPrevId`, `showJumpLatest`).
-- **IPC Validation ([src/shared/ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts), [src/main/ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts)):** `validateSessionGeneration`, `sessionId`/`sessionGeneration` on `validateLlmRequest`, `sessionId`/`sessionGeneration`/`sessionState` on `validateOverlaySyncPayload`, and `IPC.llmInvalidateSession` (`senderSessionGeneration` & `latestOverlayGeneration` enforcement).
+- **Overlay Sync ([src/shared/sessionSync.ts](file:///home/starnex/Documents/eave/src/shared/sessionSync.ts), [OverlayApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/overlay/OverlayApp.tsx)):** `shouldAcceptOverlaySync(incoming, lastAcceptedGeneration)` drops stale packets from older generations; session change or `"ended"` closes expandable previous-answer drawers (`historyOpen`, `expandedPrevId`, `showJumpLatest`).
+- **IPC Validation ([src/shared/ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts), [src/main/ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts)):** `validateSessionGeneration`, `sessionId`/`sessionGeneration` on `validateLlmRequest`, `sessionId`/`sessionGeneration`/`sessionState` on `validateOverlaySyncPayload`, and `IPC.llmInvalidateSession` (`senderSessionGeneration` & `latestOverlayGeneration` enforcement).
 - **Operational Diagnostics (`SessionDiagnosticsState`):** Tracks only safe counters (`sessionGeneration`, `state`, `audioActive`, `startedAt`, `endedAt`, `invalidatedRequests`, `rejectedStaleResults`, `cancelledTranscriptions`, `audioCleanups`) and a rolling ring buffer of at most `20` state transitions (`recentTransitions`) — zero prompts, transcripts, answers, or secrets.
 
 ---

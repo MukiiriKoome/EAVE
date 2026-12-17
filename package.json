@@ -1,27 +1,27 @@
 {
-  "name": "keet",
+  "name": "eave",
   "version": "0.1.0",
-  "description": "Open-source, local-first real-time meeting & interview copilot. A privacy-respecting alternative to Parakeet AI / Cluely: streaming transcription plus a stealth AI answer overlay, with bring-your-own-key models.",
-  "author": "Eesh Saxena",
+  "description": "Local-first real-time conversation, career & live interview copilot with multi-thread chat, CV Studio, Kokoro neural TTS, Whisper STT, NVIDIA NIM support, and a floating assistant overlay.",
+  "author": "b-aragu",
   "license": "MIT",
   "main": "./out/main/index.js",
   "desktopName": "eave.desktop",
-  "homepage": "https://github.com/eeshsaxena/keet",
+  "homepage": "https://github.com/b-aragu/EAVE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/eeshsaxena/keet.git"
+    "url": "git+https://github.com/b-aragu/EAVE.git"
   },
   "keywords": [
+    "eave",
     "electron",
     "interview-copilot",
     "meeting-assistant",
-    "ai-meeting-notes",
+    "career-workspace",
     "real-time-transcription",
     "speech-to-text",
     "whisper",
-    "parakeet",
-    "cluely-alternative",
-    "parakeet-ai-alternative",
+    "kokoro-tts",
+    "nvidia-nim",
     "local-first",
     "byok"
   ],

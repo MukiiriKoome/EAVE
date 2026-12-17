@@ -138,7 +138,7 @@ answer(focus: string, opts?: AnswerOptions): void {
 cancelAnswer(): void {
   if (this.activeAnswerRequestId) {
     this.onAnswerCancel?.({ sessionGeneration: this.answerSeq });
-    window.keet.llm.cancel(this.activeAnswerRequestId);
+    window.eave.llm.cancel(this.activeAnswerRequestId);
     this.activeAnswerRequestId = null;
   }
 }

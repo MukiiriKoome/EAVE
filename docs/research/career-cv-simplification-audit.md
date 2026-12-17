@@ -9,7 +9,7 @@
 
 ## Executive Summary
 
-The Career Intelligence system in Keet is **architecturally sound, privacy-first, and feature-rich**, but suffers from **significant UX complexity** that will overwhelm most users. The data model is comprehensive (27 top-level arrays + nested objects), the 20 ResumeSkills workflows are well-integrated with strong anti-fabrication safeguards, and the local-first CV parsing is robust. However:
+The Career Intelligence system in Eave is **architecturally sound, privacy-first, and feature-rich**, but suffers from **significant UX complexity** that will overwhelm most users. The data model is comprehensive (27 top-level arrays + nested objects), the 20 ResumeSkills workflows are well-integrated with strong anti-fabrication safeguards, and the local-first CV parsing is robust. However:
 
 - **7 top-level nav sections + 6 sub-tabs in Applications = 13 distinct UIs** for a single user journey
 - **500+ form fields** across CareerProfileEditor alone

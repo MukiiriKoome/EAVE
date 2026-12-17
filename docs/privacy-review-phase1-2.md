@@ -1,6 +1,6 @@
 # Eave — Phase 1 & Phase 2 Privacy Implementation Review
 
-This document records a direct code-and-runtime review of the completed Phase 1 (honest platform capture-exclusion capability detection) and Phase 2 (overlay & main-window lifecycle hardening) implementation in `/home/starnex/Documents/keet`.
+This document records a direct code-and-runtime review of the completed Phase 1 (honest platform capture-exclusion capability detection) and Phase 2 (overlay & main-window lifecycle hardening) implementation in `/home/starnex/Documents/eave`.
 
 ## 1. Files Audited
 

@@ -23,7 +23,7 @@ Audited every modified and newly added file across `git status --short`, `git di
 ## 2. Confirmed Implementation Defects (Discovered & Corrected)
 
 1. **Defect 1 — Status Broadcast Race When Toggling Privacy Settings (`src/main/ipc.ts`, `src/main/windows.ts`, `src/renderer/src/control/SettingsPanel.tsx`)**
-   - **Root Cause:** `IPC.settingsSet` saved settings without broadcasting updated `PrivacyRuntimeStatus`, and `SettingsPanel.tsx` fired `void savePatch(...)` asynchronously in parallel with `window.keet.overlay.setContentProtection(v)`, `setMainContentProtection(v)`, and `setVisibleOnAllWorkspaces(v)`. Because main-process IPC `send()` could run *before* `saveSettings()` committed `cache`, `getPrivacyRuntimeStatus()` could temporarily read stale `protectionRequested` booleans or leave UI status stale.
+   - **Root Cause:** `IPC.settingsSet` saved settings without broadcasting updated `PrivacyRuntimeStatus`, and `SettingsPanel.tsx` fired `void savePatch(...)` asynchronously in parallel with `window.eave.overlay.setContentProtection(v)`, `setMainContentProtection(v)`, and `setVisibleOnAllWorkspaces(v)`. Because main-process IPC `send()` could run *before* `saveSettings()` committed `cache`, `getPrivacyRuntimeStatus()` could temporarily read stale `protectionRequested` booleans or leave UI status stale.
    - **Correction:** Exported `broadcastPrivacyStatus()` in `src/main/windows.ts`; updated `IPC.settingsSet` to invoke `applyOverlayWorkspaceVisibility()` and `broadcastPrivacyStatus()` whenever `partial.overlay` changes; updated the three `SettingsPanel.tsx` toggles to `await savePatch(...)` before issuing the window-level IPC calls.
 
 2. **Defect 2 — Misleading Shield Icon & Notice Tone on Supported Windows When Failed/Disabled (`src/renderer/src/control/SettingsPanel.tsx`)**
@@ -96,7 +96,7 @@ Verified every status transition in `src/shared/privacyStatus.ts` and `tests/cor
 - **Hidden via Panic Hide or `autoHideMainOnListen` on unsupported OS:** Reports `fallback-hidden` (`"All windows hidden (fallback)"` / `"Hidden (fallback)"`), clearly distinct from native exclusion.
 - **Linux / macOS when visible:** Reports `unavailable` (`"Unavailable on full desktop"` / `"Partial — app-dependent (unverified)"`).
 - **User disables protection while visible:** Reports `disabled`.
-- **Runtime sync:** `SettingsPanel.tsx` fetches initial status via `window.keet.app.getPrivacyStatus()` and subscribes to live `app:privacy-status-changed` pushes (`SettingsPanel.tsx:188-195`).
+- **Runtime sync:** `SettingsPanel.tsx` fetches initial status via `window.eave.app.getPrivacyStatus()` and subscribes to live `app:privacy-status-changed` pushes (`SettingsPanel.tsx:188-195`).
 
 ---
 

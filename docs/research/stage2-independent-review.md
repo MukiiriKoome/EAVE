@@ -107,7 +107,7 @@ for (const boolKey of [
 }
 ```
 
-**Reproduction:** Compromised overlay renderer → `window.keet.settings.set({ overlay: { protectMainWindow: true } })` → main window capture protection enabled without user consent.
+**Reproduction:** Compromised overlay renderer → `window.eave.settings.set({ overlay: { protectMainWindow: true } })` → main window capture protection enabled without user consent.
 
 **Impact:** Overlay (floating, always-on-top, user-visible during calls) is higher attack surface than control window. If compromised via XSS, attacker can toggle main window privacy protection.
 
@@ -305,7 +305,7 @@ try {
 
 | ID | Severity | Finding | Reproduction |
 |----|----------|---------|--------------|
-| **IPC-011** | Medium | Overlay can modify `protectMainWindow` via `settingsSet` | Compromised overlay → `window.keet.settings.set({ overlay: { protectMainWindow: true } })` |
+| **IPC-011** | Medium | Overlay can modify `protectMainWindow` via `settingsSet` | Compromised overlay → `window.eave.settings.set({ overlay: { protectMainWindow: true } })` |
 
 ### 4.2 Confirmed Reliability Defects
 
@@ -437,7 +437,7 @@ The following **cannot** be verified statically and require hardware/live enviro
 
 ---
 
-**Report Location:** `/home/starnex/Documents/keet/docs/research/stage2-independent-review.md`  
+**Report Location:** `/home/starnex/Documents/eave/docs/research/stage2-independent-review.md`  
 **No application source files modified.**  
 **Review completed:** 2026-12-03
 

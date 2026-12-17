@@ -1,7 +1,7 @@
 # Eave — Floating Overlay Architecture & Complete Lifecycle
 
 **Last verified against source:** 2026-12-03  
-**Primary source files:** [`windows.ts`](file:///home/starnex/Documents/keet/src/main/windows.ts), [`index.ts`](file:///home/starnex/Documents/keet/src/main/index.ts), [`ipc.ts`](file:///home/starnex/Documents/keet/src/main/ipc.ts), [`index.ts` (preload)](file:///home/starnex/Documents/keet/src/preload/index.ts), [`ControlApp.tsx`](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx), [`OverlayApp.tsx`](file:///home/starnex/Documents/keet/src/renderer/src/overlay/OverlayApp.tsx), [`pipeline.ts`](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts), [`store.ts`](file:///home/starnex/Documents/keet/src/renderer/src/store.ts), [`llm/index.ts`](file:///home/starnex/Documents/keet/src/main/llm/index.ts)
+**Primary source files:** [`windows.ts`](file:///home/starnex/Documents/eave/src/main/windows.ts), [`index.ts`](file:///home/starnex/Documents/eave/src/main/index.ts), [`ipc.ts`](file:///home/starnex/Documents/eave/src/main/ipc.ts), [`index.ts` (preload)](file:///home/starnex/Documents/eave/src/preload/index.ts), [`ControlApp.tsx`](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx), [`OverlayApp.tsx`](file:///home/starnex/Documents/eave/src/renderer/src/overlay/OverlayApp.tsx), [`pipeline.ts`](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts), [`store.ts`](file:///home/starnex/Documents/eave/src/renderer/src/store.ts), [`llm/index.ts`](file:///home/starnex/Documents/eave/src/main/llm/index.ts)
 
 ---
 
@@ -81,7 +81,7 @@ When Electron finishes initializing (`app.whenReady()` -> `bootstrap()` in `src/
 - Both Control and Overlay windows attach the same preload script (`out/preload/index.js`) with `contextIsolation: true` and `sandbox: false`.
 
 ### 3. How the preload bridge exposes permitted functionality
-- `src/preload/index.ts` exposes a typed `window.keet` object via `contextBridge.exposeInMainWorld("keet", api)` matching `KeetApi` (`src/shared/api.ts`).
+- `src/preload/index.ts` exposes a typed `window.eave` object via `contextBridge.exposeInMainWorld("eave", api)` matching `EaveApi` (`src/shared/api.ts`).
 - Raw `ipcRenderer` and Electron internals are never exposed directly to the renderer.
 - On the receiving side in `src/main/ipc.ts`, every handler checks `isTrustedSender(e, allowedRoles)` (verifying `e.sender` matches `controlWindow.webContents` or `overlayWindow.webContents` AND `e.senderFrame === e.sender.mainFrame`):
   - **Control-only channels:** `settings:set-api-key`, `settings:reset`, `stt:transcribe`, `llm:*` (`start`, `cancel`, `test`, `list-models`), `diagnostics:*`, and `overlay:push`. A compromised overlay renderer cannot read keys, trigger cloud LLM/STT calls, run benchmarks, or spoof mirrored UI state.
@@ -95,9 +95,9 @@ Main pushes state to `overlayWindow.webContents` along three narrow paths:
 
 ### 5. How the control window communicates with the overlay
 Renderers never hold direct handles to each other (`Window` references never cross processes):
-1. Whenever relevant Zustand state changes in `ControlApp.tsx` (`listening`, `transcribing`, `status`, `error`, `transcript`, `answer`, `answering`, `settings`, `lastFocus`, `previousAnswers`), a `useEffect` builds an `OverlaySyncPayload` (capping `previousAnswers` to 6 items) and calls `window.keet.overlay.push(payload)`.
+1. Whenever relevant Zustand state changes in `ControlApp.tsx` (`listening`, `transcribing`, `status`, `error`, `transcript`, `answer`, `answering`, `settings`, `lastFocus`, `previousAnswers`), a `useEffect` builds an `OverlaySyncPayload` (capping `previousAnswers` to 6 items) and calls `window.eave.overlay.push(payload)`.
 2. `ipc.ts` validates the control sender + payload (`validateOverlaySyncPayload`), caches it in `lastOverlayPayload`, and forwards `IPC.overlaySync` to `overlayWindow`.
-3. Conversely, clicking **Answer** in the overlay calls `window.keet.overlay.triggerAnswer()`, which sends `IPC.overlayTriggerAnswer` to main -> main forwards `IPC.hotkeyAnswer` to `controlWindow` -> `ControlApp` calls `pipelineRef.current?.answerLatest()`.
+3. Conversely, clicking **Answer** in the overlay calls `window.eave.overlay.triggerAnswer()`, which sends `IPC.overlayTriggerAnswer` to main -> main forwards `IPC.hotkeyAnswer` to `controlWindow` -> `ControlApp` calls `pipelineRef.current?.answerLatest()`.
 
 ### 6. How an audio utterance enters the pipeline
 1. Starting listening invokes `Pipeline.start()` (`src/renderer/src/lib/pipeline.ts`), creating an `AudioEngine` (`src/renderer/src/lib/audio.ts`) inside `ControlApp`'s renderer.
@@ -156,7 +156,7 @@ When `overlayWindow` is hidden (or closed and later recreated):
 ### 15. What happens when an AI request is cancelled or superseded
 Three layered mechanisms ensure stale or aborted responses cannot overwrite newer output:
 1. **Renderer sequence guard (`Pipeline.answerSeq`):** Calling `answer()`, `stop()`, or `reset()` increments `this.answerSeq` and invokes the previous `cancelAnswer()` callback. Even if an in-flight IPC event arrives concurrently, callbacks ignore any mismatch with the active `seq`.
-2. **Preload/renderer filter (`requestAnswer`):** Calls `window.keet.llm.cancel(req.requestId)` and unsubscribes both `onToken` and `onEnd`, also gating callbacks by `t.requestId === req.requestId`.
+2. **Preload/renderer filter (`requestAnswer`):** Calls `window.eave.llm.cancel(req.requestId)` and unsubscribes both `onToken` and `onEnd`, also gating callbacks by `t.requestId === req.requestId`.
 3. **Main-process abort & cap (`ipc.ts` + `llm/index.ts`):** `IPC.llmCancel` aborts the entry's `AbortController` (verifying matching `senderId`). `IPC.llmStart` proactively aborts any earlier active stream from the same sender and caps global streams at `MAX_CONCURRENT_LLM_STREAMS = 2`. Cancelled streams record `status: "cancelled"` telemetry and suppress spurious error banners (`aborted ? undefined : message`).
 
 ---
@@ -177,7 +177,7 @@ Three layered mechanisms ensure stale or aborted responses cannot overwrite newe
 
 ## 5. Honest Capture-Exclusion Platform Limitations
 
-As established in [`docs/privacy-review-phase1-2.md`](file:///home/starnex/Documents/keet/docs/privacy-review-phase1-2.md) and [`docs/privacy-stage1-hardening.md`](file:///home/starnex/Documents/keet/docs/privacy-stage1-hardening.md):
+As established in [`docs/privacy-review-phase1-2.md`](file:///home/starnex/Documents/eave/docs/privacy-review-phase1-2.md) and [`docs/privacy-stage1-hardening.md`](file:///home/starnex/Documents/eave/docs/privacy-stage1-hardening.md):
 - **Windows 10 2004+ / Windows 11:** Electron `setContentProtection(true)` maps to `WDA_EXCLUDEFROMCAPTURE` (effective for standard desktop capture APIs, though **not OS-verified at runtime** and reported honestly as `native-requested-unverified`).
 - **macOS:** Relies on `NSWindowSharingNone`, which legacy CGWindow capture obeys, whereas modern `ScreenCaptureKit` desktop capture or certain sharing modes may still include panels (`partial`).
 - **Linux X11 / Wayland:** X11/Wayland compositors generally ignore Electron's cross-platform `setContentProtection(true)` flag (`unavailable` for full desktop/screen sharing). On platforms without native exclusion, Eave disables multi-workspace spanning by default (`shouldOverlaySpanAllWorkspaces`) and relies on workspace separation, **Hide all windows (Panic Hide)**, and `autoHideMainOnListen`.

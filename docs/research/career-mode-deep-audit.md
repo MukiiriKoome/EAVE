@@ -1,11 +1,11 @@
 # Eave — Career Mode Deep System Audit
 
 **Scope:** Read-only architectural, UX, and data-integrity audit of CV Studio, Original Document Storage, Master & Tailored CVs, CV Extraction & Export, Career Memory, Interview Prep, Interview Practice, Live Interview, Conversations Integration, Session History, Backup & Restore, and Crash Recovery.  
-**Repository:** `/home/starnex/Documents/keet` (`main` branch; all uncommitted work preserved)  
+**Repository:** `/home/starnex/Documents/eave` (`main` branch; all uncommitted work preserved)  
 **Design Authorities Invoked:**
 - **Apple Design Skill** (`/home/starnex/.agents/skills/apple-design/SKILL.md` + HIG `design-principles.md`, `designing-for-macos.md`, `cross-platform.md`, `accessibility.md`, `layout.md`, `typography.md`, `color.md`, `generative-ai.md`)
 - **Impeccable Design Skill** (`/home/starnex/.claude/skills/impeccable/SKILL.md`, `impeccable context --target src/renderer/src/career/CareerWorkspace.tsx`, `reference/operate.md`, `reference/distill.md`, `reference/craft-floor.md`)
-- **Vercel Web Interface Guidelines** (`/home/starnex/Documents/keet/.agents/skills/web-design-guidelines/references/command.md`)
+- **Vercel Web Interface Guidelines** (`/home/starnex/Documents/eave/.agents/skills/web-design-guidelines/references/command.md`)
 
 ---
 

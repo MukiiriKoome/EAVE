@@ -18,10 +18,10 @@ export interface AnswerHandlers {
  * request and detaches the listeners.
  */
 export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
-  const offToken = window.keet.llm.onToken((t) => {
+  const offToken = window.eave.llm.onToken((t) => {
     if (t.requestId === req.requestId) h.onToken(t.delta);
   });
-  const offEnd = window.keet.llm.onEnd((e) => {
+  const offEnd = window.eave.llm.onEnd((e) => {
     if (e.requestId !== req.requestId) return;
     offToken();
     offEnd();
@@ -33,9 +33,9 @@ export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
       h.onDone(e.contextStatus ? { contextStatus: e.contextStatus } : undefined);
     }
   });
-  window.keet.llm.start(req);
+  window.eave.llm.start(req);
   return () => {
-    window.keet.llm.cancel(req.requestId);
+    window.eave.llm.cancel(req.requestId);
     offToken();
     offEnd();
   };
@@ -43,5 +43,5 @@ export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
 
 /** Requests a bounded, incremental session rolling summary from main-process LLM service. */
 export function requestSummary(req: RollingSummaryRequest): Promise<RollingSummaryResult> {
-  return window.keet.llm.summarize(req);
+  return window.eave.llm.summarize(req);
 }

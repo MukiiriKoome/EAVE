@@ -38,7 +38,7 @@ export function writeSettingsAtomic(targetFile: string, payload: unknown): void 
 }
 
 /**
- * Migrates valid legacy settings (e.g. `keet` -> `eave`) using strict size/JSON validation,
+ * Migrates valid legacy settings (e.g. `eave` -> `Eave`) using strict size/JSON validation,
  * prototype stripping, and restrictive `0o600` atomic creation.
  */
 export function migrateLegacySettingsIfNeeded(

@@ -1,7 +1,7 @@
 # Eave — Career Workspace, CV Studio & T3 Live Context Implementation Report
 
 **Date:** 2026-12-05  
-**Base Audit:** [career-workspace-end-to-end-audit.md](file:///home/starnex/Documents/keet/docs/research/career-workspace-end-to-end-audit.md)  
+**Base Audit:** [career-workspace-end-to-end-audit.md](file:///home/starnex/Documents/eave/docs/research/career-workspace-end-to-end-audit.md)  
 **Branch:** `main` (uncommitted implementation working tree, preserving collaborator changes cleanly)
 
 ---
@@ -19,7 +19,7 @@ All additive migrations preserve existing v1 `CareerProfile` / v2 `MasterProfile
 ## 2. Audit Findings Reconciled Against Codebase
 
 ### Findings Already Resolved Prior to This Pass
-- `IPC.careerRunWorkflow` (`workflowId` catalog validation) was already enforced in main-process `validateCareerWorkflowPayload` ([ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts)).
+- `IPC.careerRunWorkflow` (`workflowId` catalog validation) was already enforced in main-process `validateCareerWorkflowPayload` ([ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts)).
 - `CVRenderer.tsx` had already memoized markdown composition (`useMemo`) and removed hardcoded `minHeight: "297mm"` clamping overflow (preserved and extended with paper token background).
 - Duplicate internal `<header>` in `CareerWorkspace.tsx` had already been removed in `a85eb15`.
 
@@ -40,27 +40,27 @@ All additive migrations preserve existing v1 `CareerProfile` / v2 `MasterProfile
 ## 3. Data-Model Changes & Backward-Compatible Migration
 
 All schema additions are strictly optional (`?`) and normalized safely alongside legacy v1/v2 snapshots:
-- `MasterCVDraft` / `ResumeVersion` ([career.ts](file:///home/starnex/Documents/keet/src/shared/career.ts)): added `sourceVersionId?`, `sourceVersionUpdatedAt?`, `jobDescription?`, `targetCountryOrMarket?`, `lastSyncedFromMasterAt?`.
+- `MasterCVDraft` / `ResumeVersion` ([career.ts](file:///home/starnex/Documents/eave/src/shared/career.ts)): added `sourceVersionId?`, `sourceVersionUpdatedAt?`, `jobDescription?`, `targetCountryOrMarket?`, `lastSyncedFromMasterAt?`.
 - `MasterApplicationMaterial` / `ApplicationMaterialRecord`: added `sourceCvVersionId?`, `sourceCvName?`, `sourceCvKind?`, `sourceCvUpdatedAt?`, `sourceCvSnapshot?`, `jobDescriptionSnapshot?`.
 - `MasterSourceDocument` / `CareerSourceDocument`: added `storedFileId?`, `byteSize?`, `sha256?`, `binaryPreserved?`.
-- `SessionContext` ([types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts), [profile.ts](file:///home/starnex/Documents/keet/src/shared/profile.ts)): added `sourceCvVersionId?`, `sourceCvName?`, `sourcePrepId?`.
-- `RequestMetricRecord` ([types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts), [diagnostics.ts](file:///home/starnex/Documents/keet/src/shared/diagnostics.ts)): added content-free `sourceCvVersionId?`.
+- `SessionContext` ([types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts), [profile.ts](file:///home/starnex/Documents/eave/src/shared/profile.ts)): added `sourceCvVersionId?`, `sourceCvName?`, `sourcePrepId?`.
+- `RequestMetricRecord` ([types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts), [diagnostics.ts](file:///home/starnex/Documents/eave/src/shared/diagnostics.ts)): added content-free `sourceCvVersionId?`.
 
 ---
 
 ## 4. Files Changed
 
 ### Created
-- [originalDocuments.ts](file:///home/starnex/Documents/keet/src/main/documents/originalDocuments.ts) — Immutable `userData/career/originals/` staging, SHA-256 commit, strict path confinement, DOCX/TXT preview text reader, and reset cleanup.
-- [cvMarkdown.ts](file:///home/starnex/Documents/keet/src/shared/cvMarkdown.ts) — Deterministic `parseCvMarkdown` and provenance-preserving `mergeParsedCvIntoMasterProfile`.
-- [CvImportModal.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CvImportModal.tsx) — Unified local deterministic + AI-assisted CV import modal preserving immutable originals.
-- [SyncFromMasterModal.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/SyncFromMasterModal.tsx) — Explicit diff-reviewed `Sync from Master` workflow for tailored/specialized versions.
+- [originalDocuments.ts](file:///home/starnex/Documents/eave/src/main/documents/originalDocuments.ts) — Immutable `userData/career/originals/` staging, SHA-256 commit, strict path confinement, DOCX/TXT preview text reader, and reset cleanup.
+- [cvMarkdown.ts](file:///home/starnex/Documents/eave/src/shared/cvMarkdown.ts) — Deterministic `parseCvMarkdown` and provenance-preserving `mergeParsedCvIntoMasterProfile`.
+- [CvImportModal.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CvImportModal.tsx) — Unified local deterministic + AI-assisted CV import modal preserving immutable originals.
+- [SyncFromMasterModal.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/SyncFromMasterModal.tsx) — Explicit diff-reviewed `Sync from Master` workflow for tailored/specialized versions.
 
 ### Modified
-- Shared schemas & logic: [career.ts](file:///home/starnex/Documents/keet/src/shared/career.ts), [careerContext.ts](file:///home/starnex/Documents/keet/src/shared/careerContext.ts), [careerLocalAnalysis.ts](file:///home/starnex/Documents/keet/src/shared/careerLocalAnalysis.ts), [cvImport.ts](file:///home/starnex/Documents/keet/src/shared/cvImport.ts), [diagnostics.ts](file:///home/starnex/Documents/keet/src/shared/diagnostics.ts), [ipc.ts](file:///home/starnex/Documents/keet/src/shared/ipc.ts), [ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts), [api.ts](file:///home/starnex/Documents/keet/src/shared/api.ts), [profile.ts](file:///home/starnex/Documents/keet/src/shared/profile.ts), [types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts).
-- Main & Preload: [careerStore.ts](file:///home/starnex/Documents/keet/src/main/careerStore.ts), [extractDocument.ts](file:///home/starnex/Documents/keet/src/main/documents/extractDocument.ts), [ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts), [index.ts](file:///home/starnex/Documents/keet/src/main/llm/index.ts), [prompt.ts](file:///home/starnex/Documents/keet/src/main/llm/prompt.ts), [preload/index.ts](file:///home/starnex/Documents/keet/src/preload/index.ts).
-- Renderer UI: [CareerWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerWorkspace.tsx), [CVRenderer.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CVRenderer.tsx), [EditCVPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/EditCVPanel.tsx), [CreateVersionPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CreateVersionPanel.tsx), [CvAiImport.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CvAiImport.tsx), [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/InterviewPrepWorkspace.tsx), [CareerMemoryPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerMemoryPanel.tsx), [BackupSyncPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/BackupSyncPanel.tsx), [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx), [LivePanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/LivePanel.tsx).
-- Tests & Docs: [core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts), [context-and-memory-integration-audit.md](file:///home/starnex/Documents/keet/docs/research/context-and-memory-integration-audit.md).
+- Shared schemas & logic: [career.ts](file:///home/starnex/Documents/eave/src/shared/career.ts), [careerContext.ts](file:///home/starnex/Documents/eave/src/shared/careerContext.ts), [careerLocalAnalysis.ts](file:///home/starnex/Documents/eave/src/shared/careerLocalAnalysis.ts), [cvImport.ts](file:///home/starnex/Documents/eave/src/shared/cvImport.ts), [diagnostics.ts](file:///home/starnex/Documents/eave/src/shared/diagnostics.ts), [ipc.ts](file:///home/starnex/Documents/eave/src/shared/ipc.ts), [ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts), [api.ts](file:///home/starnex/Documents/eave/src/shared/api.ts), [profile.ts](file:///home/starnex/Documents/eave/src/shared/profile.ts), [types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts).
+- Main & Preload: [careerStore.ts](file:///home/starnex/Documents/eave/src/main/careerStore.ts), [extractDocument.ts](file:///home/starnex/Documents/eave/src/main/documents/extractDocument.ts), [ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts), [index.ts](file:///home/starnex/Documents/eave/src/main/llm/index.ts), [prompt.ts](file:///home/starnex/Documents/eave/src/main/llm/prompt.ts), [preload/index.ts](file:///home/starnex/Documents/eave/src/preload/index.ts).
+- Renderer UI: [CareerWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerWorkspace.tsx), [CVRenderer.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CVRenderer.tsx), [EditCVPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/EditCVPanel.tsx), [CreateVersionPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CreateVersionPanel.tsx), [CvAiImport.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CvAiImport.tsx), [InterviewPrepWorkspace.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/InterviewPrepWorkspace.tsx), [CareerMemoryPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerMemoryPanel.tsx), [BackupSyncPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/BackupSyncPanel.tsx), [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx), [LivePanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/LivePanel.tsx).
+- Tests & Docs: [core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts), [context-and-memory-integration-audit.md](file:///home/starnex/Documents/eave/docs/research/context-and-memory-integration-audit.md).
 
 ---
 

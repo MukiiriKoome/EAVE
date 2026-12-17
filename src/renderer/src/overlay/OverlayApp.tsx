@@ -88,7 +88,7 @@ export function OverlayApp(): JSX.Element {
   useApplyTheme(settings?.appearance?.theme);
 
   useEffect(() => {
-    const off = window.keet.overlay.onSync((incoming) => {
+    const off = window.eave.overlay.onSync((incoming) => {
       if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current, expectedSessionIdRef.current)) {
         return;
       }
@@ -103,13 +103,13 @@ export function OverlayApp(): JSX.Element {
       }
       setState(incoming);
     });
-    window.keet.overlay.requestSync();
+    window.eave.overlay.requestSync();
     return off;
   }, []);
 
   useEffect(() => {
-    window.keet.settings.get().then(setSettings);
-    return window.keet.settings.onChanged((next) => {
+    window.eave.settings.get().then(setSettings);
+    return window.eave.settings.onChanged((next) => {
       setSettings(next);
       setLiveOpacity(null);
     });
@@ -121,7 +121,7 @@ export function OverlayApp(): JSX.Element {
       if (dragPointerId.current !== null) {
         dragPointerId.current = null;
         setDragging(false);
-        window.keet.overlay.dragEnd();
+        window.eave.overlay.dragEnd();
       }
     };
     window.addEventListener("blur", onBlur);
@@ -138,11 +138,11 @@ export function OverlayApp(): JSX.Element {
       } else if (e.key === "Enter") {
         if (!state.answering) {
           e.preventDefault();
-          window.keet.overlay.triggerAnswer();
+          window.eave.overlay.triggerAnswer();
         }
       } else if (e.key === "\\" || e.key === "|") {
         e.preventDefault();
-        window.keet.overlay.setVisible(false);
+        window.eave.overlay.setVisible(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -196,12 +196,12 @@ export function OverlayApp(): JSX.Element {
     dragPointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
-    window.keet.overlay.dragStart();
+    window.eave.overlay.dragStart();
   };
 
   const onHeaderPointerMove = (e: PointerEvent<HTMLElement>): void => {
     if (dragPointerId.current !== e.pointerId) return;
-    window.keet.overlay.dragMove();
+    window.eave.overlay.dragMove();
   };
 
   const onHeaderPointerUp = (e: PointerEvent<HTMLElement>): void => {
@@ -211,7 +211,7 @@ export function OverlayApp(): JSX.Element {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     setDragging(false);
-    window.keet.overlay.dragEnd();
+    window.eave.overlay.dragEnd();
   };
 
   const copyText = useCallback(async (text: string, label = "Answer copied"): Promise<void> => {
@@ -228,7 +228,7 @@ export function OverlayApp(): JSX.Element {
     const clamped = Math.max(MIN_READABLE_OPACITY, Math.min(1, Number(value.toFixed(2))));
     setLiveOpacity(clamped);
     try {
-      const updated = await window.keet.settings.set({ overlay: { opacity: clamped } });
+      const updated = await window.eave.settings.set({ overlay: { opacity: clamped } });
       setSettings(updated);
     } catch (err) {
       setLiveOpacity(null);
@@ -241,9 +241,9 @@ export function OverlayApp(): JSX.Element {
 
   const setClickThroughMode = useCallback(async (next: boolean): Promise<void> => {
     setControlsOpen(false);
-    window.keet.overlay.setClickThrough(next);
+    window.eave.overlay.setClickThrough(next);
     try {
-      const updated = await window.keet.settings.set({ overlay: { clickThrough: next } });
+      const updated = await window.eave.settings.set({ overlay: { clickThrough: next } });
       setSettings(updated);
       if (next) {
         feedback.info(`Click-through enabled (${modKey}+Shift+C to unlock)`, "overlay:click-through");
@@ -251,7 +251,7 @@ export function OverlayApp(): JSX.Element {
         feedback.info("Click-through disabled", "overlay:click-through");
       }
     } catch (err) {
-      window.keet.overlay.setClickThrough(!next);
+      window.eave.overlay.setClickThrough(!next);
       feedback.error(
         sanitizeErrorText(err) || "Couldn't save click-through setting.",
         "overlay:settings-error",
@@ -265,7 +265,7 @@ export function OverlayApp(): JSX.Element {
         id: "answer-now",
         label: "Answer now",
         shortcut: `${modKey}Enter`,
-        action: () => window.keet.overlay.triggerAnswer(),
+        action: () => window.eave.overlay.triggerAnswer(),
         disabled: state.answering,
       },
       {
@@ -285,12 +285,12 @@ export function OverlayApp(): JSX.Element {
         id: "hide-overlay",
         label: "Hide overlay",
         shortcut: `${modKey}\\`,
-        action: () => window.keet.overlay.setVisible(false),
+        action: () => window.eave.overlay.setVisible(false),
       },
       {
         id: "open-main-window",
         label: "Open main Eave window",
-        action: () => window.keet.app.showControl(),
+        action: () => window.eave.app.showControl(),
       },
     ];
     return items;
@@ -439,7 +439,7 @@ export function OverlayApp(): JSX.Element {
               <IconButton
                 size="xs"
                 variant="ghost"
-                onClick={() => window.keet.app.showControl()}
+                onClick={() => window.eave.app.showControl()}
                 aria-label="Open main Eave window"
               >
                 <AppWindow size={14} strokeWidth={ICON_STROKE} />
@@ -450,7 +450,7 @@ export function OverlayApp(): JSX.Element {
               <IconButton
                 size="xs"
                 variant="ghost"
-                onClick={() => window.keet.overlay.setVisible(false)}
+                onClick={() => window.eave.overlay.setVisible(false)}
                 aria-label="Hide overlay"
               >
                 <X size={14} strokeWidth={ICON_STROKE} />
@@ -477,7 +477,7 @@ export function OverlayApp(): JSX.Element {
                 variant="ghost"
                 size="sm"
                 disabled={state.answering}
-                onClick={() => window.keet.overlay.triggerAnswer()}
+                onClick={() => window.eave.overlay.triggerAnswer()}
                 className="h-6 px-2 text-[11.5px]"
               >
                 <Zap size={12} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -523,7 +523,7 @@ export function OverlayApp(): JSX.Element {
           <div
             ref={bodyRef}
             onScroll={onBodyScroll}
-            className="scroll-panel h-full overflow-y-auto px-4 py-3.5 select-text"
+            className="scroll-panel h-full overflow-y-auto overflow-x-hidden px-4 pt-3.5 pb-8 select-text"
           >
             {state.lastQuestion && (state.answer || state.answering) && (
               <div className="mb-3.5 rounded-[10px] bg-accent-tint px-3 py-2">
@@ -545,6 +545,7 @@ export function OverlayApp(): JSX.Element {
               <AnswerMarkdown
                 content={state.answer}
                 streaming={state.answering}
+                surface="overlay"
                 style={{ fontSize }}
               />
             ) : (
@@ -611,9 +612,10 @@ export function OverlayApp(): JSX.Element {
                             </IconButton>
                           </div>
                           {expanded && (
-                            <div className="mt-2 border-t border-line-subtle pt-2">
+                            <div className="mt-2 min-w-0 border-t border-line-subtle pt-2">
                               <AnswerMarkdown
                                 content={prev.answer}
+                                surface="overlay"
                                 style={{ fontSize: Math.max(12, fontSize - 1) }}
                               />
                             </div>

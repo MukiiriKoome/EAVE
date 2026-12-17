@@ -27,31 +27,31 @@ Traced all 15 lifecycle stages end-to-end across the main process, preload bridg
 ## 3. Phase 7 Hardening & Claude UI Integration Fixes
 
 ### A–F. Core Phase 7 Reliability & Privacy Hardening
-1. **Mid-startup & mid-resume audio cancellation ([ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx), [pipeline.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts)):**
+1. **Mid-startup & mid-resume audio cancellation ([ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx), [pipeline.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts)):**
    - `ControlApp.start()` checks `pipelineRef.current?.running` before setting `listening: true` or revealing the overlay.
    - Added monotonic `audioStartSeq` tracking in `Pipeline` (`initializeAudioForCurrentSession()`, `teardownAudioResources()`, and `resumeListening()`): cancelling or pausing during a pending `AudioEngine.start()` (both initial start and mid-session resume) immediately increments `audioStartSeq`, stops the late-resolving engine, increments `audioCleanups`, drops late audio callbacks (`onUtterance`, `onLevel`, `onError`, `onFeedback`), and avoids resetting a newer resume's `audioTransitioning` flag.
-2. **Listen-only rolling summaries ([pipeline.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts)):**
+2. **Listen-only rolling summaries ([pipeline.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts)):**
    - `handleUtterance()` calls `triggerSummaryIfEligible()` whenever spoken turns append without auto-answering (`autoAnswer: false` or non-question/mic utterances), guarded by `summaryInFlight` to prevent duplicate jobs.
-3. **Hung summarizer transport protection ([summarizer.ts](file:///home/starnex/Documents/keet/src/main/llm/summarizer.ts)):**
+3. **Hung summarizer transport protection ([summarizer.ts](file:///home/starnex/Documents/eave/src/main/llm/summarizer.ts)):**
    - `generateRollingSummaryWithTransport()` races `runCompletion(...)` against `controller.signal` abort notification (cleaning listeners in `finally`), guaranteeing bounded completion at `timeoutMs` even if a transport ignores `AbortSignal`.
-4. **Summary watermark & cancellation integrity ([pipeline.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/pipeline.ts)):**
+4. **Summary watermark & cancellation integrity ([pipeline.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/pipeline.ts)):**
    - Enforces exact `validSummary.summaryVersion === req.summaryVersion && validSummary.lastSummarizedTurnSeq === req.toTurnSeq` and treats `errorCategory === "cancelled"` without imposing failure cooldowns or flipping UI status to `"unavailable"`.
-5. **Context-budget fairness ([budget.ts](file:///home/starnex/Documents/keet/src/main/llm/budget.ts)):**
+5. **Context-budget fairness ([budget.ts](file:///home/starnex/Documents/eave/src/main/llm/budget.ts)):**
    - Reserves up to 35% of remaining `contextAllocationBudget` (`pendingSummaryReserve`) when both `profile` and `summary:rolling` blocks exist, while keeping essential rules, current question (`focus`), refinement turns, recent history (`reservedForHistory`), `session:*`, and `reservedOutputTokens` strictly higher priority.
-6. **IPC generation, session-retry isolation & streaming perf ([ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts), [ControlApp.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/ControlApp.tsx)):**
+6. **IPC generation, session-retry isolation & streaming perf ([ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts), [ControlApp.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/ControlApp.tsx)):**
    - `trackSenderGeneration()` unifies generation enforcement across `IPC.llmStart`, `IPC.llmInvalidateSession`, and `IPC.llmSummarize` and deletes closed `WebContents` IDs on `"destroyed"`.
    - Banner `"retry-answer"` includes `sourceSessionId: st.activeAnswerSessionId ?? st.sessionId`, and overlay sync uses a zero-copy backward `for` loop instead of `[...transcript].reverse()`.
 
 ### G. Claude UI/UX Integration Fixes (Design & APIs Preserved)
-1. **Restored missing CSS accent & shadow variables ([index.css](file:///home/starnex/Documents/keet/src/renderer/src/index.css), [tailwind.config.cjs](file:///home/starnex/Documents/keet/tailwind.config.cjs)):**
+1. **Restored missing CSS accent & shadow variables ([index.css](file:///home/starnex/Documents/eave/src/renderer/src/index.css), [tailwind.config.cjs](file:///home/starnex/Documents/eave/tailwind.config.cjs)):**
    - Preserved Claude's rationalized tokens while restoring `--accent-hover`, `--accent-fg`, `--accent-tint`, `--accent-text`, and `--shadow-{popover,dialog,toast,overlay}` (mapped to `var(--shadow-float)`) in both `[data-theme="dark"]` and `[data-theme="light"]`, plus `surface` and `float` shadow utilities in `tailwind.config.cjs`. Fixes invisible/transparent brand tiles and light-mode primary button foregrounds.
-2. **Dialog input focus stability ([ui.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/ui.tsx)):**
+2. **Dialog input focus stability ([ui.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/ui.tsx)):**
    - Stored `onClose` in a ref (`onCloseRef`) and keyed `Dialog`'s focus-capture/trap `useEffect` on `[open]` only so parent re-renders with inline `onClose` callbacks no longer steal focus while typing in `OnboardingModal` or other dialogs.
-3. **Switch semantics & duplicate label fix ([ui.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/ui.tsx)):**
+3. **Switch semantics & duplicate label fix ([ui.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/ui.tsx)):**
    - Replaced `<label> + <span role="switch">` + duplicate trailing `<span>{label}</span>` with a native `<button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}>`, eliminating duplicate label text next to `ToggleRow` and applying `disabled` keyboard/cursor styles properly.
-4. **Toast interactivity inside pointer-events-none viewport ([ui.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/ui.tsx)):**
+4. **Toast interactivity inside pointer-events-none viewport ([ui.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/ui.tsx)):**
    - Added `pointer-events-auto` to `Toast` so close/action controls remain clickable inside `ToastViewport`.
-5. **Combobox & Disclosure fixes ([Combobox.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/Combobox.tsx), [Disclosure.tsx](file:///home/starnex/Documents/keet/src/renderer/src/components/Disclosure.tsx)):**
+5. **Combobox & Disclosure fixes ([Combobox.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/Combobox.tsx), [Disclosure.tsx](file:///home/starnex/Documents/eave/src/renderer/src/components/Disclosure.tsx)):**
    - Fixed `Combobox` backspace-to-empty snap-back (`isEditing` tracking), cleaned up the `blurTimerRef` timeout on unmount/focus/selection, removed duplicate nested `role="listbox"` on `<Popover>` (`role="presentation"`), and fixed keyboard navigation indexing across disabled options.
    - Synced `Disclosure` open state via React state (`open={isOpen}` + `onToggle`) so parent re-renders never snap an expanded `<details>` panel shut.
 
@@ -77,7 +77,7 @@ All **59 / 59** tests pass (`0` failed, `0` skipped, `0` cancelled), including 4
 - `git diff --check`: **passed** (0 whitespace errors)
 
 ### Isolated Electron Boot & UI Verification (Ubuntu GNOME Wayland)
-- **Production boot smoke test:** Launched `./node_modules/.bin/electron . --user-data-dir=/tmp/eave-p7-smoke --no-sandbox --disable-dev-shm-usage` with isolated `XDG_CONFIG_HOME=/tmp/eave-p7-smoke` (preserving `~/.config/keet` and the active dev session untouched) for a 6s `timeout` window (`BOOT_EXIT=124`). Main, preload, and Chromium userData storage initialized cleanly with zero uncaught JS exceptions.
+- **Production boot smoke test:** Launched `./node_modules/.bin/electron . --user-data-dir=/tmp/eave-p7-smoke --no-sandbox --disable-dev-shm-usage` with isolated `XDG_CONFIG_HOME=/tmp/eave-p7-smoke` (preserving `~/.config/eave` and the active dev session untouched) for a 6s `timeout` window (`BOOT_EXIT=124`). Main, preload, and Chromium userData storage initialized cleanly with zero uncaught JS exceptions.
 - **Interactive UI verification against built `out/renderer/{control,overlay}.html`:**
   - Verified restored dark & light CSS variables (`--accent-tint`: `#1b1a33` / `#ece9fd`, `--accent-text`: `#a99cff`, `--accent-fg`: `#14102f`, `--shadow-float`).
   - Verified `Dialog` typing focus retention (`document.activeElement` stayed on `OnboardingModal` API key input after simulated input events).

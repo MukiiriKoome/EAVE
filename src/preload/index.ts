@@ -5,7 +5,7 @@ import type { CvPickAndExtractResponse, DocumentExtractionResult } from "@shared
 import type {
   CareerWorkflowApiRequest,
   CareerWorkflowApiResult,
-  KeetApi,
+  EaveApi,
 } from "@shared/api";
 import type {
   WhisperInstallProgress,
@@ -41,7 +41,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-const api: KeetApi = {
+const api: EaveApi = {
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
     set: (partial: SettingsPatch) => ipcRenderer.invoke(IPC.settingsSet, partial),
@@ -208,4 +208,4 @@ const api: KeetApi = {
   },
 };
 
-contextBridge.exposeInMainWorld("keet", api);
+contextBridge.exposeInMainWorld("eave", api);

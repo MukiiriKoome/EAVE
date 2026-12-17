@@ -48,7 +48,7 @@ export function SecureKeyField({
     setFieldError(null);
     setSaving(true);
     try {
-      const next = await window.keet.settings.setApiKey(provider, draft.trim());
+      const next = await window.eave.settings.setApiKey(provider, draft.trim());
       onSaved(next);
       setDraft("");
       setShowDraft(false);
@@ -68,7 +68,7 @@ export function SecureKeyField({
   const disconnect = async (): Promise<void> => {
     setSaving(true);
     try {
-      const next = await window.keet.settings.setApiKey(provider, "");
+      const next = await window.eave.settings.setApiKey(provider, "");
       onSaved(next);
       setDraft("");
       setShowDraft(false);
@@ -96,7 +96,7 @@ export function SecureKeyField({
             {keyUrl && keyUrlLabel && (
               <button
                 type="button"
-                onClick={() => window.keet.app.openExternal(keyUrl)}
+                onClick={() => window.eave.app.openExternal(keyUrl)}
                 className={`inline-flex items-center gap-1.5 rounded px-space-3 py-1 font-caption2 font-medium text-accent-text transition-colors hover:text-accent ${FOCUS_RING}`}
               >
                 <span>{keyUrlLabel}</span>

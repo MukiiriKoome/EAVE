@@ -43,4 +43,4 @@
 
 1. **OS Platform Boundaries Not Executable Here (Linux Headless Xvfb Only):** Windows `WDA_EXCLUDEFROMCAPTURE` & NSIS uninstaller behavior, macOS `NSWindowSharingNone` vs ScreenCaptureKit & Dock `hideFromDock` / `window-all-closed` runtime behavior, and real Wayland / KWin PipeWire screencast exclusion rules were verified from source code only.
 2. **Hardware Audio & Real External API Calls:** Real laptop microphone + speaker acoustic echo bleed, mid-call USB headset disconnect events, Local Whisper WASM live download latency, and external cloud HTTP `401`/`429`/timeout behaviors rely on code path analysis and local mock servers.
-3. **Host Safety Compliance:** User profile `~/.config/keet`, live dev server processes, and installed binaries were untouched throughout all tests.
+3. **Host Safety Compliance:** User profile `~/.config/eave`, live dev server processes, and installed binaries were untouched throughout all tests.

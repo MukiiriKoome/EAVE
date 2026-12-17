@@ -91,7 +91,7 @@ answer(focus: string, opts?: AnswerOptions): void {
 cancelAnswer(): void {
   if (this.activeAnswerRequestId) {
     this.onAnswerCancel?.({ sessionGeneration: this.answerSeq });
-    window.keet.llm.cancel(this.activeAnswerRequestId);
+    window.eave.llm.cancel(this.activeAnswerRequestId);
     this.activeAnswerRequestId = null;
   }
 }
@@ -468,7 +468,7 @@ export interface OverlaySyncPayload {
 ### 6.2 Push Path (Control → Main → Overlay)
 
 ```typescript
-// ControlApp.tsx: useEffect builds payload → window.keet.overlay.push(payload)
+// ControlApp.tsx: useEffect builds payload → window.eave.overlay.push(payload)
 // preload: ipcRenderer.send(IPC.overlayPush, payload)
 // ipc.ts: validates sender=control, validates payload, caches, forwards
 // overlayWindow.webContents.send(IPC.overlaySync, payload)
@@ -477,7 +477,7 @@ export interface OverlaySyncPayload {
 ### 6.3 Pull Path (Overlay Requests Sync on Mount)
 
 ```typescript
-// OverlayApp.tsx: window.keet.overlay.requestSync()
+// OverlayApp.tsx: window.eave.overlay.requestSync()
 // preload: ipcRenderer.send(IPC.overlayRequestSync)
 // ipc.ts: if (lastOverlayPayload) e.sender.send(IPC.overlaySync, lastOverlayPayload)
 ```
@@ -489,7 +489,7 @@ export interface OverlaySyncPayload {
 const lastGenerationRef = useRef(0);
 
 useEffect(() => {
-  const off = window.keet.overlay.onSync((incoming) => {
+  const off = window.eave.overlay.onSync((incoming) => {
     if (!shouldAcceptOverlaySync(incoming, lastGenerationRef.current)) return;
     const nextGen = incoming.sessionGeneration ?? lastGenerationRef.current;
     const sessionChanged = nextGen > lastGenerationRef.current;
@@ -501,7 +501,7 @@ useEffect(() => {
     }
     setState(incoming);
   });
-  window.keet.overlay.requestSync();
+  window.eave.overlay.requestSync();
   return off;
 }, []);
 ```

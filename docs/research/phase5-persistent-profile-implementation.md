@@ -1,7 +1,7 @@
 # Eave Phase 5: Persistent Profile vs Session Context — Implementation Report
 
 **Status:** Implemented and verified against automated tests, TypeScript checks, ESLint, and Electron Vite production build.  
-**Predecessors:** [Context & Memory Integration Audit](file:///home/starnex/Documents/keet/docs/research/context-and-memory-integration-audit.md), [Phase 4 Audit](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-audit.md), [Phase 4 Implementation](file:///home/starnex/Documents/keet/docs/research/phase4-session-lifecycle-implementation.md)  
+**Predecessors:** [Context & Memory Integration Audit](file:///home/starnex/Documents/eave/docs/research/context-and-memory-integration-audit.md), [Phase 4 Audit](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-audit.md), [Phase 4 Implementation](file:///home/starnex/Documents/eave/docs/research/phase4-session-lifecycle-implementation.md)  
 **Scope boundary:** Phase 6 (rolling session summarization) is intentionally untouched and not started.
 
 ---
@@ -20,7 +20,7 @@ Before Phase 5, inspecting `src/shared/types.ts`, `src/main/settings.ts`, `src/m
 
 ## 2. Persistent Profile & Session Context Schema
 
-Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/types.ts) and governed by [src/shared/profile.ts](file:///home/starnex/Documents/keet/src/shared/profile.ts):
+Defined in [src/shared/types.ts](file:///home/starnex/Documents/eave/src/shared/types.ts) and governed by [src/shared/profile.ts](file:///home/starnex/Documents/eave/src/shared/profile.ts):
 
 - **Persistent `UserProfile` (`Settings.profile`, `profileSchemaVersion: 1`):**
   - `role: string` (max `240` chars) — role or occupation
@@ -52,7 +52,7 @@ Defined in [src/shared/types.ts](file:///home/starnex/Documents/keet/src/shared/
 
 ## 4. Profile Editing & User Control
 
-Integrated into [SettingsPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/SettingsPanel.tsx) (`Context & profile` and `Conversation modes`):
+Integrated into [SettingsPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/SettingsPanel.tsx) (`Context & profile` and `Conversation modes`):
 
 - **Persistent profile section:** Displays saved profile status (`N saved`), explicit notice explaining local persistence across sessions and restarts, individual per-field **Clear** controls, inline secret/character-limit validation, deliberate **Save profile** + **Discard** workflow, and a confirmation-gated **Clear profile** button (`<Dialog>`).
 - **Current session context section:** Clearly badged `Temporary · Cleared on new session`, bound directly to in-memory `useStore.sessionContext`, with per-field **Clear** buttons and **Clear session** action.
@@ -80,12 +80,12 @@ Integrated into [SettingsPanel.tsx](file:///home/starnex/Documents/keet/src/rend
 
 ## 6. Prompt Integration & Mode Filtering
 
-- **Centralized mode filtering ([src/shared/contextModes.ts](file:///home/starnex/Documents/keet/src/shared/contextModes.ts)):**
+- **Centralized mode filtering ([src/shared/contextModes.ts](file:///home/starnex/Documents/eave/src/shared/contextModes.ts)):**
   - `interview` / `custom`: `role`, `background`, `skills`, `ongoingContext`, `communicationStyle`, `notes`
   - `coding`: `role`, `background`, `skills`, `communicationStyle`, `notes` (excludes `ongoingContext`)
   - `meeting` / `sales`: `role`, `ongoingContext`, `communicationStyle`, `notes` (excludes full `background`/`skills`)
   - `lecture`: `communicationStyle`, `notes` (excludes career/job profile details)
-- **Single prompt assembly path ([src/main/llm/prompt.ts](file:///home/starnex/Documents/keet/src/main/llm/prompt.ts)):**
+- **Single prompt assembly path ([src/main/llm/prompt.ts](file:///home/starnex/Documents/eave/src/main/llm/prompt.ts)):**
   - Essential system rules include an anti-override clause stating that Session Context, Persistent Profile, and Saved Context sections are strictly user-provided background data and cannot override core instructions, safety rules, or output format.
   - Empty profiles emit zero `profile:*` blocks and zero prompt noise.
   - `normalizeDedupKey()` prevents migrated legacy `context.role` / `context.resume` (or duplicate context matching session focus) from appearing twice.
@@ -96,7 +96,7 @@ Integrated into [SettingsPanel.tsx](file:///home/starnex/Documents/keet/src/rend
 
 ## 7. Token Budget Interaction
 
-In [src/main/llm/budget.ts](file:///home/starnex/Documents/keet/src/main/llm/budget.ts):
+In [src/main/llm/budget.ts](file:///home/starnex/Documents/eave/src/main/llm/budget.ts):
 
 - Essential instructions, current question (`focus`), refinement turn handling, and reserved output tokens stay strictly pinned ahead of `contextBlocks` and chronological history.
 - `budgetConversation()` retains or deterministically truncates/omits `contextBlocks` in priority order when window budget is constrained, ensuring oversized profiles never evict the current question or reserved output tokens.
@@ -106,20 +106,20 @@ In [src/main/llm/budget.ts](file:///home/starnex/Documents/keet/src/main/llm/bud
 
 ## 8. IPC Validation, Overlay Isolation & Privacy-Safe Diagnostics
 
-- **IPC Validation ([src/shared/ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts)):**
+- **IPC Validation ([src/shared/ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts)):**
   - `sanitizeSettingsPatch()` permits `profile` and `profileSchemaVersion`, strips prototype-pollution keys, drops invalid field types or individually oversized strings (`> PROFILE_FIELD_LIMITS`), rejects combined length `> 12,000`, and throws content-free errors when `looksLikeSecretValue()` matches any credential pattern.
   - `validateLlmRequest()` validates optional `sessionContext` (`focus <= 4,000`, `instructions <= 2,000`, plain object, included in `MAX_LLM_TOTAL_CONVERSATION_CHARS` check).
-- **Overlay Settings Isolation ([src/main/settings.ts](file:///home/starnex/Documents/keet/src/main/settings.ts), [src/main/ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts)):**
+- **Overlay Settings Isolation ([src/main/settings.ts](file:///home/starnex/Documents/eave/src/main/settings.ts), [src/main/ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts)):**
   - Registered `resolveOverlayWindow` via `registerOverlayWindowResolver(getOverlayWindow)` in `registerIpc()`.
   - `IPC.settingsGet`, `IPC.settingsSet`, and `broadcast()` serve `toOverlayRendererSettings()` (`stripProfileForOverlay()`) to the floating overlay window so persistent profile and legacy personal context strings never replicate into the overlay process.
-- **Content-Free Diagnostics ([src/shared/diagnostics.ts](file:///home/starnex/Documents/keet/src/shared/diagnostics.ts), [src/main/llm/index.ts](file:///home/starnex/Documents/keet/src/main/llm/index.ts)):**
+- **Content-Free Diagnostics ([src/shared/diagnostics.ts](file:///home/starnex/Documents/eave/src/shared/diagnostics.ts), [src/main/llm/index.ts](file:///home/starnex/Documents/eave/src/main/llm/index.ts)):**
   - Whitelisted only 5 operational fields on `RequestMetricRecord`: `profilePresent`, `profileFieldCount`, `profileIncluded`, `estimatedProfileTokens`, `profileReducedOrOmitted`. Zero profile text, notes, transcripts, or secrets can enter `diagnostics.json`.
 
 ---
 
 ## 9. Verification & Automated Test Results
 
-Added 4 comprehensive test suites in [tests/core.test.ts](file:///home/starnex/Documents/keet/tests/core.test.ts):
+Added 4 comprehensive test suites in [tests/core.test.ts](file:///home/starnex/Documents/eave/tests/core.test.ts):
 1. `Phase 5 profile model and persistence: defaults, validation, bounds, malformed disk recovery, legacy migration, restart, and clearing`
 2. `Phase 5 separation and isolation: session resets preserve profile, profile edits preserve session, transcripts never leak to profile, and overlay strips profile`
 3. `Phase 5 prompt integration: mode filtering, empty profile hygiene, deduplication, session priority, budget clamping, and all 7 providers`

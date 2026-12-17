@@ -145,7 +145,7 @@ export function ResumeStudio({
           ? exportResumeToPlainText(draftText)
           : exportResumeToMarkdown(draftText);
 
-    const res = await window.keet.career.exportFile({
+    const res = await window.eave.career.exportFile({
       suggestedName: baseName,
       content,
       format,

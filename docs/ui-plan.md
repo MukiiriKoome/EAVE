@@ -179,7 +179,7 @@ All primitives follow WAI-ARIA 1.2 patterns and Apple HIG desktop conventions.
 - **WAI-ARIA:** `role="dialog"`, `aria-modal="true"`, `aria-label`
 - **Keyboard:** ⌘K to open, Escape to close, Arrow navigation, Enter to execute, ⌘Enter for primary
 - **Features:** Fuzzy search, keyboard shortcuts display, sections, disabled items
-- **Integration:** Global event listener `window.keet.overlay.onCommandPalette()`
+- **Integration:** Global event listener `window.eave.overlay.onCommandPalette()`
 
 ### 3.14 Shared Utilities
 - `FOCUS_RING` — Consistent focus-visible ring across all interactive elements

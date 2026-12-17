@@ -3,7 +3,7 @@
 **Date:** 2026-12-06  
 **Branch:** `main`  
 **Scope:** READ-ONLY verification of the implementation against the Settings / Career / CV Integration Audit requirements  
-**Related:** [settings-profile-cv-integration-audit.md](file:///home/starnex/Documents/keet/docs/research/settings-profile-cv-integration-audit.md), [career-workspace-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/career-workspace-implementation-report.md)
+**Related:** [settings-profile-cv-integration-audit.md](file:///home/starnex/Documents/eave/docs/research/settings-profile-cv-integration-audit.md), [career-workspace-implementation-report.md](file:///home/starnex/Documents/eave/docs/research/career-workspace-implementation-report.md)
 
 ---
 

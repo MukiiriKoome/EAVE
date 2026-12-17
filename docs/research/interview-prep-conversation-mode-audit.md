@@ -165,7 +165,7 @@ const checkDrift = (snapshot: ActivePrepSnapshot): DriftStatus => {
 - **Store** (`store.ts:75-115`): `sessionContext` state with `sourceCvVersionId`, `sourceCvName`, `sourcePrepId`, `focus`, `instructions`, `extraContext`, `jobDescription`
 - `prepareSessionContext` (lines 117-155): Called from `InterviewPrepWorkspace.handleStartSession` — copies `sourceCvVersionId`, `sourceCvName`, `sourcePrepId` from `activeSnapshot` + `jobDescription` from snapshot
 - **LivePanel** (`LivePanel.tsx:175-200`): Displays "Source CV" badge with `sessionContext.sourceCvName` and kind icon
-- Answer generation (`LivePanel.tsx:650-720` `generateAnswer`): Passes `sessionContext` to `window.keet.conversation.generateAnswer`
+- Answer generation (`LivePanel.tsx:650-720` `generateAnswer`): Passes `sessionContext` to `window.eave.conversation.generateAnswer`
 
 **Evidence:**
 ```typescript

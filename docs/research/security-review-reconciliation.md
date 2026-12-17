@@ -1,8 +1,8 @@
 # Eave — Security & Reliability Review Reconciliation (Stage 2)
 
 **Date:** 2026-12-03  
-**Reconciles:** [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/keet/docs/research/security-reliability-review.md)  
-**Scope:** Line-by-line verification of every finding against the actual codebase in `/home/starnex/Documents/keet` and classification of Stage 2 remediation status.
+**Reconciles:** [`docs/research/security-reliability-review.md`](file:///home/starnex/Documents/eave/docs/research/security-reliability-review.md)  
+**Scope:** Line-by-line verification of every finding against the actual codebase in `/home/starnex/Documents/eave` and classification of Stage 2 remediation status.
 
 ---
 
@@ -31,7 +31,7 @@ Every finding from the independent review is classified into one of six categori
 | **REL-003** | Local Whisper worker crash has limited recovery / claims silent UI failure | **partially invalid** / **partially fixed** | Error propagation to UI already existed (`localWhisperClient.ts` rejects pending promises and `Pipeline` reports via `onFeedback` + `onError`). Added `onmessageerror` handling alongside `onerror` and explicit `terminateLocalWhisper()` cleanup in `src/renderer/src/lib/localWhisperClient.ts`. Model download progress bar remains a future UI feature. |
 | **REL-004** | Pipeline race conditions on start/stop | **fixed** | Confirmed calling `stop()` while `engine.start()` or `transcribeUtterance()` was awaiting could leave an active `AudioEngine` or emit stale transcripts/answers in `src/renderer/src/lib/pipeline.ts`. Fixed via monotonic `sessionId` checks across `start()`, `stop()`, `warmupLocalWhisper()`, and `handleUtterance()`. |
 | **REL-005** | `AudioContext` leaked on partial start failure | **partially invalid** / **fixed** | For `channels.length === 0`, `src/renderer/src/lib/audio.ts:217-222` already called `this.stop()`. Confirmed leak risk when `ctx.resume()` threw before line 217 or when `AudioProbe.start()` threw after opening a stream/context (`audio.ts:103-135`). Wrapped both `AudioEngine.start()` and `AudioProbe.start()` in `try/catch { this.stop(); throw err; }`. |
-| **REL-006** | IPC listener leak in `ControlApp.tsx:206` (`onAnswer` missing cleanup) | **invalid** | False positive: `src/renderer/src/control/ControlApp.tsx:206` uses an arrow expression body `useEffect(() => window.keet.hotkeys.onAnswer(...), [])`, which returns the unsubscribe function directly to React. |
+| **REL-006** | IPC listener leak in `ControlApp.tsx:206` (`onAnswer` missing cleanup) | **invalid** | False positive: `src/renderer/src/control/ControlApp.tsx:206` uses an arrow expression body `useEffect(() => window.eave.hotkeys.onAnswer(...), [])`, which returns the unsubscribe function directly to React. |
 | **REL-007** | Worker not terminated on app quit | **fixed** | Confirmed `localWhisperClient.ts` had no `beforeunload` termination hook. Added `terminateLocalWhisper()` and `window.addEventListener("beforeunload", terminateLocalWhisper)` in `src/renderer/src/lib/localWhisperClient.ts`. |
 | **REL-008** | Overlay/Control window state desync (Low) | **confirmed** | Deferred: low-risk because main-process `IPC.overlayRequestSync` resyncs latest cached `OverlaySyncPayload` on overlay mount. |
 | **AUD-001** | `ScriptProcessorNode` deprecated (Low) | **confirmed** | Confirmed non-blocking technical debt (Chromium 130 in Electron 33 supports `ScriptProcessorNode`); `AudioWorklet` migration deferred to a dedicated audio milestone. |

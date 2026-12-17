@@ -89,7 +89,7 @@ export async function persistLiveInterviewSessionState(opts?: {
 
   useStore.getState().setActiveLiveSessionRecordId(record.id);
   try {
-    return await window.keet.liveInterview.upsertSession(record);
+    return await window.eave.liveInterview.upsertSession(record);
   } catch {
     return null;
   }

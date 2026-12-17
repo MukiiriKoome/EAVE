@@ -1,22 +1,20 @@
-# Keet — Engineering Handoff
+# Eave — Engineering Handoff
 
-_Last updated: 2026-09-03_
+_Last updated: 2026-12-17_
 
 Running maintainer log. Kept factual and skimmable; rewrite it each session.
 
-## What Keet is
+## What Eave is
 
-An open-source, local-first, real-time meeting and interview copilot. It captures the other party's audio on a call (Zoom / Meet / Teams), transcribes it live, and shows AI-generated answers and notes in a stealth, always-on-top overlay that is excluded from screen sharing. It is a privacy-respecting, MIT-licensed alternative to closed products (Parakeet AI, Cluely / Final Round AI).
+A local-first real-time conversation, career, and live interview copilot. It captures call audio alongside your microphone (Zoom / Meet / Teams), transcribes it live, provides multi-thread persistent conversations, Career & CV management, Interview Prep practice, and displays streaming AI guidance in an always-on-top overlay that is excluded from screen sharing where supported. Local-first and bring-your-own-key throughout: CVs, career memory, conversation threads, and API keys stay on the user's machine.
 
-**Goal:** a flagship OSS repo aiming for GitHub stars. Positioning is a best-of-breed superset that merges the strongest ideas from NexQ, Natively, and Meetily, with NVIDIA Parakeet ASR as the flagship local STT engine on the roadmap ("the open Parakeet, powered by the real Parakeet"). Local-first and bring-your-own-key throughout: audio and keys stay on the user's machine.
+Repo: `github.com/b-aragu/EAVE`. License: MIT.
 
-Repo: `github.com/eeshsaxena/keet`. License: MIT. Author: Eesh Saxena.
+## Current state
 
-## Current state (v0.1 MVP)
+CI runs on GitHub Actions (`npm ci` -> `typecheck` -> `lint` -> `test` -> `build` on Node 20). All tests (`tests/core.test.ts` — 193+ tests) and Electron E2E workflows run locally.
 
-**Pushed public + CI green (2026-09-03).** Repo live at https://github.com/eeshsaxena/keet, `main` @ 71d3fb8. GitHub Actions CI (npm ci → typecheck → lint → build on Node 20) passes on a clean checkout. `npm run typecheck` / `lint` / `build` all green locally too; the build bundles the ONNX wasm locally (~21 MB), so local Whisper works offline once the model is fetched. NOT yet runtime-tested end to end (needs a real call + mic/screen permission on the user's machine).
-
-Full v0.1 MVP is IMPLEMENTED (not just scaffolded) on Electron + electron-vite + React + TypeScript + Tailwind. Stack pinned in `package.json`: Electron 33, electron-vite 2, React 18, TypeScript 5.7, Tailwind 3, zustand 5, `@anthropic-ai/sdk`, `openai`, `@huggingface/transformers` (transformers.js).
+Built on Electron + electron-vite + React + TypeScript + Tailwind. Core stack pinned in `package.json`: Electron 33, electron-vite 2, React 18, TypeScript 5.7, Tailwind 3, zustand 5, `@anthropic-ai/sdk`, `openai`, `@google/genai`, `@huggingface/transformers`, `kokoro-js`.
 
 Implemented feature scope for v0.1:
 
@@ -39,7 +37,7 @@ Implemented feature scope for v0.1:
 src/
   main/       Node/Electron main: settings + keys, LLM providers (streaming
               over IPC), cloud STT, window creation + stealth flags. Secrets only here.
-  preload/    contextBridge: typed, minimal `window.keet` (settings, llm, stt,
+  preload/    contextBridge: typed, minimal `window.eave` (settings, llm, stt,
               window control). No logic.
   renderer/   React: control panel + overlay, audio capture (mic + system
               loopback via getDisplayMedia / desktopCapturer), VAD + WAV encode,

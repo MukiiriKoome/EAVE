@@ -1,7 +1,7 @@
 # Eave — System-Wide Audit Remediation Tracker
 
-**Audit Source:** [system-wide-product-audit.md](file:///home/starnex/Documents/keet/docs/research/system-wide-product-audit.md)  
-**Roadmap:** [system-wide-audit-improvement-roadmap.md](file:///home/starnex/Documents/keet/docs/research/system-wide-audit-improvement-roadmap.md)  
+**Audit Source:** [system-wide-product-audit.md](file:///home/starnex/Documents/eave/docs/research/system-wide-product-audit.md)  
+**Roadmap:** [system-wide-audit-improvement-roadmap.md](file:///home/starnex/Documents/eave/docs/research/system-wide-audit-improvement-roadmap.md)  
 **Baseline Commit:** `596b0fa` (`main`)
 
 ---

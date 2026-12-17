@@ -10,17 +10,17 @@ export interface LocalWhisperTranscribeMeta {
 /** Terminates/cancels any active local Whisper transcription requests cleanly. */
 export function terminateLocalWhisper(): void {
   if (typeof window !== "undefined") {
-    window.keet?.whisper?.cancelTranscribe?.();
+    window.eave?.whisper?.cancelTranscribe?.();
   }
 }
 
 /** Warm up and verify the selected local Whisper model before live audio capture begins. */
 export async function warmupLocalWhisper(model: string): Promise<void> {
   const targetModel = model?.trim() || DEFAULT_LOCAL_WHISPER_MODEL;
-  if (typeof window === "undefined" || !window.keet?.whisper?.warmup) {
+  if (typeof window === "undefined" || !window.eave?.whisper?.warmup) {
     throw new Error("Local speech runtime IPC bridge is unavailable.");
   }
-  const res = await window.keet.whisper.warmup(targetModel);
+  const res = await window.eave.whisper.warmup(targetModel);
   if (!res.ok) {
     throw new Error(res.error || formatSttError("local-whisper", res.status?.message).message);
   }
@@ -36,7 +36,7 @@ export async function localWhisperTranscribe(
   if (signal?.aborted) {
     throw new DOMException("Aborted", "AbortError");
   }
-  if (typeof window === "undefined" || !window.keet?.whisper?.transcribe) {
+  if (typeof window === "undefined" || !window.eave?.whisper?.transcribe) {
     throw new Error("Local speech runtime IPC bridge is unavailable.");
   }
   if (!audio || audio.length === 0) {
@@ -48,12 +48,12 @@ export async function localWhisperTranscribe(
   const audioBytes = new Uint8Array(audio.buffer, audio.byteOffset, audio.byteLength).slice();
 
   const onAbort = (): void => {
-    window.keet?.whisper?.cancelTranscribe?.(requestId);
+    window.eave?.whisper?.cancelTranscribe?.(requestId);
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
-    const res = await window.keet.whisper.transcribe({
+    const res = await window.eave.whisper.transcribe({
       model: targetModel,
       language: language?.trim() || "auto",
       audio: audioBytes,

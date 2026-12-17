@@ -116,7 +116,7 @@ export function CvImportModal({
     resumedStagingRef.current = resumeStagingId;
     setExtracting(true);
     setError(null);
-    void window.keet.documents
+    void window.eave.documents
       .resumeStagedImport(resumeStagingId)
       .then((res) => {
         if (!res.ok) {
@@ -232,7 +232,7 @@ export function CvImportModal({
     setExtracting(true);
     setError(null);
     try {
-      const picked = await window.keet.documents.pickAndExtract();
+      const picked = await window.eave.documents.pickAndExtract();
       if (!picked.cancelled && picked.result) {
         handleExtractionResult(picked.result);
       }
@@ -250,7 +250,7 @@ export function CvImportModal({
     try {
       let nextPreview = preview;
       if (stagingId) {
-        const preserved = await window.keet.documents.preserveOriginal({
+        const preserved = await window.eave.documents.preserveOriginal({
           stagingId,
           fileName: preview.sourceDocument.fileName,
           format: preview.sourceDocument.format,

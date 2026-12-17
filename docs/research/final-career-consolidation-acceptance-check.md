@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06  
 **Branch:** `main`  
-**Related:** [settings-profile-cv-independent-review.md](file:///home/starnex/Documents/keet/docs/research/settings-profile-cv-independent-review.md), [settings-profile-cv-integration-audit.md](file:///home/starnex/Documents/keet/docs/research/settings-profile-cv-integration-audit.md)
+**Related:** [settings-profile-cv-independent-review.md](file:///home/starnex/Documents/eave/docs/research/settings-profile-cv-independent-review.md), [settings-profile-cv-integration-audit.md](file:///home/starnex/Documents/eave/docs/research/settings-profile-cv-integration-audit.md)
 
 ---
 
@@ -28,7 +28,7 @@ Inspection of `src/shared/legacyMigration.ts`, `src/shared/career.ts`, `src/shar
    - `SettingsPanel`'s `pendingReviewCount` omitted unverified `summaries`, `education`, `certifications`, `projects`, and `languages`.
 
 ### 1.2 Minimal Corrections Applied
-- **[legacyMigration.ts](file:///home/starnex/Documents/keet/src/shared/legacyMigration.ts):**
+- **[legacyMigration.ts](file:///home/starnex/Documents/eave/src/shared/legacyMigration.ts):**
   - Replaced `verification: "user-confirmed"` / `includeInAiContext: true` with `buildMigratedReviewProv(fieldSource)`:
     - `sourceType: "manual"`
     - `sourceLabel: "Migrated from legacy Settings (<field>)"` (preserves exact migration provenance)
@@ -37,13 +37,13 @@ Inspection of `src/shared/legacyMigration.ts`, `src/shared/career.ts`, `src/shar
     - `includeInAiContext: false`
   - Routed unverified legacy roles (`settings.profile.role`, `settings.context.role`), ambiguous skills prose, conflicting narratives, and ongoing context cleanly to `pendingSuggestions` review (`proposeCareerMemorySuggestion`), without mutating `identity.headline` or `targetRoles`.
   - Applied `buildMigratedReviewProv(nc.source)` uniformly across ALL parsed structured collections (`summaries`, `experience`, `bullets`, `skills`, `education`, `certifications`, `projects`, `languages`), preserved existing verified records (`"user-confirmed"` / `"user-estimate"`) untouched, routed experience conflicts into `pendingSuggestions`, and stopped auto-creating an unconfirmed `"ready"` `Master CV` draft.
-- **[career.ts](file:///home/starnex/Documents/keet/src/shared/career.ts):**
+- **[career.ts](file:///home/starnex/Documents/eave/src/shared/career.ts):**
   - Updated `createProvenance`, `createMasterProvenance`, `normalizeProvenance`, and `normalizeMasterProvenance` to preserve explicit verification tiers verbatim while defaulting missing `verification` on `"ai-draft"` / `"conversation"` sources to `"ai-suggested"` (`includeInAiContext: false`).
   - Updated `composeMasterResumeMarkdown` to filter `provenance.verification !== "ai-suggested"` on `projects`, `education`, `certifications`, `publicationsAndAwards`, and object `languages`.
   - Updated `reviewCareerMemorySuggestion` so explicitly approving a queued legacy Settings role (`settings.profile.role` / `settings.context.role`) updates `identity.headline` (when blank) and `targetRoles` only upon user approval.
-- **[CareerMemoryPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/career/CareerMemoryPanel.tsx) & [SettingsPanel.tsx](file:///home/starnex/Documents/keet/src/renderer/src/control/SettingsPanel.tsx):**
+- **[CareerMemoryPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/career/CareerMemoryPanel.tsx) & [SettingsPanel.tsx](file:///home/starnex/Documents/eave/src/renderer/src/control/SettingsPanel.tsx):**
   - Surfaced unverified `education`, `certifications`, `projects`, and `languages` in `CareerMemoryPanel`'s confirmation queue, promoted child bullets when the user clicks **Confirm** on an unverified role, and updated `pendingReviewCount` in `SettingsPanel.tsx` accordingly.
-- **[settingsConsolidation.test.ts](file:///home/starnex/Documents/keet/tests/settingsConsolidation.test.ts):**
+- **[settingsConsolidation.test.ts](file:///home/starnex/Documents/eave/tests/settingsConsolidation.test.ts):**
   - Updated `"Consolidation migration..."` assertions so migrated unverified Settings data stays `verification: "ai-suggested"` / `includeInAiContext: false`, injects zero unconfirmed items via `selectCareerContextBlocks()` or `composeMasterResumeMarkdown()`, and becomes active only after explicit `reviewCareerMemorySuggestion(..., "approve")`.
   - Added regression test `"Legacy migration provenance semantics: preserves v1 verification levels, blocks AI promotion, and isolates unverified data"` verifying:
     - `v1` -> `v2` migration preserves `"user-confirmed"`, `"user-estimate"`, and `"ai-suggested"` verbatim (zero downgrades, zero promotions).
@@ -63,7 +63,7 @@ Inspection of `src/shared/legacyMigration.ts`, `src/shared/career.ts`, `src/shar
 | Post-CV Studio Refinement (prior turn) | Consolidation (101) + `cvStudioRefinement.test.ts` (**+5**) | **106** |
 | Current Working Tree (after regression test added) | `106` + `1` new provenance regression test in `settingsConsolidation.test.ts` | **107** |
 
-**Root Cause of the 4-test discrepancy:** Zero tests were removed (`git diff HEAD -- tests/core.test.ts` shows only 2 updated test descriptions and `+0/-0` test count change in `core.test.ts`). Claude's audit report ([settings-profile-cv-independent-review.md](file:///home/starnex/Documents/keet/docs/research/settings-profile-cv-independent-review.md), lines 21 and 224) cited **`97`** while simultaneously stating *"including 4 new end-to-end tests covering the consolidation flows"*. Because `97` is the exact pre-consolidation `HEAD` (`a0f9e8e`) count (`69 + 4 + 8 + 2 + 14 = 97`), the `97` figure excluded the `4` tests in `tests/settingsConsolidation.test.ts` (`97 + 4 = 101`).
+**Root Cause of the 4-test discrepancy:** Zero tests were removed (`git diff HEAD -- tests/core.test.ts` shows only 2 updated test descriptions and `+0/-0` test count change in `core.test.ts`). Claude's audit report ([settings-profile-cv-independent-review.md](file:///home/starnex/Documents/eave/docs/research/settings-profile-cv-independent-review.md), lines 21 and 224) cited **`97`** while simultaneously stating *"including 4 new end-to-end tests covering the consolidation flows"*. Because `97` is the exact pre-consolidation `HEAD` (`a0f9e8e`) count (`69 + 4 + 8 + 2 + 14 = 97`), the `97` figure excluded the `4` tests in `tests/settingsConsolidation.test.ts` (`97 + 4 = 101`).
 
 ### 2.2 Verification Scope Coverage Check
 All four requested areas remain included and executed in `npm test` (`tests/core.test.ts` bundle):

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-03  
 **Auditor:** Independent read-only validation  
-**Repository:** `/home/starnex/Documents/keet`  
+**Repository:** `/home/starnex/Documents/eave`  
 **Current HEAD:** `d3161ba` (feat(phase-7): fix onboarding readiness & re-entry bugs, harden IPC validation, and add final product review)  
 **Working Tree:** Clean — only untracked files (`.agents/`, `eave_refined_original_palette.html`, `skills-lock.json`)
 
@@ -332,7 +332,7 @@
 ## 4. New Findings (Not in Original Audit)
 
 ### N-01: IPC Listener Leak in ControlApp Hotkeys
-- **Location:** `ControlApp.tsx:206` — `window.keet.hotkeys.onAnswer(...)` subscription **not cleaned up** (missing return in useEffect)
+- **Location:** `ControlApp.tsx:206` — `window.eave.hotkeys.onAnswer(...)` subscription **not cleaned up** (missing return in useEffect)
 - **Impact:** Memory leak on hot-reload / component unmount; duplicate handlers on remount
 - **Severity:** Medium
 - **Fix:** Return cleanup function from useEffect

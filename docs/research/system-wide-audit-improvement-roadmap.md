@@ -1,9 +1,9 @@
 # Eave — System-Wide Audit Improvement Roadmap
 
-**Audit Reference:** [system-wide-product-audit.md](file:///home/starnex/Documents/keet/docs/research/system-wide-product-audit.md)  
-**Tracker:** [system-wide-remediation-tracker.md](file:///home/starnex/Documents/keet/docs/research/system-wide-remediation-tracker.md)  
-**Wave 1–6 Implementation Report:** [system-wide-remediation-implementation-report.md](file:///home/starnex/Documents/keet/docs/research/system-wide-remediation-implementation-report.md)  
-**Wave 1–6 Verification Report:** [system-wide-remediation-verification-report.md](file:///home/starnex/Documents/keet/docs/research/system-wide-remediation-verification-report.md)  
+**Audit Reference:** [system-wide-product-audit.md](file:///home/starnex/Documents/eave/docs/research/system-wide-product-audit.md)  
+**Tracker:** [system-wide-remediation-tracker.md](file:///home/starnex/Documents/eave/docs/research/system-wide-remediation-tracker.md)  
+**Wave 1–6 Implementation Report:** [system-wide-remediation-implementation-report.md](file:///home/starnex/Documents/eave/docs/research/system-wide-remediation-implementation-report.md)  
+**Wave 1–6 Verification Report:** [system-wide-remediation-verification-report.md](file:///home/starnex/Documents/eave/docs/research/system-wide-remediation-verification-report.md)  
 **Baseline Commit:** `596b0fa` (`main`)
 
 > [!NOTE]

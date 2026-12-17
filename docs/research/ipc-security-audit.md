@@ -51,11 +51,11 @@
 
 **File:** `src/preload/index.ts` (162 lines)
 
-### 2.1 Exposed API Surface (`window.keet`)
+### 2.1 Exposed API Surface (`window.eave`)
 
 ```typescript
 // preload/index.ts lines 33-162
-const api: KeetApi = {
+const api: EaveApi = {
   // Settings - READ/WRITE (overlay filtered in main)
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
@@ -136,8 +136,8 @@ const api: KeetApi = {
 | **Context Isolation** | `contextIsolation: true` in both window `webPreferences` |
 | **Sandbox** | `sandbox: false` (needed for `getUserMedia`, `AudioContext`) |
 | **No Node Integration** | `nodeIntegration: false` |
-| **Raw IPC Hidden** | Only `window.keet` exposed, no `ipcRenderer` or `electron` |
-| **Type Safety** | `KeetApi` interface enforces contract |
+| **Raw IPC Hidden** | Only `window.eave` exposed, no `ipcRenderer` or `electron` |
+| **Type Safety** | `EaveApi` interface enforces contract |
 
 ---
 
@@ -260,15 +260,15 @@ ipcMain.handle(IPC.settingsSet, async (e, partial) => {
 ### 4.1 Compromised Overlay Renderer (XSS in overlay.html)
 
 **What attacker CAN do:**
-- Call `window.keet.overlay.toggle()` — show/hide overlay
-- Call `window.keet.overlay.setVisible(true/false)`
-- Call `window.keet.overlay.setClickThrough(true/false)` — make overlay click-through
-- Call `window.keet.overlay.triggerAnswer()` — request answer in control window
-- Call `window.keet.overlay.setContentProtection(true/false)` — request capture exclusion
-- Call `window.keet.overlay.requestSync()` — get latest state
-- Call `window.keet.settings.set({ overlay: { opacity, clickThrough, fontSize } })` — modify overlay appearance
-- Call `window.keet.app.showControl()` — restore main window
-- Call `window.keet.app.panicToggle()` — hide all windows
+- Call `window.eave.overlay.toggle()` — show/hide overlay
+- Call `window.eave.overlay.setVisible(true/false)`
+- Call `window.eave.overlay.setClickThrough(true/false)` — make overlay click-through
+- Call `window.eave.overlay.triggerAnswer()` — request answer in control window
+- Call `window.eave.overlay.setContentProtection(true/false)` — request capture exclusion
+- Call `window.eave.overlay.requestSync()` — get latest state
+- Call `window.eave.settings.set({ overlay: { opacity, clickThrough, fontSize } })` — modify overlay appearance
+- Call `window.eave.app.showControl()` — restore main window
+- Call `window.eave.app.panicToggle()` — hide all windows
 - Subscribe to `overlay:sync`, `settings:changed`, `app:window-event`, `app:privacy-status-changed`
 
 **What attacker CANNOT do:**
@@ -290,7 +290,7 @@ ipcMain.handle(IPC.settingsSet, async (e, partial) => {
 ### 4.2 Compromised Control Renderer (XSS in main app)
 
 **What attacker CAN do (full control):**
-- All `window.keet.*` APIs (since sender=control passes all checks)
+- All `window.eave.*` APIs (since sender=control passes all checks)
 - Read masked settings (API key status only)
 - Set API keys (but values go to main process safeStorage, not returned)
 - Trigger STT, LLM, diagnostics, career, interview, documents
@@ -387,7 +387,7 @@ This could cause overlay UI glitches or state confusion.
 │  └─ LLM/STT Adapters: API keys never leave main process                    │
 │                                                                              │
 │  PRELOAD BRIDGE (contextBridge)                                             │
-│  ├─ Exposes ONLY window.keet (typed API)                                   │
+│  ├─ Exposes ONLY window.eave (typed API)                                   │
 │  ├─ No ipcRenderer, no electron, no Node APIs                              │
 │  └─ contextIsolation: true, sandbox: false                                 │
 │                                                                              │

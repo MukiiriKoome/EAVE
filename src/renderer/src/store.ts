@@ -105,7 +105,7 @@ const INITIAL_SYSTEM_CHECK: SourceCheckState = {
   sourceLabel: "",
 };
 
-interface KeetState {
+interface EaveState {
   settings: RendererSettings | null;
   sessionId: string | null;
   sessionGeneration: number;
@@ -220,7 +220,7 @@ interface KeetState {
   setInterviewConsentRequired: (required: boolean) => void;
 }
 
-export const useStore = create<KeetState>()((set) => ({
+export const useStore = create<EaveState>()((set) => ({
   settings: null,
   sessionId: null,
   sessionGeneration: 0,

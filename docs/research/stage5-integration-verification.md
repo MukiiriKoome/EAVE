@@ -75,8 +75,8 @@ Ran the unmodified production bundle (`out/main/index.js`) under an isolated tem
 2. **Live Window, Sandbox & IPC Probe (`out/main/index.js` inspected via `--remote-debugging-port=0`):**
    - Verified both `control.html` and `overlay.html` reached `document.readyState === "complete"`.
    - Confirmed `sandbox: true` in runtime renderers (`typeof process === "undefined"`, `typeof require === "undefined"`).
-   - Verified `window.keet.settings.get()`, `window.keet.app.getPlatform()`, `window.keet.career.get()`, and `window.keet.overlay.dragBy` are exposed cleanly.
-   - Sent 5 rapid `window.keet.overlay.dragBy(-10, 5)` calls from `overlay.html`: verified `settings.json` was **not** written synchronously during the burst, and was written once after the debounce window settled with mode **`0600`** and updated `overlay.bounds`.
+   - Verified `window.eave.settings.get()`, `window.eave.app.getPlatform()`, `window.eave.career.get()`, and `window.eave.overlay.dragBy` are exposed cleanly.
+   - Sent 5 rapid `window.eave.overlay.dragBy(-10, 5)` calls from `overlay.html`: verified `settings.json` was **not** written synchronously during the burst, and was written once after the debounce window settled with mode **`0600`** and updated `overlay.bounds`.
 
 *(Note: Production Electron smoke launching confirms initialization, renderer load, sandbox isolation, debounced IPC bounds persistence, and shutdown; it does **not** substitute for interactive human verification of hardware audio, GNOME portal prompts, or live cloud API keys.)*
 

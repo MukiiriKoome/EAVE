@@ -2,8 +2,6 @@
 
 Thanks for your interest in Eave. Contributions of every size are welcome: bug reports, documentation fixes, UX refinements, reliability hardening, and new providers alike. This guide covers local setup, project structure, test isolation rules, and the conventions that keep Eave predictable and safe.
 
-> Note: Internal package/IPC identifiers still use `keet` (`window.keet`, `package.json`), while the product branding lives in [`src/shared/branding.ts`](./src/shared/branding.ts).
-
 ## Prerequisites
 
 - **Node >= 20**
@@ -50,7 +48,7 @@ src/
   main/          Electron main process: encrypted settings & API keys, atomic JSON persistence
                  (`atomicWrite.ts`, `conversationStore.ts`, `careerStore.ts`), LLM streaming,
                  Local Whisper & cloud STT, TTS, CV extraction, and window/tray lifecycle.
-  preload/       `contextBridge` surface exposing a minimal typed `window.keet` API.
+  preload/       `contextBridge` surface exposing a minimal typed `window.eave` API.
   shared/        Pure TypeScript types, IPC channels (`ipc.ts`), validation (`ipcValidation.ts`),
                  Career/CV Markdown helpers (`career.ts`, `cvMarkdown.ts`, `cvImport.ts`),
                  interview scoring/pacing (`interview.ts`), and provider definitions (`providers.ts`).

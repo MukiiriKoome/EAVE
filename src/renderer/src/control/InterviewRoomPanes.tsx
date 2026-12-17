@@ -14,6 +14,7 @@ import {
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { ttsController } from "../lib/ttsController";
+import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { SpeakControls } from "../components/SpeakControls";
 import { Button, Dialog, Notice } from "../components/ui";
 import {
@@ -522,9 +523,7 @@ export function InterviewEvaluatorPane({
                 {inspectedEval.earnedMarks && (
                   <div className="space-y-1 border-t border-line-subtle pt-2.5">
                     <div className="font-caption2 font-semibold text-state-success">What worked</div>
-                    <p className="font-body text-ink-secondary leading-relaxed">
-                      {inspectedEval.earnedMarks}
-                    </p>
+                    <AnswerMarkdown content={inspectedEval.earnedMarks} compact className="font-body" />
                   </div>
                 )}
                 <div className="space-y-1 border-t border-line-subtle pt-2.5">
@@ -546,9 +545,7 @@ export function InterviewEvaluatorPane({
                       {inspectedEval.deductionReason}
                     </p>
                   )}
-                  <p className="font-body text-ink-secondary leading-relaxed">
-                    {inspectedEval.feedback}
-                  </p>
+                  <AnswerMarkdown content={inspectedEval.feedback} compact className="font-body" />
                   {inspectedEval.optionalWordingSuggestion && (
                     <p className="font-caption1 text-ink-muted">
                       Optional wording note: {inspectedEval.optionalWordingSuggestion}
@@ -581,9 +578,7 @@ export function InterviewEvaluatorPane({
                       </Button>
                     </div>
                   </div>
-                  <p className="font-body text-ink-primary leading-relaxed">
-                    {inspectedEval.exampleAnswer}
-                  </p>
+                  <AnswerMarkdown content={inspectedEval.exampleAnswer} compact className="font-body" />
                 </div>
               </>
             )}
@@ -675,9 +670,7 @@ export function InterviewEvaluatorPane({
                 {latestEval.earnedMarks && (
                   <div className="space-y-1 border-t border-line-subtle pt-2.5">
                     <div className="font-caption2 font-semibold text-state-success">What worked</div>
-                    <p className="font-body text-ink-secondary leading-relaxed">
-                      {latestEval.earnedMarks}
-                    </p>
+                    <AnswerMarkdown content={latestEval.earnedMarks} compact className="font-body" />
                   </div>
                 )}
 
@@ -700,7 +693,7 @@ export function InterviewEvaluatorPane({
                       {latestEval.deductionReason}
                     </p>
                   )}
-                  <p className="font-body text-ink-secondary leading-relaxed">{latestEval.feedback}</p>
+                  <AnswerMarkdown content={latestEval.feedback} compact className="font-body" />
                   {latestEval.optionalWordingSuggestion && (
                     <p className="font-caption1 text-ink-muted">
                       Optional wording note: {latestEval.optionalWordingSuggestion}
@@ -734,9 +727,7 @@ export function InterviewEvaluatorPane({
                       </Button>
                     </div>
                   </div>
-                  <p className="font-body text-ink-primary leading-relaxed">
-                    {latestEval.exampleAnswer}
-                  </p>
+                  <AnswerMarkdown content={latestEval.exampleAnswer} compact className="font-body" />
                 </div>
               </div>
             )}
@@ -822,7 +813,7 @@ export function QuickInterviewPickerDialog({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void window.keet.career
+    void window.eave.career
       .get()
       .then((profile) => {
         if (!active || !("cvDrafts" in profile)) return;

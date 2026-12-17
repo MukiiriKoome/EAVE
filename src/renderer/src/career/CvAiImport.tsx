@@ -177,7 +177,7 @@ export function CvAiImport({
     }
     resumedStagingRef.current = resumeStagingId;
     setStep("extract");
-    void window.keet.documents
+    void window.eave.documents
       .resumeStagedImport(resumeStagingId)
       .then((res) => {
         if (!res.ok) {
@@ -233,7 +233,7 @@ export function CvAiImport({
     setStep("extract");
     try {
       const arrayBuffer = await file.arrayBuffer();
-      const res = await window.keet.documents.extractBuffer({
+      const res = await window.eave.documents.extractBuffer({
         fileName: file.name,
         data: new Uint8Array(arrayBuffer),
       });
@@ -267,7 +267,7 @@ export function CvAiImport({
     setAiLoading(true);
     setPendingConsent(false);
     try {
-      const res = await window.keet.career.runWorkflow({
+      const res = await window.eave.career.runWorkflow({
         requestId: `cv-ai-import-${Date.now()}`,
         workflowId: "cv-ai-import" as CareerWorkflowId,
         extraInput: extraction.text,
@@ -618,7 +618,7 @@ export function CvAiImport({
         } = {};
         if (extraction.stagingId) {
           try {
-            const preserved = await window.keet.documents.preserveOriginal({
+            const preserved = await window.eave.documents.preserveOriginal({
               stagingId: extraction.stagingId,
               fileName: extraction.fileName,
               format: extraction.format,

@@ -41,9 +41,9 @@ const start = async (): Promise<void> => {
     if (pipelineRef.current?.running) {
       setListening(true);
       setOverlayVisible(true);
-      window.keet.overlay.setVisible(true);
+      window.eave.overlay.setVisible(true);
       if (cur?.overlay.autoHideMainOnListen) {
-        window.keet.app.hideControl();
+        window.eave.app.hideControl();
       }
     } else {
       setListening(false);
@@ -241,7 +241,7 @@ The only differences in `AnswerOptions`:
 
 The same `ControlApp` useEffect (lines 548-642) pushes state to overlay, but with different values:
 ```typescript
-window.keet.overlay.push({
+window.eave.overlay.push({
   listening: true,                    // ← TRUE during Start Listening
   transcribing: true/false,           // ← TRUE when STT processing
   status: "Listening…" | "Transcribing speech…" | "Generating answer…",
@@ -397,7 +397,7 @@ Pipeline.start()
     │                                                                                                     ControlApp useEffect detects change
     │                                                                                                                     │
     │                                                                                                                     ▼
-    │                                                                                                             window.keet.overlay.push()
+    │                                                                                                             window.eave.overlay.push()
     │                                                                                                                     │
     │                                                                                                                     ▼
     │                                                                                                             ipcMain.on(overlay:push)

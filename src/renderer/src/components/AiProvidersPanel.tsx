@@ -211,13 +211,13 @@ export function AiProvidersPanel({
   // Load diagnostics & subscribe to live updates (no polling)
   useEffect(() => {
     let active = true;
-    window.keet.diagnostics
+    window.eave.diagnostics
       ?.get()
       .then((snap) => {
         if (active) setDiagnostics(snap);
       })
       .catch(() => undefined);
-    const off = window.keet.diagnostics?.onUpdated((snap) => {
+    const off = window.eave.diagnostics?.onUpdated((snap) => {
       if (active) setDiagnostics(snap);
     });
     return () => {
@@ -240,7 +240,7 @@ export function AiProvidersPanel({
     if (!meta.supportsModelDiscovery) return;
     setLoadingModelsFor(provider);
     try {
-      const res = await window.keet.llm.listModels(provider, forceRefresh);
+      const res = await window.eave.llm.listModels(provider, forceRefresh);
       const superseded = Boolean(res.error && /superseded/i.test(res.error));
       if (!superseded) {
         setDiscoveryByProvider((prev) => ({ ...prev, [provider]: res }));
@@ -309,7 +309,7 @@ export function AiProvidersPanel({
 
     setTestingProviders((prev) => ({ ...prev, [provider]: true }));
     try {
-      const res = await window.keet.llm.test(provider, model);
+      const res = await window.eave.llm.test(provider, model);
       if (testSeqRef.current[provider] !== seq) return;
 
       if (res.provider !== provider) {
@@ -332,7 +332,7 @@ export function AiProvidersPanel({
         feedback.resolveBannersByPrefix("ai:");
         feedback.success(`${PROVIDER_CATALOG[provider].name} reachable (${formatMs(res.latencyMs)})`, `test:${provider}`);
       }
-      window.keet.diagnostics
+      window.eave.diagnostics
         ?.get()
         .then((snap) => setDiagnostics(snap))
         .catch(() => undefined);
@@ -418,7 +418,7 @@ export function AiProvidersPanel({
       models[p] = p === selectedProvider ? modelDraft.trim() || getProviderSelectedModel(settings.llm, p) : getProviderSelectedModel(settings.llm, p);
     }
     try {
-      await window.keet.diagnostics.runBenchmark({ providers: benchmarkProviders, models });
+      await window.eave.diagnostics.runBenchmark({ providers: benchmarkProviders, models });
       feedback.success("Provider comparison finished", "bench:done");
     } catch (err) {
       setBenchmarkError(sanitizeErrorText(err) || "Benchmark failed to run.");
@@ -618,7 +618,7 @@ export function AiProvidersPanel({
                 {selectedMeta.websiteUrl && (
                   <button
                     type="button"
-                    onClick={() => window.keet.app.openExternal(selectedMeta.websiteUrl!)}
+                    onClick={() => window.eave.app.openExternal(selectedMeta.websiteUrl!)}
                     className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 font-caption2 text-ink-secondary hover:border-line hover:text-ink-primary ${FOCUS_RING}`}
                   >
                     <span>Website</span>
@@ -628,7 +628,7 @@ export function AiProvidersPanel({
                 {selectedMeta.apiKeyUrl && selectedMeta.apiKeyUrlLabel && (
                   <button
                     type="button"
-                    onClick={() => window.keet.app.openExternal(selectedMeta.apiKeyUrl!)}
+                    onClick={() => window.eave.app.openExternal(selectedMeta.apiKeyUrl!)}
                     className={`inline-flex items-center gap-1 rounded-md border border-line-subtle bg-bg-subtle px-2 py-1 font-caption2 font-medium text-accent-text hover:border-accent-border ${FOCUS_RING}`}
                   >
                     <span>{selectedMeta.apiKeyUrlLabel}</span>
@@ -1333,7 +1333,7 @@ export function AiProvidersPanel({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => window.keet.diagnostics.cancelBenchmark()}
+                    onClick={() => window.eave.diagnostics.cancelBenchmark()}
                   >
                     Cancel
                   </Button>
@@ -1564,7 +1564,7 @@ export function AiProvidersPanel({
               variant="destructive"
               size="sm"
               onClick={async () => {
-                const snap = await window.keet.diagnostics.clear();
+                const snap = await window.eave.diagnostics.clear();
                 setDiagnostics(snap);
                 setClearDialogOpen(false);
                 feedback.info("Diagnostics history cleared", "diagnostics:cleared");

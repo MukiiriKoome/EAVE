@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06  
 **Branch:** `main` (`HEAD` at `c1661ed`, unstaged working changes)  
-**Audit Addressed:** [interview-mode-independent-review.md](file:///home/starnex/Documents/keet/docs/research/interview-mode-independent-review.md)  
+**Audit Addressed:** [interview-mode-independent-review.md](file:///home/starnex/Documents/eave/docs/research/interview-mode-independent-review.md)  
 **Status:** Both blocking findings resolved and verified; changes left unstaged for review (no commits, staging, or pushes)
 
 ---
@@ -30,28 +30,28 @@
   Unlike `IPC.llmStart`, `IPC.llmSummarize`, and `IPC.sttTranscribe`, the interview IPC handlers (`IPC.interviewStart`, `IPC.interviewSubmitAnswer`, `IPC.interviewPause`, `IPC.interviewResume`, `IPC.interviewEnd`) did not require, validate, or enforce `sessionGeneration` against `senderSessionGeneration`, nor serialize overlapping async session mutations against post-invalidation/pause/completion overwrites.
 - **How `sessionGeneration` & State-Mutation Safety Are Enforced:**
   1. **Strict Schema Enforcement (No Renderer Bypass):**
-     - [ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts): `validateInterviewStartPayload`, `validateInterviewSubmitPayload`, `validateInterviewSessionActionPayload`, and `validateInterviewEndPayload` all require a non-negative bounded integer `sessionGeneration` validated via `validateSessionGeneration(...)`, throwing on omission or malformed values.
-     - [api.ts](file:///home/starnex/Documents/keet/src/shared/api.ts) & [index.ts](file:///home/starnex/Documents/keet/src/preload/index.ts): Updated `window.keet.interview` signatures (`start`, `submitAnswer`, `pause`, `resume`, `end`) to carry `sessionGeneration`.
-  2. **Main-Process Coordinator (`createInterviewIpcCoordinator` in [interviewEngine.ts](file:///home/starnex/Documents/keet/src/main/interviewEngine.ts)) & [ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts):**
+     - [ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts): `validateInterviewStartPayload`, `validateInterviewSubmitPayload`, `validateInterviewSessionActionPayload`, and `validateInterviewEndPayload` all require a non-negative bounded integer `sessionGeneration` validated via `validateSessionGeneration(...)`, throwing on omission or malformed values.
+     - [api.ts](file:///home/starnex/Documents/eave/src/shared/api.ts) & [index.ts](file:///home/starnex/Documents/eave/src/preload/index.ts): Updated `window.eave.interview` signatures (`start`, `submitAnswer`, `pause`, `resume`, `end`) to carry `sessionGeneration`.
+  2. **Main-Process Coordinator (`createInterviewIpcCoordinator` in [interviewEngine.ts](file:///home/starnex/Documents/eave/src/main/interviewEngine.ts)) & [ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts):**
      - Checks `valid.sessionGeneration < getSenderGeneration(senderId)` at entry and returns typed `{ ok: false, errorCode: "stale-session", message }` without calling the LLM or touching disk.
      - Tracks `senderSessionGeneration` via `trackSenderGeneration` and ensures `sender.once("destroyed", ...)` aborts/invalidates active interview requests (`interviewCoordinator.invalidateSender`).
      - Hooks `IPC.llmInvalidateSession` into `interviewCoordinator.invalidateSender(e.sender.id)` and `abortAllActiveLlmStreams()` into `interviewCoordinator.abortAll()`.
      - Uses a per-`sessionId` async queue (`withSessionLock`) so overlapping requests (e.g., concurrent identical submissions, or `submitAnswer` racing with `pause` / `end`) read fresh `getCareerProfile()` snapshots and cannot clobber paused/completed states.
      - Performs post-await freshness and status checks before `saveCareerProfile(...)`: if invalidated mid-flight, discards the late response and returns `errorCode: "stale-session"`; if paused/ended/completed mid-flight, refuses stale overwrites and preserves `invalid-state` / `cancelled` semantics distinctly.
-  3. **Renderer Controller ([interviewSessionController.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/interviewSessionController.ts)):**
+  3. **Renderer Controller ([interviewSessionController.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/interviewSessionController.ts)):**
      - Captures `sessionGeneration` from `useStore.getState().sessionGeneration`, sends it in all session-mutating interview IPC calls, ignores responses if generation shifted mid-flight, and handles `errorCode === "stale-session"` distinctly from provider errors without corrupting `activeInterviewSession`.
 
 ---
 
 ## 2. Exact Files & Functions Changed
 
-- [src/shared/ipcValidation.ts](file:///home/starnex/Documents/keet/src/shared/ipcValidation.ts): `validateInterviewStartPayload`, `validateInterviewSubmitPayload`, `validateInterviewSessionActionPayload` (added), `validateInterviewEndPayload`
-- [src/shared/api.ts](file:///home/starnex/Documents/keet/src/shared/api.ts): `KeetApi["interview"]` (`start`, `submitAnswer`, `pause`, `resume`, `end`)
-- [src/preload/index.ts](file:///home/starnex/Documents/keet/src/preload/index.ts): `interview.pause`, `interview.resume`
-- [src/main/interviewEngine.ts](file:///home/starnex/Documents/keet/src/main/interviewEngine.ts): `InterviewEngineErrorCode` (`"stale-session"`), `submitInterviewAnswerWithTransport`, `createInterviewIpcCoordinator` (added)
-- [src/main/ipc.ts](file:///home/starnex/Documents/keet/src/main/ipc.ts): `ensureSenderLifecycle`, `trackSenderGeneration`, `interviewCoordinator`, `abortAllActiveLlmStreams`, `IPC.llmInvalidateSession`, `IPC.interviewStart`, `IPC.interviewSubmitAnswer`, `IPC.interviewPause`, `IPC.interviewResume`, `IPC.interviewEnd`, `IPC.interviewCancel`
-- [src/renderer/src/lib/interviewSessionController.ts](file:///home/starnex/Documents/keet/src/renderer/src/lib/interviewSessionController.ts): `launchInterviewSession`, `submitCandidateInterviewResponse`, `pauseActiveInterview`, `resumeActiveInterview`, `endActiveInterview`
-- [tests/interviewMode.test.ts](file:///home/starnex/Documents/keet/tests/interviewMode.test.ts): Added two regression test suites covering retry integrity and IPC `sessionGeneration` / concurrency boundaries
+- [src/shared/ipcValidation.ts](file:///home/starnex/Documents/eave/src/shared/ipcValidation.ts): `validateInterviewStartPayload`, `validateInterviewSubmitPayload`, `validateInterviewSessionActionPayload` (added), `validateInterviewEndPayload`
+- [src/shared/api.ts](file:///home/starnex/Documents/eave/src/shared/api.ts): `EaveApi["interview"]` (`start`, `submitAnswer`, `pause`, `resume`, `end`)
+- [src/preload/index.ts](file:///home/starnex/Documents/eave/src/preload/index.ts): `interview.pause`, `interview.resume`
+- [src/main/interviewEngine.ts](file:///home/starnex/Documents/eave/src/main/interviewEngine.ts): `InterviewEngineErrorCode` (`"stale-session"`), `submitInterviewAnswerWithTransport`, `createInterviewIpcCoordinator` (added)
+- [src/main/ipc.ts](file:///home/starnex/Documents/eave/src/main/ipc.ts): `ensureSenderLifecycle`, `trackSenderGeneration`, `interviewCoordinator`, `abortAllActiveLlmStreams`, `IPC.llmInvalidateSession`, `IPC.interviewStart`, `IPC.interviewSubmitAnswer`, `IPC.interviewPause`, `IPC.interviewResume`, `IPC.interviewEnd`, `IPC.interviewCancel`
+- [src/renderer/src/lib/interviewSessionController.ts](file:///home/starnex/Documents/eave/src/renderer/src/lib/interviewSessionController.ts): `launchInterviewSession`, `submitCandidateInterviewResponse`, `pauseActiveInterview`, `resumeActiveInterview`, `endActiveInterview`
+- [tests/interviewMode.test.ts](file:///home/starnex/Documents/eave/tests/interviewMode.test.ts): Added two regression test suites covering retry integrity and IPC `sessionGeneration` / concurrency boundaries
 
 No modifications were made to `src/shared/interviewPrompt.ts`, `src/shared/interview.ts` scoring math, UI components, CV Studio, or Career Memory.
 
@@ -67,7 +67,7 @@ Added two dedicated regression suites bringing total suite count to **111 tests*
 ### Command Verification
 - `npm run typecheck && npm run lint && npm run build && npm test && git diff --check` (run after final code/report edits): **0 errors, 111/111 tests passing**.
 - Electron E2E scripts under `xvfb-run -a` (run against the final built `out/` bundle):
-  - `verify-interview-mode.mjs`: `PASS verify-interview-mode: completed full UI lifecycle across 6 LLM calls with 0 page errors.` (extended to also test live `window.keet.interview` IPC rejection for missing and invalidated `sessionGeneration`).
+  - `verify-interview-mode.mjs`: `PASS verify-interview-mode: completed full UI lifecycle across 6 LLM calls with 0 page errors.` (extended to also test live `window.eave.interview` IPC rejection for missing and invalidated `sessionGeneration`).
   - `verify-consolidation.mjs`: `SETTINGS_CONSOLIDATION_E2E_PASSED`
   - `verify-cv-studio-preview.mjs`: `CV_STUDIO_PREVIEW_E2E_PASSED` (note: an initial sequential run timed out transiently on hover preview in Xvfb; immediate standalone re-run exited 0 cleanly).
 

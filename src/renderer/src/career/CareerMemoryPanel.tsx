@@ -301,7 +301,7 @@ export function CareerMemoryPanel({
     }
     setGeneratingAiSummary(true);
     try {
-      const res = await window.keet.career.runWorkflow({
+      const res = await window.eave.career.runWorkflow({
         requestId: `prof-summary-${Date.now()}`,
         workflowId: "professional-summary",
         targetRole: master.identity.headline || master.targetRoles[0],

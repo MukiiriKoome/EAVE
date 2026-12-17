@@ -1,6 +1,7 @@
 import type { CareerProfileUnion, LiveInterviewSessionRecord } from "@shared/career";
 import { resolveSessionCvLineageStatus } from "@shared/careerLifecycle";
 import { formatShortDate } from "../career/careerUiHelpers";
+import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { ArrowLeft, Info, Mic, Trash2 } from "../components/icons";
 import { Button, Card, Notice } from "../components/ui";
 
@@ -156,9 +157,7 @@ export function LiveInterviewReviewView({
           {record.savedRecap.rollingSummary && (
             <div className="space-y-1">
               <div className="font-caption2 font-medium text-ink-muted">Summary</div>
-              <p className="font-body leading-relaxed text-ink-secondary whitespace-pre-wrap">
-                {record.savedRecap.rollingSummary}
-              </p>
+              <AnswerMarkdown content={record.savedRecap.rollingSummary} compact className="font-body" />
             </div>
           )}
           {record.savedRecap.keyQuestions.length > 0 && (
@@ -186,9 +185,7 @@ export function LiveInterviewReviewView({
           {record.savedRecap.followUpNotes && (
             <div className="space-y-1">
               <div className="font-caption2 font-medium text-ink-muted">Follow-up Notes</div>
-              <p className="font-body text-ink-secondary whitespace-pre-wrap">
-                {record.savedRecap.followUpNotes}
-              </p>
+              <AnswerMarkdown content={record.savedRecap.followUpNotes} compact className="font-body" />
             </div>
           )}
         </Card>

@@ -276,7 +276,7 @@ export class Pipeline {
     this.requestAnswerFn = deps?.requestAnswer ?? requestAnswer;
     this.summarizeFn =
       deps?.summarizeConversation ??
-      (typeof window !== "undefined" && typeof window.keet?.llm?.summarize === "function"
+      (typeof window !== "undefined" && typeof window.eave?.llm?.summarize === "function"
         ? requestSummary
         : null);
     this.warmupFn = deps?.warmupLocalWhisper ?? warmupLocalWhisper;
@@ -285,7 +285,7 @@ export class Pipeline {
       deps?.invalidateSession ??
       ((gen) => {
         if (typeof window !== "undefined") {
-          window.keet?.llm?.invalidateSession?.(gen);
+          window.eave?.llm?.invalidateSession?.(gen);
         }
       });
     this.createId = deps?.createId ?? (() => crypto.randomUUID());

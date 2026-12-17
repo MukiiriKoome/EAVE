@@ -125,7 +125,7 @@ export const StartupRecoveryBanner = memo(function StartupRecoveryBanner({
     setDismissedIds((prev) => [...prev, "backup-file-recovery"]);
     setCareerRecoveredFromBackup(false);
     try {
-      const next = await window.keet.app.dismissBackupNotice();
+      const next = await window.eave.app.dismissBackupNotice();
       setSettings(next);
     } catch {
       // Notice already dismissed locally for this session.
@@ -154,11 +154,11 @@ export const StartupRecoveryBanner = memo(function StartupRecoveryBanner({
     setBusyId(item.id);
     try {
       if (item.kind === "interrupted-live" && item.sessionId) {
-        const next = await window.keet.liveInterview.deleteSession(item.sessionId);
+        const next = await window.eave.liveInterview.deleteSession(item.sessionId);
         onCareerUpdated(next);
         feedback.info("Removed interrupted Live Interview record", "recovery:discard-live");
       } else if (item.kind === "interrupted-practice" && item.sessionId) {
-        const next = await window.keet.interview.deleteSession(item.sessionId);
+        const next = await window.eave.interview.deleteSession(item.sessionId);
         onCareerUpdated(next);
         feedback.info("Removed interrupted Interview Practice session", "recovery:discard-practice");
       } else if (item.kind === "unsaved-cv-draft") {

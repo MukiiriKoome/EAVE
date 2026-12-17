@@ -49,7 +49,7 @@ This hardening pass independently audited and resolved the remaining durability,
 
 ## 3. Verification Evidence & Honest Separation of Coverage
 
-All checks below ran cleanly **after the final edits**, using isolated temporary `--user-data-dir` directories without touching `~/.config/keet`.
+All checks below ran cleanly **after the final edits**, using isolated temporary `--user-data-dir` directories without touching `~/.config/eave`.
 
 ### 3.1 Automated Unit & Integration Tests (`npm test`)
 

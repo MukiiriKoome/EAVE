@@ -129,8 +129,8 @@ export class TtsController {
 
   private getBridge(): TtsBackendBridge | null {
     if (this.customBridge !== undefined) return this.customBridge;
-    if (typeof window !== "undefined" && window.keet?.tts) {
-      return window.keet.tts;
+    if (typeof window !== "undefined" && window.eave?.tts) {
+      return window.eave.tts;
     }
     return null;
   }

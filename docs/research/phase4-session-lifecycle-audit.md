@@ -1,6 +1,6 @@
 # Eave Phase 4: Session Lifecycle & Conversation Isolation Audit (Stage A)
 
-**Scope:** Pre-implementation audit of session boundaries, resource teardown, async race guards, and control/overlay isolation across Eave (`/home/starnex/Documents/keet`).
+**Scope:** Pre-implementation audit of session boundaries, resource teardown, async race guards, and control/overlay isolation across Eave (`/home/starnex/Documents/eave`).
 
 ---
 

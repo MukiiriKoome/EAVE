@@ -147,7 +147,7 @@ export function CareerProfileEditor({
     setExtracting(true);
     setExtractError(null);
     try {
-      const picked = await window.keet.documents.pickAndExtract();
+      const picked = await window.eave.documents.pickAndExtract();
       if (!picked.cancelled && picked.result) {
         handleExtractResult(picked.result);
       }
@@ -366,7 +366,7 @@ export function CareerProfileEditor({
 
   const handleExportBackup = async (): Promise<void> => {
     const json = exportCareerProfileJson(career);
-    const res = await window.keet.career.exportFile({
+    const res = await window.eave.career.exportFile({
       suggestedName: "eave-career-profile-backup",
       content: json,
       format: "json",

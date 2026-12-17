@@ -22,7 +22,7 @@ function getCareerRecoveryBridge():
     }
   | undefined {
   if (typeof window === "undefined") return undefined;
-  return (window as unknown as { keet?: { career?: Record<string, unknown> } }).keet?.career as
+  return (window as unknown as { eave?: { career?: Record<string, unknown> } }).eave?.career as
     | {
         getRecovery?: () => Promise<CareerRecoveryState>;
         saveUnsavedDraft?: (draft: UnsavedCvDraftState) => Promise<CareerRecoveryState>;

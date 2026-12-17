@@ -18,6 +18,7 @@ import "./voiceWhisperTts.test";
 import "./cvMarkdownLinks.test";
 import "./conversationThreads.test";
 import "./nvidiaNim.test";
+import "./markdownRendering.test";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseInlineTokens, parseMarkdownBlocks, renderMarkdown } from "../src/renderer/src/lib/md";

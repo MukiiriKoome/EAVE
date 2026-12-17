@@ -128,7 +128,7 @@ function settingsPath(): string {
 
 function getLegacySettingsPaths(target: string): string[] {
   const parent = dirname(dirname(target));
-  return ["keet", "Keet"]
+  return ["eave"]
     .map((legacyName) => join(parent, legacyName, "settings.json"))
     .filter((p) => p !== target);
 }

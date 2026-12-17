@@ -17,7 +17,7 @@ This document records the Phase 3 implementation, verification results, and rema
   - Shared by both the main window (`LivePanel.tsx`) and the floating assistant overlay (`OverlayApp.tsx`).
 - **Comfortable Reading Measure & Typography**:
   - Updated the Suggested Answer column to `max-w-[65ch]` (60–70 character sweet spot) with crisp `15px` body typography and generous rhythm.
-  - Added an **unfocused-safe clipboard path** (`window.keet.app.copyText` backed by Electron's `clipboard.writeText`, plus Web Clipboard fallback) so **Copy** works reliably in both the main window and non-focusable overlays.
+  - Added an **unfocused-safe clipboard path** (`window.eave.app.copyText` backed by Electron's `clipboard.writeText`, plus Web Clipboard fallback) so **Copy** works reliably in both the main window and non-focusable overlays.
 - **Latest vs. Previous Answers (`src/renderer/src/store.ts`, `src/renderer/src/lib/pipeline.ts`, `src/renderer/src/control/ControlApp.tsx`)**:
   - Archived completed answers into `previousAnswers` (newest first, up to 20 per session) whenever a new answer starts or regenerates.
   - Rendered **Previous answers** below a quiet hairline divider with expandable/collapsible items, clean plain-text previews, timestamps, model metadata, and working **Copy** and **Regenerate** actions — keeping the **Latest** answer visually prominent at the top.

@@ -9,6 +9,7 @@ import {
 import { copyTextToClipboard } from "../lib/clipboard";
 import { feedback } from "../lib/feedbackService";
 import { ttsController } from "../lib/ttsController";
+import { AnswerMarkdown } from "../components/AnswerMarkdown";
 import { SpeakControls } from "../components/SpeakControls";
 import { Button, Card } from "../components/ui";
 import {
@@ -214,7 +215,7 @@ export function InterviewReportView({
             {ev.earnedMarks && (
               <div className="space-y-0.5">
                 <div className="font-caption2 font-semibold text-state-success">What was good</div>
-                <p className="text-ink-secondary leading-relaxed">{ev.earnedMarks}</p>
+                <AnswerMarkdown content={ev.earnedMarks} compact className="font-body" />
               </div>
             )}
 
@@ -223,7 +224,7 @@ export function InterviewReportView({
               {ev.deductionReason && (
                 <p className="text-state-warning leading-relaxed">{ev.deductionReason}</p>
               )}
-              <p className="text-ink-secondary leading-relaxed">{ev.feedback}</p>
+              <AnswerMarkdown content={ev.feedback} compact className="font-body" />
             </div>
 
             <div className="rounded-lg border border-line-subtle bg-bg-subtle p-3 space-y-1.5">
@@ -251,7 +252,7 @@ export function InterviewReportView({
                   </Button>
                 </div>
               </div>
-              <p className="text-ink-primary leading-relaxed">{ev.exampleAnswer}</p>
+              <AnswerMarkdown content={ev.exampleAnswer} compact className="font-body" />
             </div>
           </div>
         )}

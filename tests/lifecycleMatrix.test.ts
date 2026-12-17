@@ -466,7 +466,7 @@ test("Lifecycle Matrix (Phase 6): Safe CV deletion impact, active lock guard & s
 });
 
 test("Lifecycle Matrix (Phase 7 + Store IPC): Complete Archive round-trip, conflict detection, v1 restore, scoped resets & store lifecycle", () => {
-  const dir = mkdtempSync(join(tmpdir(), "keet-lifecycle-matrix-"));
+  const dir = mkdtempSync(join(tmpdir(), "eave-lifecycle-matrix-"));
   const origDir = join(dir, "originals");
   const storePath = join(dir, "career-profile.json");
   setCareerStorePathForTests(storePath);
