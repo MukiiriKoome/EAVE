@@ -86,6 +86,46 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
   const estimatedSummaryTokens = finiteOrNull(raw.estimatedSummaryTokens);
   const summaryReducedOrOmitted =
     typeof raw.summaryReducedOrOmitted === "boolean" ? raw.summaryReducedOrOmitted : undefined;
+  const chunkCount = nonNegativeIntOrUndefined(raw.chunkCount);
+  const reasoningChunkCount = nonNegativeIntOrUndefined(raw.reasoningChunkCount);
+  const reasoningTokens =
+    raw.reasoningTokens === null ? null : finiteOrNull(raw.reasoningTokens);
+  const finishReason =
+    typeof raw.finishReason === "string" && raw.finishReason.trim()
+      ? raw.finishReason.trim().slice(0, 40)
+      : raw.finishReason === null
+        ? null
+        : undefined;
+  const retryCount = nonNegativeIntOrUndefined(raw.retryCount);
+  const timeoutPhase =
+    raw.timeoutPhase === "connect" ||
+    raw.timeoutPhase === "first-token" ||
+    raw.timeoutPhase === "reasoning" ||
+    raw.timeoutPhase === "idle" ||
+    raw.timeoutPhase === "total"
+      ? raw.timeoutPhase
+      : raw.timeoutPhase === null
+        ? null
+        : undefined;
+  const httpStatus =
+    typeof raw.httpStatus === "number" && Number.isInteger(raw.httpStatus) && raw.httpStatus >= 100 && raw.httpStatus <= 599
+      ? raw.httpStatus
+      : raw.httpStatus === null
+        ? null
+        : undefined;
+  const providerErrorCode =
+    typeof raw.providerErrorCode === "string" && raw.providerErrorCode.trim()
+      ? raw.providerErrorCode.trim().slice(0, 64)
+      : raw.providerErrorCode === null
+        ? null
+        : undefined;
+  const reasoningMode =
+    raw.reasoningMode === "disabled" ||
+    raw.reasoningMode === "budgeted" ||
+    raw.reasoningMode === "default" ||
+    raw.reasoningMode === "fallback-disabled"
+      ? raw.reasoningMode
+      : undefined;
 
   return {
     id: String(raw.id).slice(0, 128),
@@ -131,6 +171,15 @@ export function sanitizeRequestMetric(raw: RequestMetricRecord): RequestMetricRe
     ...(summaryCoveredTurns !== undefined ? { summaryCoveredTurns } : {}),
     ...(estimatedSummaryTokens !== null ? { estimatedSummaryTokens } : {}),
     ...(summaryReducedOrOmitted !== undefined ? { summaryReducedOrOmitted } : {}),
+    ...(chunkCount !== undefined ? { chunkCount } : {}),
+    ...(reasoningChunkCount !== undefined ? { reasoningChunkCount } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(finishReason !== undefined ? { finishReason } : {}),
+    ...(retryCount !== undefined ? { retryCount } : {}),
+    ...(timeoutPhase !== undefined ? { timeoutPhase } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(providerErrorCode !== undefined ? { providerErrorCode } : {}),
+    ...(reasoningMode !== undefined ? { reasoningMode } : {}),
   };
 }
 

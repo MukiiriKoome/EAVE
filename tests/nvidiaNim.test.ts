@@ -37,14 +37,22 @@ import {
 import { runCareerWorkflowWithTransport } from "../src/main/llm/careerLlm";
 import { executeLiveAnswerStream } from "../src/main/llm/liveStreamCore";
 import {
+  buildNvidiaReasoningExtraBody,
+  classifyPromptReasoningNeed,
+  clearNvidiaModelCapabilityCacheForTests,
   computeReasoningRetryMaxTokens,
+  getNvidiaReasoningCapability,
+  isUnsupportedNvidiaReasoningParamError,
+  markNvidiaModelReasoningParamUnsupported,
   SlidingWindowRateLimiter,
   isTransientNvidiaError,
   parseRetryAfterMs,
   withNvidiaTransientRetry,
 } from "../src/main/llm/nvidiaReliability";
 import { selectCareerContextBlocks } from "../src/shared/careerContext";
-import { formatProviderRequestPayload } from "../src/main/llm/prompt";
+import { buildConversationWithSegments, formatProviderRequestPayload } from "../src/main/llm/prompt";
+import { sanitizeRequestMetric } from "../src/shared/diagnostics";
+import { Pipeline } from "../src/renderer/src/lib/pipeline";
 import {
   createInMemoryHealthTracker,
   createProviderTestCoordinator,
@@ -1149,4 +1157,278 @@ test("NVIDIA NIM reasoning token budgets, empty-answer recovery, and career full
 
   const lectureBlocks = selectCareerContextBlocks({ careerProfile: profile, mode: "lecture" });
   assert.ok(lectureBlocks.some((b) => b.content.includes("Master CV")));
+});
+
+test("NVIDIA NIM casual opener reproduction, prompt coherence, model comparison, diagnostics, and terminal Thinking cleanup", () => {
+  clearNvidiaModelCapabilityCacheForTests();
+  try {
+    // 1. Casual opener vs complex reasoning classification
+    assert.equal(
+      classifyPromptReasoningNeed({
+        focusText: "quick question about nvidia second line",
+        kind: "live",
+        persona: "meeting",
+        answerStyle: "concise",
+      }),
+      "none",
+    );
+    assert.equal(
+      classifyPromptReasoningNeed({
+        focusText: "Compare tradeoffs between Raft and Paxos for multi-region distributed consensus.",
+        kind: "live",
+        persona: "meeting",
+        answerStyle: "concise",
+      }),
+      "bounded",
+    );
+
+    // 2. Nemotron vs Gemma reasoning extraBody & unsupported-param fallback cache
+    const nemotronNone = buildNvidiaReasoningExtraBody({
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      need: "none",
+      maxTokens: 1536,
+    });
+    assert.equal(nemotronNone.reasoningMode, "disabled");
+    assert.deepEqual(nemotronNone.extraBody, { chat_template_kwargs: { enable_thinking: false } });
+
+    const nemotronBounded = buildNvidiaReasoningExtraBody({
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      need: "bounded",
+      maxTokens: 3072,
+    });
+    assert.equal(nemotronBounded.reasoningMode, "budgeted");
+    assert.deepEqual(nemotronBounded.extraBody, {
+      chat_template_kwargs: { enable_thinking: true },
+      reasoning_budget: 1024,
+    });
+
+    const gemma = buildNvidiaReasoningExtraBody({
+      model: "google/gemma-3-12b-it",
+      need: "bounded",
+      maxTokens: 1024,
+    });
+    assert.equal(gemma.reasoningMode, "default");
+    assert.deepEqual(gemma.extraBody, {});
+    assert.equal(getNvidiaReasoningCapability("google/gemma-3-12b-it").supportsEnableThinking, false);
+
+    assert.equal(
+      isUnsupportedNvidiaReasoningParamError(
+        Object.assign(new Error("400 Extra inputs are not permitted: reasoning_budget"), { status: 400 }),
+      ),
+      true,
+    );
+    markNvidiaModelReasoningParamUnsupported("nvidia/nemotron-3.5-lightning-30b-a3b", "reasoning_budget");
+    const afterBudgetRejected = buildNvidiaReasoningExtraBody({
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      need: "bounded",
+      maxTokens: 3072,
+    });
+    assert.deepEqual(afterBudgetRejected.extraBody, { chat_template_kwargs: { enable_thinking: true } });
+
+    // 3. Exact payload inspection for "quick question about nvidia second line" across scenarios:
+    //    (a) New chat, (b) 2nd message in existing chat, (c) Career Memory disabled, (d) Gemma, (e) Groq
+    const directChatSettings = makeNvidiaSettings({
+      context: {
+        role: "",
+        resume: "",
+        jobDescription: "",
+        extraContext: "",
+        persona: "meeting",
+        customSystemPrompt: "",
+      },
+    });
+    const profile = createDefaultMasterProfile();
+    profile.identity.fullName = "Ada Lovelace";
+    profile.targetRoles = ["Staff Infrastructure Engineer"];
+
+    const builtFirst = buildConversationWithSegments(
+      directChatSettings,
+      {
+        requestId: "r-first",
+        focus: "quick question about nvidia second line",
+        focusRole: "user",
+        focusSource: "manual",
+        history: [],
+      },
+      { careerProfile: profile, careerAccess: { allowed: true } },
+    );
+    assert.doesNotMatch(builtFirst.conversation.system, /Key point \/ Decision|Draft the user's meeting contribution/);
+    assert.match(builtFirst.conversation.system, /direct personal assistant/);
+    assert.match(builtFirst.conversation.system, /Candidate name: Ada Lovelace/);
+
+    // 2nd message in same chat & consecutive user turn alternation guard for NVIDIA
+    const builtSecond = buildConversationWithSegments(
+      directChatSettings,
+      {
+        requestId: "r-second",
+        focus: "quick question about nvidia second line",
+        focusRole: "user",
+        focusSource: "manual",
+        history: [
+          { seq: 1, role: "user", source: "manual", text: "Hello" },
+          { seq: 2, role: "user", source: "manual", text: "Previous failed turn" },
+        ],
+      },
+      { careerProfile: profile, careerAccess: { allowed: true } },
+    );
+    const nimPayload = formatProviderRequestPayload(
+      "nvidia",
+      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      builtSecond.conversation,
+      1536,
+    );
+    assert.equal(nimPayload.kind, "openai-compatible");
+    if (nimPayload.kind === "openai-compatible") {
+      // Every non-system message must alternate cleanly without consecutive "user" turns
+      const roles = nimPayload.messages.filter((m) => m.role !== "system").map((m) => m.role);
+      assert.deepEqual(roles, ["user"]);
+    }
+
+    // With Career Memory disabled: direct chat still clean and light
+    const noCareerProfile = {
+      ...profile,
+      contextSettings: { ...profile.contextSettings, enabled: false },
+    };
+    const builtNoCareer = buildConversationWithSegments(
+      directChatSettings,
+      {
+        requestId: "r-nocareer",
+        focus: "quick question about nvidia second line",
+        focusRole: "user",
+        focusSource: "manual",
+        history: [],
+      },
+      { careerProfile: noCareerProfile, careerAccess: { allowed: true } },
+    );
+    assert.equal(builtNoCareer.contextLedgerMeta.careerContextAttached, false);
+
+    // Other provider comparison (Groq) uses same direct prompt cleanly
+    const groqPayload = formatProviderRequestPayload(
+      "groq",
+      "llama-3.3-70b-versatile",
+      builtFirst.conversation,
+      1024,
+    );
+    assert.equal(groqPayload.kind, "openai-compatible");
+
+    // 4. Structured NVIDIA diagnostics sanitization preserves new fields without leaking content
+    const metric = sanitizeRequestMetric({
+      id: "m-nim-1",
+      kind: "live",
+      provider: "nvidia",
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      dispatchedAt: 1_740_000_000_000,
+      connectionSetupMs: null,
+      timeToFirstByteMs: 180,
+      timeToFirstTokenMs: 420,
+      generationDurationMs: 600,
+      totalDurationMs: 1020,
+      inputTokens: 450,
+      outputTokens: 32,
+      tokensPerSecond: 53.3,
+      status: "failure",
+      errorCategory: "timeout",
+      errorMessage: "Stream timed out",
+      chunkCount: 0,
+      reasoningChunkCount: 48,
+      reasoningTokens: 1024,
+      finishReason: "length",
+      retryCount: 1,
+      timeoutPhase: "reasoning",
+      httpStatus: 200,
+      providerErrorCode: null,
+      reasoningMode: "fallback-disabled",
+    });
+    assert.equal(metric.reasoningChunkCount, 48);
+    assert.equal(metric.reasoningTokens, 1024);
+    assert.equal(metric.finishReason, "length");
+    assert.equal(metric.retryCount, 1);
+    assert.equal(metric.timeoutPhase, "reasoning");
+    assert.equal(metric.reasoningMode, "fallback-disabled");
+
+    // 5. Pipeline never leaves UI stuck in Thinking... or saves failed partial text on error / cancel
+    let answeringState = false;
+    let answerCancelledCount = 0;
+    let capturedError: string | null = null;
+    let capturedAnswer = "";
+    let lastDoneMeta: { succeeded: boolean } | null = null;
+    const p = new Pipeline(
+      {
+        getSettings: () => directChatSettings,
+        onTranscript: () => undefined,
+        onStatus: () => undefined,
+        onError: (m) => {
+          capturedError = m;
+        },
+        onAnswerStart: () => {
+          answeringState = true;
+          capturedError = null;
+          capturedAnswer = "";
+        },
+        onAnswerDelta: (d) => {
+          capturedAnswer += d;
+        },
+        onAnswerDone: (meta) => {
+          answeringState = false;
+          lastDoneMeta = { succeeded: meta.succeeded };
+        },
+        onAnswerCancel: () => {
+          answeringState = false;
+          answerCancelledCount += 1;
+        },
+      },
+      {
+        requestAnswer: (_req, h) => {
+          // Simulate partial tokens followed by mid-stream timeout error
+          h.onToken("Partial text ");
+          h.onError("NVIDIA NIM timed out", { errorCategory: "timeout" });
+          return () => undefined;
+        },
+      },
+    );
+    assert.equal(p.startManualSessionWithId("thread-1"), true);
+    assert.equal(p.askManual("quick question about nvidia second line"), true);
+    assert.equal(answeringState, false);
+    assert.deepEqual(lastDoneMeta, { succeeded: false });
+    assert.match(capturedError || "", /timed out/i);
+    assert.equal(capturedAnswer, "Partial text ");
+    // Partial failed answer must NOT be committed into conversation history
+    assert.equal(
+      p.getHistory().some((t) => t.role === "assistant"),
+      false,
+    );
+
+    // Also verify IPC suppressed/cancelled termination clears Thinking cleanly
+    const pCancel = new Pipeline(
+      {
+        getSettings: () => directChatSettings,
+        onTranscript: () => undefined,
+        onStatus: () => undefined,
+        onError: () => undefined,
+        onAnswerStart: () => {
+          answeringState = true;
+        },
+        onAnswerDelta: () => undefined,
+        onAnswerDone: () => {
+          answeringState = false;
+        },
+        onAnswerCancel: () => {
+          answeringState = false;
+          answerCancelledCount += 1;
+        },
+      },
+      {
+        requestAnswer: (_req, h) => {
+          h.onCancel?.();
+          return () => undefined;
+        },
+      },
+    );
+    assert.equal(pCancel.startManualSessionWithId("thread-2"), true);
+    assert.equal(pCancel.askManual("Hi"), true);
+    assert.equal(answeringState, false);
+    assert.equal(answerCancelledCount, 1);
+  } finally {
+    clearNvidiaModelCapabilityCacheForTests();
+  }
 });

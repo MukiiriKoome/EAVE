@@ -1,4 +1,5 @@
 import { classifyProviderError } from "../../shared/feedback";
+import type { PersonaId } from "../../shared/types";
 
 export interface RateLimiterOptions {
   rateLimit: number;
@@ -154,6 +155,170 @@ export function parseRetryAfterMs(err: unknown, maxMs = 4_000): number | null {
   const seconds = Number(raw.trim());
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
   return Math.max(250, Math.min(maxMs, Math.round(seconds * 1000)));
+}
+
+export type NvidiaReasoningMode = "disabled" | "budgeted" | "default" | "fallback-disabled";
+export type NvidiaReasoningNeed = "none" | "bounded";
+export type NvidiaReasoningParamKey = "chat_template_kwargs" | "reasoning_budget";
+
+export interface NvidiaReasoningCapability {
+  supportsEnableThinking: boolean;
+  supportsReasoningBudget: boolean;
+  alwaysReasoning: boolean;
+}
+
+const unsupportedReasoningParamsByModel = new Map<string, Set<NvidiaReasoningParamKey>>();
+
+export function clearNvidiaModelCapabilityCacheForTests(): void {
+  unsupportedReasoningParamsByModel.clear();
+}
+
+export function markNvidiaModelReasoningParamUnsupported(
+  modelId: string,
+  param: NvidiaReasoningParamKey,
+): void {
+  const key = modelId.trim().toLowerCase();
+  if (!key) return;
+  let set = unsupportedReasoningParamsByModel.get(key);
+  if (!set) {
+    set = new Set<NvidiaReasoningParamKey>();
+    unsupportedReasoningParamsByModel.set(key, set);
+  }
+  set.add(param);
+}
+
+export function isNvidiaModelReasoningParamUnsupported(
+  modelId: string,
+  param: NvidiaReasoningParamKey,
+): boolean {
+  return unsupportedReasoningParamsByModel.get(modelId.trim().toLowerCase())?.has(param) ?? false;
+}
+
+/**
+ * Resolves verified NVIDIA NIM reasoning control support by model family.
+ * Non-thinking models (e.g. Gemma) receive zero extra reasoning parameters.
+ */
+export function getNvidiaReasoningCapability(modelId: string): NvidiaReasoningCapability {
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) {
+    return { supportsEnableThinking: false, supportsReasoningBudget: false, alwaysReasoning: false };
+  }
+  if (/^nvidia\/nemotron-3\.5-/i.test(clean)) {
+    return { supportsEnableThinking: true, supportsReasoningBudget: true, alwaysReasoning: false };
+  }
+  if (/(^nvidia\/nemotron-3(?!.*-reasoning$)|^qwen\/qwen[34]|^z-ai\/glm-5|^moonshotai\/kimi-k)/i.test(clean)) {
+    return { supportsEnableThinking: true, supportsReasoningBudget: false, alwaysReasoning: false };
+  }
+  if (/(deepseek-r\d|cosmos-reason|-reasoning$)/i.test(clean)) {
+    return { supportsEnableThinking: false, supportsReasoningBudget: false, alwaysReasoning: true };
+  }
+  return { supportsEnableThinking: false, supportsReasoningBudget: false, alwaysReasoning: false };
+}
+
+const COMPLEX_ANALYSIS_CUES_RE =
+  /\b(architect\w*|algorithm\w*|complexity|big-?o|debug\w*|optimi[sz]\w*|trade-?offs?|compare|system design|implement\w*|refactor\w*|prove|proof|deriv\w*|analy[sz]\w*|step[\s-]by[\s-]step|in detail|sql|regex|distributed|consensus|concurrency|deadlock|race condition)\b|```/i;
+
+/**
+ * Classifies whether a prompt benefits from bounded chain-of-thought reasoning
+ * or should bypass reasoning (`"none"`) for instant, conversational latency.
+ */
+export function classifyPromptReasoningNeed(opts: {
+  focusText: string;
+  kind: "live" | "career" | "summary" | "benchmark";
+  persona?: PersonaId;
+  answerStyle?: "concise" | "detailed";
+}): NvidiaReasoningNeed {
+  if (opts.kind === "summary" || opts.kind === "benchmark") {
+    return "none";
+  }
+  if (opts.kind === "career") {
+    return "bounded";
+  }
+  const clean = opts.focusText.trim();
+  if (!clean) return "none";
+  if (COMPLEX_ANALYSIS_CUES_RE.test(clean)) {
+    return "bounded";
+  }
+  if (opts.persona === "coding" && clean.length >= 40) {
+    return "bounded";
+  }
+  if (clean.length >= 220) {
+    return "bounded";
+  }
+  return "none";
+}
+
+const UNSUPPORTED_REASONING_PARAM_RE =
+  /(chat_template_kwargs|reasoning_budget|reasoning_effort|extra_body|enable_thinking|unknown field|unrecognized|additional properties|unexpected keyword)/i;
+
+/** Detects HTTP 400 / validation errors caused by unsupported NVIDIA reasoning extensions. */
+export function isUnsupportedNvidiaReasoningParamError(err: unknown): boolean {
+  const status =
+    err && typeof err === "object" && typeof (err as { status?: unknown }).status === "number"
+      ? (err as { status: number }).status
+      : null;
+  const msg =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string"
+        ? String((err as { message: string }).message)
+        : String(err ?? "");
+  if (status !== null && status !== 400 && status !== 422) {
+    return false;
+  }
+  return UNSUPPORTED_REASONING_PARAM_RE.test(msg);
+}
+
+/**
+ * Builds model-safe extra request body fields for NVIDIA NIM reasoning control,
+ * respecting verified family capabilities and any runtime-discovered unsupported fields.
+ */
+export function buildNvidiaReasoningExtraBody(opts: {
+  model: string;
+  need: NvidiaReasoningNeed;
+  maxTokens: number;
+  forceDisable?: boolean;
+}): { extraBody: Record<string, unknown>; reasoningMode: NvidiaReasoningMode } {
+  const cap = getNvidiaReasoningCapability(opts.model);
+  if (!cap.supportsEnableThinking && !cap.supportsReasoningBudget) {
+    return { extraBody: {}, reasoningMode: "default" };
+  }
+
+  const chatTemplateUnsupported = isNvidiaModelReasoningParamUnsupported(
+    opts.model,
+    "chat_template_kwargs",
+  );
+  const budgetUnsupported = isNvidiaModelReasoningParamUnsupported(opts.model, "reasoning_budget");
+
+  if (opts.forceDisable || opts.need === "none") {
+    if (cap.supportsEnableThinking && !chatTemplateUnsupported) {
+      return {
+        extraBody: { chat_template_kwargs: { enable_thinking: false } },
+        reasoningMode: opts.forceDisable ? "fallback-disabled" : "disabled",
+      };
+    }
+    if (cap.supportsReasoningBudget && !budgetUnsupported) {
+      // Minimal fallback reasoning cap when chat_template_kwargs isn't accepted
+      return {
+        extraBody: { reasoning_budget: 128 },
+        reasoningMode: opts.forceDisable ? "fallback-disabled" : "budgeted",
+      };
+    }
+    return { extraBody: {}, reasoningMode: "default" };
+  }
+
+  const extraBody: Record<string, unknown> = {};
+  if (cap.supportsEnableThinking && !chatTemplateUnsupported) {
+    extraBody.chat_template_kwargs = { enable_thinking: true };
+  }
+  if (cap.supportsReasoningBudget && !budgetUnsupported) {
+    extraBody.reasoning_budget = Math.max(256, Math.min(1024, Math.floor(opts.maxTokens * 0.35)));
+  }
+
+  if (Object.keys(extraBody).length === 0) {
+    return { extraBody: {}, reasoningMode: "default" };
+  }
+  return { extraBody, reasoningMode: "budgeted" };
 }
 
 export const REASONING_RETRY_MAX_TOKENS = 8_192;

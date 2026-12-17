@@ -9,6 +9,7 @@ import {
   type ConversationThread,
   type DiagnosticsSnapshot,
   type ExperienceWorkspace,
+  type LlmProviderId,
 } from "@shared/types";
 import {
   CONVERSATION_PERSONA_IDS,
@@ -508,12 +509,22 @@ export function ControlApp(): JSX.Element {
     };
   }, [flushConversationSave]);
 
-  // Reset in-flight/local connection test banner when active provider/model changes.
+  // Reset in-flight/local connection test banner and cancel stale active stream when active provider/model changes.
   const activeLlmProvider = settings?.llm.provider;
   const activeLlmModel = settings?.llm.model;
+  const prevLlmRef = useRef<{ provider?: LlmProviderId; model?: string }>({});
   useEffect(() => {
-    setConnectionTest((prev) =>
-      prev.provider && prev.provider !== activeLlmProvider ? { status: "idle" } : prev,
+    const prev = prevLlmRef.current;
+    prevLlmRef.current = { provider: activeLlmProvider, model: activeLlmModel };
+    if (
+      prev.provider !== undefined &&
+      (prev.provider !== activeLlmProvider || prev.model !== activeLlmModel) &&
+      pipelineRef.current?.isAnswering()
+    ) {
+      pipelineRef.current.cancelAnswerGeneration();
+    }
+    setConnectionTest((prevTest) =>
+      prevTest.provider && prevTest.provider !== activeLlmProvider ? { status: "idle" } : prevTest,
     );
   }, [activeLlmProvider, activeLlmModel]);
 
@@ -633,7 +644,7 @@ export function ControlApp(): JSX.Element {
       },
       onAnswerDelta: (d, gen) => st().appendAnswer(d, gen),
       onAnswerDone: (meta) => {
-        st().endAnswer(meta.sessionGeneration);
+        st().endAnswer(meta.sessionGeneration, { succeeded: meta.succeeded });
         if (meta.sessionGeneration !== st().sessionGeneration) return;
         if (meta.contextStatus) {
           st().setLastContextStatus(meta.contextStatus);

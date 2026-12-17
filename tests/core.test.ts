@@ -5862,6 +5862,7 @@ test("Tier 1 Phase D & Pause-boundary summary: preserves answer draft lineage cl
   let uttSeq = 0;
   let summaryTriggered = 0;
   let answerReplyIdx = 0;
+  let holdNextAnswer = false;
   const replies = [
     "Initial detailed answer about consensus safety.",
     "Short 20-second consensus answer.",
@@ -5918,6 +5919,10 @@ test("Tier 1 Phase D & Pause-boundary summary: preserves answer draft lineage cl
         };
       },
       requestAnswer: (_req, cb) => {
+        if (holdNextAnswer) {
+          holdNextAnswer = false;
+          return () => undefined;
+        }
         const text = replies[answerReplyIdx++] ?? "Fallback";
         cb.onToken(text);
         cb.onDone();
@@ -5991,7 +5996,9 @@ test("Tier 1 Phase D & Pause-boundary summary: preserves answer draft lineage cl
   });
   assert.ok(overlayOk);
 
-  // Accumulate enough turns with autoAnswer=false, then pauseListening() triggers rolling summary at pause boundary
+  // Hold an in-flight answer while accumulating utterances so auto-summary defers until pauseListening()
+  holdNextAnswer = true;
+  assert.equal(pipeline.askManual("Hold stream while accumulating turns"), true);
   for (let i = 0; i < 8; i++) {
     audioCb.onUtterance(i % 2 === 0 ? "them" : "you", new Float32Array([0.1, 0.2]));
     await new Promise((r) => setTimeout(r, 4));

@@ -438,6 +438,16 @@ export interface RequestMetricRecord {
   totalDurationMs: number;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Optional content-free stream diagnostics for reasoning/timeout triage. */
+  chunkCount?: number;
+  reasoningChunkCount?: number;
+  reasoningTokens?: number | null;
+  finishReason?: string | null;
+  retryCount?: number;
+  timeoutPhase?: "connect" | "first-token" | "reasoning" | "idle" | "total" | null;
+  httpStatus?: number | null;
+  providerErrorCode?: string | null;
+  reasoningMode?: "disabled" | "budgeted" | "default" | "fallback-disabled";
   /** outputTokens / (generationDurationMs / 1000) when both are valid and positive. */
   tokensPerSecond: number | null;
   status: RequestMetricStatus;
@@ -899,6 +909,7 @@ export interface LlmStreamToken {
 
 export interface LlmStreamEnd {
   requestId: string;
+  cancelled?: boolean;
   error?: string;
   errorCategory?: LlmErrorCategory;
   contextStatus?: LiveContextDeliveryStatus;

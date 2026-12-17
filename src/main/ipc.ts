@@ -742,8 +742,15 @@ export function registerIpc(): void {
     const currentGen = senderSessionGeneration.get(sender.id) ?? 0;
     const reqGen = validReq.sessionGeneration;
     if (reqGen !== undefined) {
-      // Strictly reject requests from an invalidated/older session generation.
-      if (reqGen < currentGen) return;
+      // Strictly reject requests from an invalidated/older session generation,
+      // while notifying the sender so the UI never remains stuck in Thinking...
+      if (reqGen < currentGen) {
+        safeSendToWebContents(sender, IPC.llmEnd, {
+          requestId: validReq.requestId,
+          cancelled: true,
+        });
+        return;
+      }
       trackSenderGeneration(sender, reqGen);
     }
 
@@ -800,6 +807,11 @@ export function registerIpc(): void {
           requestId: validReq.requestId,
           contextStatus,
         });
+      } else if (!sender.isDestroyed()) {
+        safeSendToWebContents(sender, IPC.llmEnd, {
+          requestId: validReq.requestId,
+          cancelled: true,
+        });
       }
     } catch (err) {
       const message = sanitizeErrorText(err);
@@ -808,8 +820,12 @@ export function registerIpc(): void {
       if (!sender.isDestroyed()) {
         safeSendToWebContents(sender, IPC.llmEnd, {
           requestId: validReq.requestId,
-          error: suppressed ? undefined : message,
-          ...(suppressed || !errorCategory ? {} : { errorCategory }),
+          ...(suppressed
+            ? { cancelled: true }
+            : {
+                error: message,
+                ...(errorCategory ? { errorCategory } : {}),
+              }),
         });
       }
     } finally {

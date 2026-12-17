@@ -535,7 +535,15 @@ export function ConversationChatView({
         )}
 
         {!answering && error && (
-          <div className="pl-7">
+          <div className="pl-7 space-y-2.5" data-testid="conversation-error-state">
+            {answer.trim() && (
+              <div className="rounded-xl border border-dashed border-line-default bg-bg-subtle p-3 space-y-1.5">
+                <div className="font-caption2 font-medium text-ink-muted">
+                  Partial response (interrupted before completion)
+                </div>
+                <AnswerMarkdown content={answer} className="font-body" />
+              </div>
+            )}
             <Notice
               tone="error"
               compact

@@ -211,7 +211,7 @@ interface KeetState {
   clearConversation: () => void;
   startAnswer: (meta?: AnswerStartMeta) => void;
   appendAnswer: (delta: string, sessionGeneration?: number) => void;
-  endAnswer: (sessionGeneration?: number) => void;
+  endAnswer: (sessionGeneration?: number, opts?: { succeeded?: boolean }) => void;
   cancelAnswer: (sessionGeneration?: number) => void;
   setAnswer: (text: string) => void;
   setActiveInterviewSession: (session: InterviewSession | null) => void;
@@ -647,27 +647,29 @@ export const useStore = create<KeetState>()((set) => ({
       }
       return { answer: st.answer + delta };
     }),
-  endAnswer: (sessionGeneration) =>
+  endAnswer: (sessionGeneration, opts) =>
     set((st) => {
       if (sessionGeneration !== undefined && sessionGeneration !== st.sessionGeneration) {
         return st;
       }
+      const succeeded = opts?.succeeded !== false;
       const durationMs =
         st.answerStartedAt && st.answer.length > 0
           ? Math.max(100, Date.now() - st.answerStartedAt)
           : null;
-      const nextDrafts = st.answer.trim()
-        ? appendDistinctDraft(st.activeAnswerDrafts, {
-            action: st.activeAction,
-            text: st.answer,
-            providerLabel: st.activeProviderLabel,
-            durationMs,
-            createdAt: st.answerStartedAt ?? Date.now(),
-          })
-        : st.activeAnswerDrafts;
+      const nextDrafts =
+        succeeded && st.answer.trim()
+          ? appendDistinctDraft(st.activeAnswerDrafts, {
+              action: st.activeAction,
+              text: st.answer,
+              providerLabel: st.activeProviderLabel,
+              durationMs,
+              createdAt: st.answerStartedAt ?? Date.now(),
+            })
+          : st.activeAnswerDrafts;
       const isConversationMode = st.settings?.context.persona !== "interview";
       let nextConversationMessages = st.conversationMessages;
-      if (isConversationMode && st.answer.trim()) {
+      if (succeeded && isConversationMode && st.answer.trim()) {
         if (st.activeReplacingAssistantMsgId) {
           nextConversationMessages = st.conversationMessages.map((m) =>
             m.id === st.activeReplacingAssistantMsgId

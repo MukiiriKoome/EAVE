@@ -10,6 +10,7 @@ export interface AnswerHandlers {
   onToken: (delta: string) => void;
   onDone: (meta?: { contextStatus?: LiveContextDeliveryStatus }) => void;
   onError: (message: string, meta?: { errorCategory?: LlmErrorCategory }) => void;
+  onCancel?: () => void;
 }
 
 /**
@@ -24,7 +25,9 @@ export function requestAnswer(req: LlmRequest, h: AnswerHandlers): () => void {
     if (e.requestId !== req.requestId) return;
     offToken();
     offEnd();
-    if (e.error) {
+    if (e.cancelled) {
+      h.onCancel?.();
+    } else if (e.error) {
       h.onError(e.error, e.errorCategory ? { errorCategory: e.errorCategory } : undefined);
     } else {
       h.onDone(e.contextStatus ? { contextStatus: e.contextStatus } : undefined);

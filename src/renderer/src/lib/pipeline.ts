@@ -1341,16 +1341,71 @@ export class Pipeline {
       focusSource,
     });
 
-    this.cancelAnswer = this.requestAnswerFn(req, {
+    const RENDERER_STREAM_WATCHDOG_MS = 160_000;
+    let settled = false;
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearWatchdog = (): void => {
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+    const armWatchdog = (): void => {
+      clearWatchdog();
+      watchdogTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const cancelFn = this.cancelAnswer;
+        this.cancelAnswer = null;
+        try {
+          cancelFn?.();
+        } catch {
+          // Ignore teardown errors on watchdog timeout
+        }
+        if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
+          return;
+        }
+        const fb = formatProviderError(provider, new Error("Stream timed out"), {
+          timedOut: true,
+          interrupted: fullAnswer.length > 0,
+        });
+        this.cb.onFeedback?.(fb);
+        this.cb.onError(fb.message, { errorCategory: "timeout" });
+        this.cb.onAnswerDone({
+          sessionGeneration: myGeneration,
+          succeeded: false,
+          regenerate: action === "regenerate" || undefined,
+          shorter: action === "shorter" || undefined,
+        });
+      }, RENDERER_STREAM_WATCHDOG_MS);
+      (watchdogTimer as unknown as { unref?: () => void }).unref?.();
+    };
+
+    const rawCancel = this.requestAnswerFn(req, {
       onToken: (delta) => {
+        if (settled || seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
+          this.diagnostics.rejectedStaleResults += 1;
+          return;
+        }
+        armWatchdog();
+        fullAnswer += delta;
+        this.cb.onAnswerDelta(delta, myGeneration);
+      },
+      onCancel: () => {
+        if (settled) return;
+        settled = true;
+        clearWatchdog();
         if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
           this.diagnostics.rejectedStaleResults += 1;
           return;
         }
-        fullAnswer += delta;
-        this.cb.onAnswerDelta(delta, myGeneration);
+        this.cancelAnswer = null;
+        this.cb.onAnswerCancel?.({ sessionGeneration: myGeneration });
       },
       onDone: (doneMeta) => {
+        if (settled) return;
+        settled = true;
+        clearWatchdog();
         if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
           this.diagnostics.rejectedStaleResults += 1;
           return;
@@ -1360,7 +1415,7 @@ export class Pipeline {
         if (trimmedAnswer.length === 0) {
           const fb = formatProviderError(provider, null, { empty: true });
           this.cb.onFeedback?.(fb);
-          this.cb.onError(fb.message);
+          this.cb.onError(fb.message, { errorCategory: "empty" });
           this.cb.onAnswerDone({
             sessionGeneration: myGeneration,
             succeeded: false,
@@ -1386,6 +1441,9 @@ export class Pipeline {
         void this.triggerSummaryIfEligible();
       },
       onError: (m, errMeta) => {
+        if (settled) return;
+        settled = true;
+        clearWatchdog();
         if (seq !== this.answerSeq || !this.isGenerationActive(myGeneration)) {
           this.diagnostics.rejectedStaleResults += 1;
           return;
@@ -1420,6 +1478,15 @@ export class Pipeline {
         });
       },
     });
+    if (!settled) {
+      armWatchdog();
+      this.cancelAnswer = () => {
+        if (settled) return;
+        settled = true;
+        clearWatchdog();
+        rawCancel();
+      };
+    }
     return true;
   }
 
